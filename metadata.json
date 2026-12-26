@@ -1,0 +1,6 @@
+{
+  "name": "BuildShelf",
+  "description": "A digital store for apps, developer tools, and indie games with administrator uploads, release version history, downloads, and GitHub-ready SQL catalog exports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
