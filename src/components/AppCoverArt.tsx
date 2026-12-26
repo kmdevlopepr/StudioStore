@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AppWindow, Gamepad2, Wrench } from 'lucide-react';
 import type { AppCategory } from '../types.ts';
 import { COVER_PRESETS } from '../data/showcaseCatalog.ts';
+import { resolveImageUrl } from '../utils/imageUrl.ts';
 
 interface AppCoverArtProps {
   title: string;
@@ -42,7 +43,7 @@ export function AppCoverArt({
     >
       {showImage ? (
         <img
-          src={coverUrl}
+          src={resolveImageUrl(coverUrl)}
           alt={`${title} cover artwork`}
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}

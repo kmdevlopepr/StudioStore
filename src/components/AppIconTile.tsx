@@ -19,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { AppCategory } from '../types.ts';
+import { resolveImageUrl } from '../utils/imageUrl.ts';
 
 interface VectorPreset {
   gradient: string;
@@ -135,7 +136,7 @@ export function AppIconTile({
     >
       {showImage ? (
         <img
-          src={coverUrl}
+          src={resolveImageUrl(coverUrl)}
           alt={`${title} app icon`}
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}

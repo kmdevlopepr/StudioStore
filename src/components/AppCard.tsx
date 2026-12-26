@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { CATEGORY_LABELS, type StoreApp } from '../types.ts';
 import { getAppPackageName, type DeviceUpdateMatch } from '../utils/deviceUpdates.ts';
+import { resolveImageUrl } from '../utils/imageUrl.ts';
 import { AppIconTile } from './AppIconTile.tsx';
 import { CATEGORY_VISUALS, formatDownloads, MetaItem } from './StoreIcons.tsx';
 import { useLanguage } from '../i18n.tsx';
@@ -240,7 +241,7 @@ export function AppCarouselBanner({
               >
                 {app.coverUrl && (
                   <img
-                    src={app.coverUrl}
+                    src={resolveImageUrl(app.coverUrl)}
                     alt=""
                     aria-hidden="true"
                     draggable={false}
