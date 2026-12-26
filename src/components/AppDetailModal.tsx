@@ -36,6 +36,7 @@ import {
   isSafeGithubUrl,
   triggerTextDownload,
 } from '../utils/sqlExport.ts';
+import { resolveImageUrl } from '../utils/imageUrl.ts';
 import { AppIconTile } from './AppIconTile.tsx';
 import { CATEGORY_VISUALS, formatDownloads, MetaItem } from './StoreIcons.tsx';
 
@@ -423,7 +424,7 @@ export function AppDetailModal({
           {app.coverUrl && !bannerFailed && (
             <div className="relative h-36 sm:h-44 rounded-2xl overflow-hidden border border-slate-200/70 dark:border-zinc-800 bg-slate-100 dark:bg-zinc-900">
               <img
-                src={app.coverUrl}
+                src={resolveImageUrl(app.coverUrl)}
                 alt={`${app.title} preview banner`}
                 referrerPolicy="no-referrer"
                 onError={() => setBannerFailed(true)}

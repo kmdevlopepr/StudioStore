@@ -1,6 +1,7 @@
 import type { Release, StoreApp } from '../types.ts';
+import { localImageUrl } from '../utils/imageUrl.ts';
 
-export const HERO_IMAGE_PATH = '/src/assets/images/hero_showcase_1798281667486.jpg';
+export const HERO_IMAGE_PATH = localImageUrl('hero_showcase_1798281667486.jpg');
 
 export interface CoverPresetOption {
   id: string;
@@ -13,31 +14,31 @@ export const COVER_PRESETS: CoverPresetOption[] = [
   {
     id: 'note-studio',
     label: 'Frosted Notebook (App)',
-    url: '/src/assets/images/app_note_studio_1798281666896.jpg',
+    url: localImageUrl('app_note_studio_1798281666896.jpg'),
     gradient: 'from-blue-100 via-sky-50 to-slate-200 dark:from-blue-950/60 dark:via-slate-900 dark:to-slate-900',
   },
   {
     id: 'git-deck',
     label: 'Modular Tracks (Tool)',
-    url: '/src/assets/images/tool_git_deck_1798281669159.jpg',
+    url: localImageUrl('tool_git_deck_1798281669159.jpg'),
     gradient: 'from-slate-200 via-slate-100 to-zinc-300 dark:from-slate-900 dark:via-slate-800 dark:to-zinc-900',
   },
   {
     id: 'pixel-forge',
     label: 'Color Dial (Tool)',
-    url: '/src/assets/images/tool_pixel_forge_1798281668108.jpg',
+    url: localImageUrl('tool_pixel_forge_1798281668108.jpg'),
     gradient: 'from-stone-200 via-slate-100 to-zinc-200 dark:from-slate-800 dark:via-zinc-900 dark:to-slate-900',
   },
   {
     id: 'drift-circuit',
     label: 'Alpine Rally (Game)',
-    url: '/src/assets/images/game_drift_circuit_1798281670159.jpg',
+    url: localImageUrl('game_drift_circuit_1798281670159.jpg'),
     gradient: 'from-amber-100 via-slate-200 to-slate-300 dark:from-slate-900 dark:via-amber-950/40 dark:to-slate-950',
   },
   {
     id: 'citadel-tactics',
     label: 'Stone Citadel (Game)',
-    url: '/src/assets/images/game_citadel_tactics_1798281668966.jpg',
+    url: localImageUrl('game_citadel_tactics_1798281668966.jpg'),
     gradient: 'from-slate-700 via-slate-800 to-slate-900 dark:from-slate-800 dark:via-slate-900 dark:to-black',
   },
   {
@@ -104,7 +105,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     platforms: ['Android'],
     downloadUrl: '',
     githubRepoUrl: '',
-    coverUrl: '/src/assets/images/app_note_studio_1798281666896.jpg',
+    coverUrl: localImageUrl('app_note_studio_1798281666896.jpg'),
     coverPreset: 'note-studio',
     sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     featured: true,
@@ -134,7 +135,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     platforms: ['Android'],
     downloadUrl: '',
     githubRepoUrl: '',
-    coverUrl: '/src/assets/images/tool_git_deck_1798281669159.jpg',
+    coverUrl: localImageUrl('tool_git_deck_1798281669159.jpg'),
     coverPreset: 'git-deck',
     sha256: '8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4',
     featured: true,
@@ -164,7 +165,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     platforms: ['Android'],
     downloadUrl: '',
     githubRepoUrl: '',
-    coverUrl: '/src/assets/images/game_drift_circuit_1798281670159.jpg',
+    coverUrl: localImageUrl('game_drift_circuit_1798281670159.jpg'),
     coverPreset: 'drift-circuit',
     sha256: '4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a',
     featured: true,
@@ -194,7 +195,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     platforms: ['Android'],
     downloadUrl: '',
     githubRepoUrl: '',
-    coverUrl: '/src/assets/images/game_citadel_tactics_1798281668966.jpg',
+    coverUrl: localImageUrl('game_citadel_tactics_1798281668966.jpg'),
     coverPreset: 'citadel-tactics',
     sha256: 'ef2d127de37b942baad06145e54b0c619a1f22327b2ebbcfbec78f5564afe39d',
     featured: false,
@@ -224,7 +225,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     platforms: ['Android'],
     downloadUrl: '',
     githubRepoUrl: '',
-    coverUrl: '/src/assets/images/tool_pixel_forge_1798281668108.jpg',
+    coverUrl: localImageUrl('tool_pixel_forge_1798281668108.jpg'),
     coverPreset: 'pixel-forge',
     sha256: '2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae',
     featured: false,
