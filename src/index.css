@@ -7,10 +7,68 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
+/* Material Design 3 (Material You) Tonal System — Seed #D91E18 */
+:root {
+  --md-surface: #FFF8F7;
+  --md-surface-container-lowest: #FFFFFF;
+  --md-surface-container-low: #FBF1F0;
+  --md-surface-container: #F5EBEA;
+  --md-surface-container-high: #EFE5E4;
+  --md-surface-container-highest: #E9DFDE;
+  --md-on-surface: #1E1B1A;
+  --md-on-surface-variant: #534341;
+  --md-outline: #857371;
+  --md-outline-variant: #D8C2BF;
+  --md-primary: #B81D18;
+  --md-primary-hover: #981511;
+  --md-on-primary: #FFFFFF;
+  --md-primary-container: #FFDAD6;
+  --md-on-primary-container: #410002;
+  --md-secondary-container: #F4DDDA;
+  --md-on-secondary-container: #2C1512;
+  --md-tertiary: #00658E;
+  --md-tertiary-container: #C7E7FF;
+  --md-on-tertiary-container: #001E2E;
+  --md-inverse-surface: #332F2E;
+  --md-inverse-on-surface: #F7EEEC;
+}
+
+.dark {
+  --md-surface: #161211;
+  --md-surface-container-lowest: #100D0C;
+  --md-surface-container-low: #1E1A19;
+  --md-surface-container: #231F1E;
+  --md-surface-container-high: #2E2928;
+  --md-surface-container-highest: #393433;
+  --md-on-surface: #EDE0DE;
+  --md-on-surface-variant: #D8C2BF;
+  --md-outline: #A08C89;
+  --md-outline-variant: #534341;
+  --md-primary: #FFB4AB;
+  --md-primary-hover: #FFDAD6;
+  --md-on-primary: #690005;
+  --md-primary-container: #93000A;
+  --md-on-primary-container: #FFDAD6;
+  --md-secondary-container: #5D3F3B;
+  --md-on-secondary-container: #FFDAD6;
+  --md-tertiary: #84CFFF;
+  --md-tertiary-container: #004C6D;
+  --md-on-tertiary-container: #C7E7FF;
+  --md-inverse-surface: #EDE0DE;
+  --md-inverse-on-surface: #332F2E;
+}
+
 @layer base {
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    background-color: var(--md-surface);
+    color: var(--md-on-surface);
+  }
+
+  body {
+    background-color: var(--md-surface);
+    color: var(--md-on-surface);
   }
 
   h1, h2, h3, h4, .font-display {
@@ -23,7 +81,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid #D91E18;
+    outline: 2px solid var(--md-primary);
     outline-offset: 2px;
   }
 }
@@ -57,7 +115,7 @@
 @keyframes modalReveal {
   from {
     opacity: 0;
-    transform: translateY(14px) scale(0.99);
+    transform: translateY(14px) scale(0.985);
   }
   to {
     opacity: 1;
@@ -87,14 +145,25 @@
   }
 }
 
-@keyframes toastUp {
+@keyframes drawerSlideRtl {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateX(-24px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateX(0);
+  }
+}
+
+@keyframes toastUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }
 
@@ -118,26 +187,46 @@
   }
 }
 
+@keyframes diamondPop {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.18);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
 .animate-modal-reveal {
-  animation: modalReveal 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: modalReveal 200ms cubic-bezier(0.2, 0, 0, 1) forwards;
 }
 
 .animate-sheet-up {
-  animation: sheetUp 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: sheetUp 240ms cubic-bezier(0.2, 0, 0, 1) forwards;
 }
 
 .animate-drawer-slide {
-  animation: drawerSlide 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: drawerSlide 220ms cubic-bezier(0.2, 0, 0, 1) forwards;
+}
+
+[dir="rtl"] .animate-drawer-slide {
+  animation: drawerSlideRtl 220ms cubic-bezier(0.2, 0, 0, 1) forwards;
 }
 
 .animate-toast-up {
-  animation: toastUp 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: toastUp 200ms cubic-bezier(0.2, 0, 0, 1) forwards;
 }
 
 .animate-splash-pop {
-  animation: splashPop 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: splashPop 460ms cubic-bezier(0.2, 0, 0, 1) forwards;
 }
 
 .animate-splash-progress {
   animation: splashProgress 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-diamond-pop {
+  animation: diamondPop 380ms cubic-bezier(0.2, 0, 0, 1);
 }

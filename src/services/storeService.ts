@@ -17,11 +17,14 @@ import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from '../firebase.ts';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
+  DIAMONDS_PER_DOWNLOAD,
   FIELD_LIMITS,
   FIELD_PATTERNS,
   type AdminEmailRecord,
   type AdminRecord,
   type AppFormInput,
+  type DiamondClaim,
+  type DiamondSummary,
   type Release,
   type StaffAccess,
   type StaffRole,
@@ -30,6 +33,8 @@ import {
   type UserDownload,
 } from '../types.ts';
 import { SHOWCASE_APPS, SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
+import { compareVersions } from '../utils/deviceUpdates.ts';
+import { buildDiamondClaimId } from '../utils/diamonds.ts';
 
 function sanitizeString(value: string, maxLen: number): string {
   return value.trim().slice(0, maxLen);
@@ -76,8 +81,14 @@ export function validateAppForm(input: AppFormInput): string | null {
   if (!FIELD_PATTERNS.githubOrEmpty.test(input.githubRepoUrl.trim())) {
     return 'GitHub Repo URL must start with https://github.com/ (or stay empty).';
   }
-  if (!FIELD_PATTERNS.httpOrEmpty.test(input.coverUrl.trim())) {
-    return 'Cover URL must be a valid https:// URL or built-in preset.';
+  const coverTrimmed = input.coverUrl.trim();
+  const validCoverHttp =
+    coverTrimmed.length <= FIELD_LIMITS.urlMax && FIELD_PATTERNS.httpOrEmpty.test(coverTrimmed);
+  const validCoverData =
+    coverTrimmed.length <= FIELD_LIMITS.coverDataUrlMax &&
+    FIELD_PATTERNS.safeCoverDataUrl.test(coverTrimmed);
+  if (!validCoverHttp && !validCoverData) {
+    return 'App icon must be a valid https:// URL, built-in preset, or uploaded PNG/JPEG/WebP image (under 100 KB).';
   }
   if (!FIELD_PATTERNS.sha256.test(input.sha256.trim())) {
     return 'SHA-256 checksum must be exactly 64 hex characters (or stay empty).';
@@ -193,13 +204,38 @@ export async function fetchStoreApps(includeDrafts: boolean): Promise<StoreApp[]
 export async function fetchAppReleases(appId: string): Promise<Release[]> {
   const path = `apps/${appId}/releases`;
   try {
-    const q = query(collection(db, path), limit(30));
+    const q = query(collection(db, path), limit(100));
     const snap = await getDocs(q);
     const list = snap.docs.map((d) => d.data() as Release);
-    return list.sort((a, b) => b.releaseDate.localeCompare(a.releaseDate));
+    return list.sort((a, b) => {
+      const dateCmp = b.releaseDate.localeCompare(a.releaseDate);
+      if (dateCmp !== 0) return dateCmp;
+      return compareVersions(b.version, a.version);
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export async function fetchRecentReleaseActivity(
+  apps: StoreApp[]
+): Promise<{ release: Release; appTitle: string; category: StoreApp['category'] }[]> {
+  const realApps = apps.filter((a) => !a.isSamplePreview).slice(0, 18);
+  const results = await Promise.allSettled(
+    realApps.map(async (app) => {
+      const list = await fetchAppReleases(app.id);
+      return list.map((release) => ({
+        release,
+        appTitle: app.title,
+        category: app.category,
+      }));
+    })
+  );
+  const merged: { release: Release; appTitle: string; category: StoreApp['category'] }[] = [];
+  for (const r of results) {
+    if (r.status === 'fulfilled') merged.push(...r.value);
+  }
+  return merged.sort((a, b) => b.release.releaseDate.localeCompare(a.release.releaseDate));
 }
 
 export async function saveApp(
@@ -231,7 +267,7 @@ export async function saveApp(
         platforms: input.platforms.slice(0, 6),
         downloadUrl: sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
         githubRepoUrl: sanitizeString(input.githubRepoUrl, FIELD_LIMITS.urlMax),
-        coverUrl: sanitizeString(input.coverUrl, FIELD_LIMITS.urlMax),
+        coverUrl: sanitizeString(input.coverUrl, FIELD_LIMITS.coverDataUrlMax),
         coverPreset: sanitizeString(input.coverPreset || 'minimal-slate', 64),
         sha256: sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
         featured: Boolean(input.featured),
@@ -243,6 +279,18 @@ export async function saveApp(
         updatedAt: serverTimestamp(),
       });
     } else {
+      let existsAlready = false;
+      try {
+        const existingSnap = await getDoc(docRef);
+        existsAlready = existingSnap.exists();
+      } catch (readError) {
+        console.warn('Pre-create existence check skipped:', path, readError);
+      }
+      if (existsAlready) {
+        throw new Error(
+          `An app with Store ID "${id}" already exists. Choose a different Store ID or edit the existing app.`
+        );
+      }
       const releaseId = `v-${input.currentVersion.trim().replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 48) || 'initial'}`;
       const batch = writeBatch(db);
       batch.set(docRef, {
@@ -262,7 +310,7 @@ export async function saveApp(
         platforms: input.platforms.slice(0, 6),
         downloadUrl: sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
         githubRepoUrl: sanitizeString(input.githubRepoUrl, FIELD_LIMITS.urlMax),
-        coverUrl: sanitizeString(input.coverUrl, FIELD_LIMITS.urlMax),
+        coverUrl: sanitizeString(input.coverUrl, FIELD_LIMITS.coverDataUrlMax),
         coverPreset: sanitizeString(input.coverPreset || 'minimal-slate', 64),
         sha256: sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
         featured: Boolean(input.featured),
@@ -291,6 +339,9 @@ export async function saveApp(
       await batch.commit();
     }
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('An app with Store ID')) {
+      throw error;
+    }
     handleFirestoreError(error, isEditing ? OperationType.UPDATE : OperationType.CREATE, path);
   }
 }
@@ -326,8 +377,15 @@ export async function publishNewRelease(
   const path = `apps/${app.id}/releases/${releaseId}`;
 
   try {
+    const releaseRef = doc(db, 'apps', app.id, 'releases', releaseId);
+    const existingRel = await getDoc(releaseRef);
+    if (existingRel.exists()) {
+      throw new Error(
+        `Version v${release.version.trim()} already exists for ${app.title}. Enter a newer version number.`
+      );
+    }
     const batch = writeBatch(db);
-    batch.set(doc(db, 'apps', app.id, 'releases', releaseId), {
+    batch.set(releaseRef, {
       id: releaseId,
       appId: app.id,
       version: sanitizeString(release.version, FIELD_LIMITS.versionMax),
@@ -353,6 +411,9 @@ export async function publishNewRelease(
     });
     await batch.commit();
   } catch (error) {
+    if (error instanceof Error && error.message.includes('already exists for')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -372,18 +433,25 @@ export async function toggleAppStatus(app: StoreApp): Promise<void> {
 export async function deleteStoreApp(appId: string): Promise<void> {
   const path = `apps/${appId}`;
   try {
-    const releasesSnap = await getDocs(query(collection(db, 'apps', appId, 'releases'), limit(50)));
-    const batch = writeBatch(db);
-    releasesSnap.docs.forEach((d) => batch.delete(d.ref));
-    batch.delete(doc(db, 'apps', appId));
-    await batch.commit();
+    // Delete all release subdocuments in safe chunks under Firestore's 500-op batch cap
+    while (true) {
+      const releasesSnap = await getDocs(
+        query(collection(db, 'apps', appId, 'releases'), limit(400))
+      );
+      if (releasesSnap.empty) break;
+      const batch = writeBatch(db);
+      releasesSnap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+      if (releasesSnap.size < 400) break;
+    }
+    await deleteDoc(doc(db, 'apps', appId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-export async function recordUserDownload(app: StoreApp, user: User): Promise<void> {
-  if (app.isSamplePreview || !user.emailVerified) return;
+export async function recordUserDownload(app: StoreApp, user: User): Promise<boolean> {
+  if (app.isSamplePreview || !user.emailVerified) return false;
   const appPath = `apps/${app.id}`;
   const dlId = `${app.id}-${Date.now()}`;
   const dlPath = `users/${user.uid}/downloads/${dlId}`;
@@ -401,9 +469,19 @@ export async function recordUserDownload(app: StoreApp, user: User): Promise<voi
       userId: user.uid,
       downloadedAt: serverTimestamp(),
     });
+    return true;
   } catch (error) {
     console.warn('Download log skipped:', appPath, dlPath, error);
+    return false;
   }
+}
+
+function downloadSortMillis(entry: UserDownload): number {
+  const ts = entry.downloadedAt as { toMillis?: () => number; seconds?: number } | undefined;
+  if (ts && typeof ts.toMillis === 'function') return ts.toMillis();
+  if (ts && typeof ts.seconds === 'number') return ts.seconds * 1000;
+  const m = entry.id.match(/-(\d{10,})$/);
+  return m ? Number(m[1]) : 0;
 }
 
 export async function fetchUserLibrary(uid: string): Promise<{
@@ -413,18 +491,113 @@ export async function fetchUserLibrary(uid: string): Promise<{
   try {
     const [dlSnap, bmSnap] = await Promise.all([
       getDocs(
-        query(collection(db, 'users', uid, 'downloads'), where('userId', '==', uid), limit(30))
+        query(collection(db, 'users', uid, 'downloads'), where('userId', '==', uid), limit(50))
       ),
       getDocs(
         query(collection(db, 'users', uid, 'bookmarks'), where('userId', '==', uid), limit(50))
       ),
     ]);
+    const downloads = dlSnap.docs
+      .map((d) => d.data() as UserDownload)
+      .sort((a, b) => downloadSortMillis(b) - downloadSortMillis(a));
     return {
-      downloads: dlSnap.docs.map((d) => d.data() as UserDownload).reverse(),
+      downloads,
       bookmarks: bmSnap.docs.map((d) => d.data() as UserBookmark),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `users/${uid}`);
+  }
+}
+
+function claimSortMillis(entry: DiamondClaim): number {
+  const ts = entry.claimedAt as { toMillis?: () => number; seconds?: number } | string | undefined;
+  if (typeof ts === 'string') return Date.parse(ts) || 0;
+  if (ts && typeof ts.toMillis === 'function') return ts.toMillis();
+  if (ts && typeof ts.seconds === 'number') return ts.seconds * 1000;
+  return 0;
+}
+
+export async function fetchUserDiamonds(uid: string): Promise<{
+  summary: DiamondSummary | null;
+  claims: DiamondClaim[];
+}> {
+  try {
+    const [sumSnap, claimsSnap] = await Promise.all([
+      getDoc(doc(db, 'users', uid, 'rewards', 'summary')),
+      getDocs(
+        query(collection(db, 'users', uid, 'diamondClaims'), where('userId', '==', uid), limit(60))
+      ),
+    ]);
+    const claims = claimsSnap.docs
+      .map((d) => d.data() as DiamondClaim)
+      .sort((a, b) => claimSortMillis(b) - claimSortMillis(a));
+    return {
+      summary: sumSnap.exists() ? (sumSnap.data() as DiamondSummary) : null,
+      claims,
+    };
+  } catch (error) {
+    console.warn('Could not load diamond balance:', error);
+    return { summary: null, claims: [] };
+  }
+}
+
+export async function awardDownloadDiamonds(
+  app: StoreApp,
+  version: string,
+  user: User
+): Promise<{ awarded: boolean; diamonds: number; claimId: string }> {
+  const claimId = buildDiamondClaimId(app.id, version);
+  const summaryRef = doc(db, 'users', user.uid, 'rewards', 'summary');
+  const claimRef = doc(db, 'users', user.uid, 'diamondClaims', claimId);
+  try {
+    const [claimSnap, sumSnap] = await Promise.all([getDoc(claimRef), getDoc(summaryRef)]);
+    const currentBalance = sumSnap.exists()
+      ? (sumSnap.data() as DiamondSummary).diamonds || 0
+      : 0;
+    if (claimSnap.exists()) {
+      return { awarded: false, diamonds: currentBalance, claimId };
+    }
+
+    const batch = writeBatch(db);
+    batch.set(claimRef, {
+      id: claimId,
+      userId: user.uid,
+      appId: sanitizeString(app.id, FIELD_LIMITS.appIdMax),
+      appTitle: sanitizeString(app.title, FIELD_LIMITS.titleMax),
+      version: sanitizeString(version, FIELD_LIMITS.versionMax),
+      amount: DIAMONDS_PER_DOWNLOAD,
+      claimedAt: serverTimestamp(),
+    });
+
+    if (sumSnap.exists()) {
+      batch.update(summaryRef, {
+        diamonds: increment(DIAMONDS_PER_DOWNLOAD),
+        totalEarned: increment(DIAMONDS_PER_DOWNLOAD),
+        downloadsRewarded: increment(1),
+        lastClaimId: claimId,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(summaryRef, {
+        userId: user.uid,
+        diamonds: DIAMONDS_PER_DOWNLOAD,
+        totalEarned: DIAMONDS_PER_DOWNLOAD,
+        downloadsRewarded: 1,
+        lastClaimId: claimId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+    return {
+      awarded: true,
+      diamonds: currentBalance + DIAMONDS_PER_DOWNLOAD,
+      claimId,
+    };
+  } catch (error) {
+    console.warn('Diamond reward claim skipped:', claimId, error);
+    return { awarded: false, diamonds: 0, claimId };
   }
 }
 

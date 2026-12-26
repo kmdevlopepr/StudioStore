@@ -144,7 +144,7 @@
         },
         "coverUrl": {
           "type": "string",
-          "maxLength": 500
+          "maxLength": 140000
         },
         "coverPreset": {
           "type": "string",
@@ -403,6 +403,85 @@
         }
       },
       "required": ["appId", "appTitle", "category", "version", "userId", "createdAt"]
+    },
+    "DiamondSummary": {
+      "title": "DiamondSummary",
+      "description": "Per-user diamond rewards balance earned by downloading apps and updates.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "diamonds": {
+          "type": "integer"
+        },
+        "totalEarned": {
+          "type": "integer"
+        },
+        "downloadsRewarded": {
+          "type": "integer"
+        },
+        "lastClaimId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "diamonds", "totalEarned", "downloadsRewarded", "lastClaimId", "createdAt", "updatedAt"]
+    },
+    "DiamondClaim": {
+      "title": "DiamondClaim",
+      "description": "Immutable record preventing duplicate diamond claims for the same app version.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "appTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[0-9a-zA-Z._+\\-]+$"
+        },
+        "amount": {
+          "type": "integer"
+        },
+        "claimedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userId", "appId", "appTitle", "version", "amount", "claimedAt"]
     }
   },
   "firestore": {
@@ -433,6 +512,14 @@
     "/users/{userId}/bookmarks/{appId}": {
       "schema": { "$ref": "#/entities/UserBookmark" },
       "description": "Per-user saved apps list."
+    },
+    "/users/{userId}/rewards/summary": {
+      "schema": { "$ref": "#/entities/DiamondSummary" },
+      "description": "Per-user diamond rewards balance and total downloads rewarded."
+    },
+    "/users/{userId}/diamondClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/DiamondClaim" },
+      "description": "Per-user immutable diamond reward claim ledger preventing double claims."
     }
   }
 }

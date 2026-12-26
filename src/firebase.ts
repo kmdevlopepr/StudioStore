@@ -6,7 +6,7 @@ import {
   signOut as firebaseSignOut,
   type User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
@@ -68,6 +68,40 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function getReadableErrorMessage(
+  error: unknown,
+  fallback = 'Something went wrong. Please try again.'
+): string {
+  if (!error) return fallback;
+  const raw = error instanceof Error ? error.message : String(error);
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw) as { error?: unknown };
+    if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+      const msg = parsed.error.trim();
+      if (msg.includes('Missing or insufficient permissions')) {
+        return 'You do not have permission to perform this action.';
+      }
+      if (msg.includes('offline')) {
+        return 'You appear to be offline. Reconnect and try again.';
+      }
+      return msg;
+    }
+  } catch {
+    // Plain error message
+  }
+  if (raw.includes('Missing or insufficient permissions')) {
+    return 'You do not have permission to perform this action.';
+  }
+  if (raw.includes('the client is offline') || raw.includes('network-request-failed')) {
+    return 'You appear to be offline. Reconnect and try again.';
+  }
+  if (raw.includes('popup-closed-by-user')) {
+    return 'Sign-in window was closed before finishing.';
+  }
+  return raw;
+}
+
 export async function signInWithGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
@@ -77,14 +111,3 @@ export async function signOutUser(): Promise<void> {
   await firebaseSignOut(auth);
 }
 
-async function testConnection(): Promise<void> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-
-testConnection();

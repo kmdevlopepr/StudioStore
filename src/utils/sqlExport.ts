@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS apps (
   platforms_csv   VARCHAR(120) NOT NULL,
   download_url    VARCHAR(500) NOT NULL DEFAULT '',
   github_repo_url VARCHAR(500) NOT NULL DEFAULT '',
-  cover_url       VARCHAR(500) NOT NULL DEFAULT '',
+  cover_url       TEXT NOT NULL DEFAULT '',
   sha256          VARCHAR(64) NOT NULL DEFAULT '',
   featured        INTEGER NOT NULL DEFAULT 0,
   status          VARCHAR(16) NOT NULL CHECK (status IN ('published', 'draft')),
@@ -265,23 +265,22 @@ export async function computeSha256Hex(file: File): Promise<string> {
 }
 
 export function buildReleaseManifestText(app: StoreApp): string {
-  return [
+  const lines: (string | null)[] = [
     `${app.title} v${app.currentVersion}`,
     `Category: ${app.category}`,
     `Release Date: ${app.releaseDate}`,
     `File: ${app.fileName} (${app.fileSize})`,
     `Platforms: ${app.platforms.join(', ')}`,
     `License: ${app.license}`,
-    app.sha256 ? `SHA-256: ${app.sha256}` : '',
-    app.githubRepoUrl ? `GitHub: ${app.githubRepoUrl}` : '',
-    app.downloadUrl ? `Download URL: ${app.downloadUrl}` : '',
+    app.sha256 ? `SHA-256: ${app.sha256}` : null,
+    app.githubRepoUrl ? `GitHub: ${app.githubRepoUrl}` : null,
+    app.downloadUrl ? `Download URL: ${app.downloadUrl}` : null,
     '',
     'Release Notes:',
     app.changelog || 'Initial release.',
     '',
     'Description:',
     app.description,
-  ]
-    .filter((line) => line !== undefined)
-    .join('\n');
+  ];
+  return lines.filter((line): line is string => line !== null).join('\n');
 }

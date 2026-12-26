@@ -27,9 +27,9 @@ export function SearchOverlay({
   const [filterCat, setFilterCat] = useState<'all' | AppCategory>('all');
 
   useEffect(() => {
-    if (open) {
-      setTimeout(() => inputRef.current?.focus(), 60);
-    }
+    if (!open) return;
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 60);
+    return () => window.clearTimeout(timer);
   }, [open]);
 
   useEffect(() => {
@@ -68,18 +68,18 @@ export function SearchOverlay({
       onClick={onClose}
     >
       <div
-        className="w-full h-full md:h-auto md:max-h-[80vh] md:max-w-2xl bg-white dark:bg-[#15181F] md:rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-modal-reveal"
+        className="w-full h-full md:h-auto md:max-h-[80vh] md:max-w-2xl bg-[var(--md-surface-container-low)] md:rounded-[28px] shadow-2xl flex flex-col overflow-hidden animate-modal-reveal"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Search Input Bar */}
-        <div className="flex items-center gap-2 px-3 py-3 border-b border-slate-200/80 dark:border-zinc-800">
+        <div className="flex items-center gap-2 px-3 py-3 border-b border-[var(--md-outline-variant)]/35">
           <button
             type="button"
             onClick={onClose}
             aria-label="Close search"
             className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
           </button>
 
           <input
@@ -117,10 +117,10 @@ export function SearchOverlay({
                 key={opt.id}
                 type="button"
                 onClick={() => setFilterCat(opt.id)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                   active
-                    ? 'bg-[#D91E18] text-white'
-                    : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-700'
+                    ? 'bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)]'
+                    : 'bg-[var(--md-surface-container-high)] text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-highest)]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" strokeWidth={2.2} />
@@ -188,7 +188,7 @@ export function SearchOverlay({
                       e.stopPropagation();
                       onQuickDownload(app);
                     }}
-                    className="shrink-0 px-3.5 py-1.5 rounded-full bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[#B31410] dark:text-[#FF8A85] hover:bg-[#D91E18] hover:text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors"
+                    className="shrink-0 px-4 py-1.5 rounded-full bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] hover:bg-[var(--md-primary)] hover:text-[var(--md-on-primary)] text-xs font-semibold inline-flex items-center gap-1 transition-colors"
                   >
                     <Download className="w-3.5 h-3.5" />
                     Get

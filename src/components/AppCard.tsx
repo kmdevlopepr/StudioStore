@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
+  ArrowRight,
   BadgeCheck,
+  Check,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -10,8 +12,10 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { CATEGORY_LABELS, type StoreApp } from '../types.ts';
+import { getAppPackageName, type DeviceUpdateMatch } from '../utils/deviceUpdates.ts';
 import { AppIconTile } from './AppIconTile.tsx';
 import { CATEGORY_VISUALS, formatDownloads, MetaItem } from './StoreIcons.tsx';
+import { useLanguage } from '../i18n.tsx';
 
 interface AppCardProps {
   app: StoreApp;
@@ -27,9 +31,9 @@ export function AppCard({ app, onOpen }: AppCardProps) {
       onClick={() => onOpen(app)}
       aria-label={`${app.title}, version ${app.currentVersion}, ${app.fileSize}`}
       title={`${app.title} · v${app.currentVersion} · ${app.fileSize}`}
-      className="group flex flex-col items-start text-left w-full shrink-0 rounded-2xl p-1.5 -m-1.5 transition-all hover:bg-slate-100/80 dark:hover:bg-zinc-800/50 active:scale-[0.98]"
+      className="group flex flex-col items-start text-left w-full shrink-0 rounded-[20px] p-2 -m-2 transition-colors hover:bg-[var(--md-surface-container)] active:scale-[0.97]"
     >
-      <div className="w-full aspect-square transition-transform duration-150 ease-out group-hover:-translate-y-0.5">
+      <div className="w-full aspect-square transition-transform duration-200 ease-out group-hover:-translate-y-0.5">
         <AppIconTile
           title={app.title}
           category={app.category}
@@ -38,132 +42,292 @@ export function AppCard({ app, onOpen }: AppCardProps) {
           sizeClass="w-full h-full"
         />
       </div>
-      <span className="mt-2 text-[12.5px] sm:text-[13px] font-semibold text-[#111318] dark:text-zinc-100 leading-[1.28] line-clamp-2 w-full">
+      <span className="mt-2.5 text-[12.5px] sm:text-[13px] font-semibold text-[var(--md-on-surface)] leading-[1.28] line-clamp-2 w-full">
         {app.title}
       </span>
-      <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-zinc-400 tabular-nums truncate w-full">
-        <HardDrive className="w-3 h-3 shrink-0 opacity-70" strokeWidth={2} />
+      <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[var(--md-on-surface-variant)] tabular-nums truncate w-full">
+        <HardDrive className="w-3 h-3 shrink-0 opacity-75" strokeWidth={2} />
         <span className="truncate">{app.fileSize}</span>
       </span>
     </button>
   );
 }
 
-/** Signature Android Store featured carousel banner with dots & prev/next controls */
+/** Touch & pointer draggable Material Design 3 filled featured app card slider */
 export function AppCarouselBanner({
   apps,
   onOpen,
   onQuickDownload,
+  installedMap,
 }: {
   apps: StoreApp[];
   onOpen: (app: StoreApp) => void;
   onQuickDownload: (app: StoreApp) => void;
+  installedMap?: Record<string, boolean>;
 }) {
-  const slides = apps.slice(0, 4);
+  const { isRtl, t } = useLanguage();
+  const slides = apps.slice(0, 5);
   const [index, setIndex] = useState(0);
+  const [dragOffset, setDragOffset] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const pointerIdRef = useRef<number | null>(null);
+  const startXRef = useRef(0);
+  const startYRef = useRef(0);
+  const startTimeRef = useRef(0);
+  const dragAxisRef = useRef<'none' | 'x' | 'y'>('none');
+  const didDragRef = useRef(false);
 
   useEffect(() => {
     if (index >= slides.length) setIndex(0);
   }, [index, slides.length]);
 
   useEffect(() => {
-    if (slides.length <= 1) return;
+    if (slides.length <= 1 || isDragging || isPaused) return;
     const timer = window.setInterval(() => {
       setIndex((prev) => (prev + 1) % slides.length);
     }, 6500);
     return () => window.clearInterval(timer);
-  }, [slides.length]);
+  }, [slides.length, isDragging, isPaused]);
 
   if (slides.length === 0) return null;
 
-  const app = slides[index] || slides[0];
-  const catVisual = CATEGORY_VISUALS[app.category];
-  const CatIcon = catVisual.icon;
+  const goTo = (nextIdx: number) => {
+    const clamped = ((nextIdx % slides.length) + slides.length) % slides.length;
+    setIndex(clamped);
+  };
 
-  const slideBg =
-    app.category === 'games'
-      ? 'from-[#181210] via-[#271812] to-[#57200D]'
-      : app.category === 'tools'
-      ? 'from-[#0F131A] via-[#192231] to-[#273449]'
-      : 'from-[#14161C] via-[#1D1B22] to-[#4A1112]';
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    // Do not hijack button clicks inside the banner
+    if ((e.target as HTMLElement).closest('button')) return;
+    if (slides.length <= 1) return;
+
+    pointerIdRef.current = e.pointerId;
+    startXRef.current = e.clientX;
+    startYRef.current = e.clientY;
+    startTimeRef.current = performance.now();
+    dragAxisRef.current = 'none';
+    didDragRef.current = false;
+    setIsDragging(false);
+  };
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (pointerIdRef.current !== e.pointerId) return;
+
+    const dx = e.clientX - startXRef.current;
+    const dy = e.clientY - startYRef.current;
+
+    if (dragAxisRef.current === 'none') {
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        dragAxisRef.current = 'x';
+        didDragRef.current = true;
+        setIsDragging(true);
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore capture errors on synthetic events
+        }
+      } else {
+        dragAxisRef.current = 'y';
+        pointerIdRef.current = null;
+        return;
+      }
+    }
+
+    if (dragAxisRef.current === 'x') {
+      // Subtle rubber-band resistance at first / last slide
+      const atStart = index === 0 && dx > 0;
+      const atEnd = index === slides.length - 1 && dx < 0;
+      const adjusted = atStart || atEnd ? dx * 0.28 : dx;
+      setDragOffset(adjusted);
+    }
+  };
+
+  const finishDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (pointerIdRef.current !== e.pointerId) return;
+
+    const dx = e.clientX - startXRef.current;
+    const elapsed = Math.max(1, performance.now() - startTimeRef.current);
+    const velocity = Math.abs(dx) / elapsed; // px per ms
+    const width = viewportRef.current?.offsetWidth || 320;
+    const threshold = Math.min(90, width * 0.16);
+
+    if (dragAxisRef.current === 'x') {
+      if (dx < -threshold || (dx < -28 && velocity > 0.32)) {
+        if (index < slides.length - 1) setIndex((prev) => prev + 1);
+      } else if (dx > threshold || (dx > 28 && velocity > 0.32)) {
+        if (index > 0) setIndex((prev) => prev - 1);
+      }
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    pointerIdRef.current = null;
+    dragAxisRef.current = 'none';
+    setIsDragging(false);
+    setDragOffset(0);
+    if (didDragRef.current) {
+      window.setTimeout(() => {
+        didDragRef.current = false;
+      }, 0);
+    }
+  };
+
+  const getSlideTint = (category: StoreApp['category']) =>
+    category === 'tools'
+      ? 'bg-[var(--md-tertiary-container)]/65'
+      : category === 'games'
+      ? 'bg-[var(--md-secondary-container)]/90'
+      : 'bg-[var(--md-primary-container)]/55';
 
   return (
-    <div className="px-4 sm:px-6 lg:px-8">
+    <div
+      className="px-4 sm:px-6 lg:px-8"
+      onMouseEnter={() => setIsPaused(true)}
+      onMouseLeave={() => setIsPaused(false)}
+    >
       <div
-        role="button"
-        tabIndex={0}
-        onClick={() => onOpen(app)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onOpen(app);
-          }
-        }}
-        className={`group relative overflow-hidden rounded-[28px] bg-gradient-to-br ${slideBg} text-white p-5 sm:p-7 cursor-pointer shadow-[0_14px_38px_rgba(17,19,24,0.18)] ring-1 ring-white/10 transition-colors duration-300`}
+        ref={viewportRef}
+        dir="ltr"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={finishDrag}
+        onPointerCancel={finishDrag}
+        className="relative overflow-hidden rounded-[28px] bg-[var(--md-surface-container-high)] touch-pan-y select-none cursor-grab active:cursor-grabbing"
       >
-        {/* Subtle decorative blurred artwork backdrop when cover photo exists */}
-        {app.coverUrl && (
-          <img
-            src={app.coverUrl}
-            alt=""
-            aria-hidden="true"
-            referrerPolicy="no-referrer"
-            className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-[0.16] scale-110 blur-xl transition-transform duration-500 group-hover:scale-115"
-          />
-        )}
+        {/* Sliding Flex Track (LTR-anchored so RTL mode slides accurately) */}
         <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -right-14 -top-14 w-64 h-64 rounded-full bg-[#D91E18]/30 blur-3xl"
-        />
+          style={{
+            transform: `translate3d(calc(-${index * 100}% + ${dragOffset}px), 0, 0)`,
+            transition: isDragging
+              ? 'none'
+              : 'transform 380ms cubic-bezier(0.2, 0, 0, 1)',
+          }}
+          className="flex will-change-transform"
+        >
+          {slides.map((app) => {
+            const catVisual = CATEGORY_VISUALS[app.category];
+            const CatIcon = catVisual.icon;
+            const isInstalled = Boolean(installedMap?.[getAppPackageName(app)]);
+            return (
+              <div
+                key={app.id}
+                dir={isRtl ? 'rtl' : 'ltr'}
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  if (didDragRef.current) {
+                    didDragRef.current = false;
+                    return;
+                  }
+                  onOpen(app);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onOpen(app);
+                  }
+                }}
+                className="relative w-full shrink-0 overflow-hidden bg-[var(--md-surface-container-high)] text-[var(--md-on-surface)] p-5 pb-12 sm:p-7 sm:pb-12"
+              >
+                {app.coverUrl && (
+                  <img
+                    src={app.coverUrl}
+                    alt=""
+                    aria-hidden="true"
+                    draggable={false}
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      e.currentTarget.style.display = 'none';
+                    }}
+                    className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-[0.06] dark:opacity-[0.09] scale-110 blur-2xl"
+                  />
+                )}
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute -end-16 -top-16 w-72 h-72 rounded-full blur-3xl ${getSlideTint(app.category)}`}
+                />
 
-        <div className="relative flex flex-col sm:flex-row sm:items-center gap-5 min-h-[124px]">
-          <AppIconTile
-            title={app.title}
-            category={app.category}
-            coverUrl={app.coverUrl}
-            coverPreset={app.coverPreset}
-            sizeClass="w-[72px] h-[72px] sm:w-[92px] sm:h-[92px] ring-2 ring-white/20"
-          />
+                <div className="relative flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-6 min-h-[128px]">
+                  <AppIconTile
+                    title={app.title}
+                    category={app.category}
+                    coverUrl={app.coverUrl}
+                    coverPreset={app.coverPreset}
+                    sizeClass="w-[76px] h-[76px] sm:w-[92px] sm:h-[92px]"
+                  />
 
-          <div className="min-w-0 flex-1">
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#FF9B96]">
-              <CatIcon className="w-3.5 h-3.5" strokeWidth={2.2} />
-              <span>Featured {CATEGORY_LABELS[app.category]}</span>
-            </div>
-            <div className="mt-1 flex items-center gap-1.5 min-w-0">
-              <h2 className="font-display text-xl sm:text-[26px] font-bold tracking-tight text-white leading-tight truncate">
-                {app.title}
-              </h2>
-              <BadgeCheck className="w-5 h-5 text-[#FF8A85] shrink-0" aria-label="Verified" />
-            </div>
-            <p className="mt-1 text-sm text-zinc-200/90 line-clamp-2 max-w-xl">
-              {app.tagline}
-            </p>
-            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-zinc-200 font-mono">
-              <MetaItem kind="version" value={`v${app.currentVersion}`} iconClassName="text-[#FF8A85]" />
-              <MetaItem kind="size" value={app.fileSize} iconClassName="text-zinc-300" />
-              <MetaItem kind="android" value={(app.minAndroid || 'Android 8.0+').replace('Android ', '')} iconClassName="text-zinc-300" />
-              <MetaItem kind="downloads" value={formatDownloads(app.downloadCount)} iconClassName="text-zinc-300" />
-            </div>
-          </div>
+                  <div className="min-w-0 flex-1">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] text-[11px] font-semibold tracking-wide">
+                      <CatIcon className="w-3 h-3" strokeWidth={2.3} />
+                      <span>Featured {CATEGORY_LABELS[app.category]}</span>
+                    </span>
+                    <div className="mt-2 flex items-center gap-1.5 min-w-0">
+                      <h2 className="font-display text-xl sm:text-[26px] font-bold tracking-tight text-[var(--md-on-surface)] leading-tight truncate">
+                        {app.title}
+                      </h2>
+                      <BadgeCheck
+                        className="w-5 h-5 text-[var(--md-primary)] shrink-0"
+                        aria-label="Verified"
+                      />
+                    </div>
+                    <p className="mt-1 text-sm text-[var(--md-on-surface-variant)] line-clamp-2 max-w-xl">
+                      {app.tagline}
+                    </p>
+                    <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[var(--md-on-surface-variant)] font-mono">
+                      <MetaItem
+                        kind="version"
+                        value={`v${app.currentVersion}`}
+                        iconClassName="text-[var(--md-primary)]"
+                      />
+                      <MetaItem kind="size" value={app.fileSize} />
+                      <MetaItem
+                        kind="android"
+                        value={(app.minAndroid || 'Android 8.0+').replace('Android ', '')}
+                      />
+                      <MetaItem kind="downloads" value={formatDownloads(app.downloadCount)} />
+                    </div>
+                  </div>
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onQuickDownload(app);
-            }}
-            className="self-start sm:self-center shrink-0 min-h-[44px] px-6 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors shadow-lg active:scale-[0.98]"
-          >
-            <Download className="w-4 h-4" strokeWidth={2.2} />
-            Install
-          </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onQuickDownload(app);
+                    }}
+                    className={`self-start sm:self-center shrink-0 min-h-[44px] px-6 rounded-full text-sm font-semibold inline-flex items-center gap-2 transition-all active:scale-[0.97] ${
+                      isInstalled
+                        ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
+                        : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
+                    }`}
+                  >
+                    {isInstalled ? (
+                      t.open
+                    ) : (
+                      <>
+                        <Download className="w-4 h-4" strokeWidth={2.2} />
+                        {t.install}
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
 
-        {/* Bottom Carousel Indicators + Prev/Next Controls */}
+        {/* Overlay Indicators + Desktop Arrow Controls */}
         {slides.length > 1 && (
-          <div className="relative mt-4 pt-2 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-1.5">
+          <div className="absolute bottom-3.5 left-5 right-5 sm:left-7 sm:right-7 flex items-center justify-between pointer-events-none">
+            <div className="flex items-center gap-1.5 pointer-events-auto">
               {slides.map((s, idx) => (
                 <button
                   key={s.id}
@@ -171,26 +335,26 @@ export function AppCarouselBanner({
                   aria-label={`Show featured item ${s.title}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setIndex(idx);
+                    goTo(idx);
                   }}
-                  className={`h-1.5 rounded-full transition-all ${
+                  className={`h-1.5 rounded-full transition-all duration-300 ${
                     idx === index
-                      ? 'w-6 bg-white'
-                      : 'w-1.5 bg-white/35 hover:bg-white/60'
+                      ? 'w-7 bg-[var(--md-primary)]'
+                      : 'w-1.5 bg-[var(--md-outline-variant)] hover:bg-[var(--md-outline)]'
                   }`}
                 />
               ))}
             </div>
 
-            <div className="hidden sm:flex items-center gap-1.5">
+            <div className="hidden sm:flex items-center gap-1.5 pointer-events-auto">
               <button
                 type="button"
                 aria-label="Previous featured app"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setIndex((prev) => (prev - 1 + slides.length) % slides.length);
+                  goTo(index - 1);
                 }}
-                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors"
+                className="w-8 h-8 rounded-full bg-[var(--md-surface-container-lowest)]/85 hover:bg-[var(--md-surface-container-lowest)] text-[var(--md-on-surface)] flex items-center justify-center transition-colors"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -199,9 +363,9 @@ export function AppCarouselBanner({
                 aria-label="Next featured app"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setIndex((prev) => (prev + 1) % slides.length);
+                  goTo(index + 1);
                 }}
-                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors"
+                className="w-8 h-8 rounded-full bg-[var(--md-surface-container-lowest)]/85 hover:bg-[var(--md-surface-container-lowest)] text-[var(--md-on-surface)] flex items-center justify-center transition-colors"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -221,6 +385,7 @@ export function AppGroupedShelf({
   onOpenApp,
   onQuickDownload,
   onSeeAll,
+  installedMap,
 }: {
   title: string;
   icon?: LucideIcon;
@@ -228,10 +393,11 @@ export function AppGroupedShelf({
   onOpenApp: (app: StoreApp) => void;
   onQuickDownload: (app: StoreApp) => void;
   onSeeAll?: () => void;
+  installedMap?: Record<string, boolean>;
 }) {
+  const { t } = useLanguage();
   if (apps.length === 0) return null;
 
-  // Group into columns of 3 rows each
   const columns: StoreApp[][] = [];
   for (let i = 0; i < Math.min(apps.length, 9); i += 3) {
     columns.push(apps.slice(i, i + 3));
@@ -242,11 +408,11 @@ export function AppGroupedShelf({
       <div className="flex items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
         <div className="flex items-center gap-2.5 min-w-0">
           {Icon && (
-            <span className="w-7 h-7 rounded-lg bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[#D91E18] dark:text-[#FF8A85] flex items-center justify-center shrink-0">
+            <span className="w-7 h-7 rounded-lg bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] flex items-center justify-center shrink-0">
               <Icon className="w-4 h-4" strokeWidth={2.2} />
             </span>
           )}
-          <h2 className="font-display text-[17px] sm:text-[18px] font-bold tracking-tight text-[#111318] dark:text-white truncate">
+          <h2 className="font-display text-[17px] sm:text-[18px] font-bold tracking-tight text-[var(--md-on-surface)] truncate">
             {title}
           </h2>
         </div>
@@ -255,18 +421,18 @@ export function AppGroupedShelf({
             type="button"
             onClick={onSeeAll}
             aria-label={`View all ${title}`}
-            className="min-w-[36px] min-h-[36px] -mr-2 flex items-center justify-center rounded-full text-[#D91E18] dark:text-[#FF8A85] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/20 transition-colors shrink-0"
+            className="min-w-[36px] min-h-[36px] -mr-2 flex items-center justify-center rounded-full text-[var(--md-primary)] hover:bg-[var(--md-primary-container)]/55 transition-colors shrink-0"
           >
             <ChevronRight className="w-5 h-5" strokeWidth={2.2} />
           </button>
         )}
       </div>
 
-      <div className="flex xl:grid xl:grid-cols-3 gap-4 overflow-x-auto xl:overflow-visible no-scrollbar px-4 sm:px-6 lg:px-8 pb-1 snap-x snap-mandatory">
+      <div className="flex xl:grid xl:grid-cols-3 gap-4 overflow-x-auto xl:overflow-visible no-scrollbar overscroll-x-contain px-4 sm:px-6 lg:px-8 pb-1 snap-x snap-mandatory scroll-pl-4 sm:scroll-pl-6">
         {columns.map((col, colIdx) => (
           <div
             key={colIdx}
-            className="w-[84vw] max-w-[360px] xl:w-auto xl:max-w-none shrink-0 snap-start rounded-2xl bg-[#F7F8FA]/70 dark:bg-[#15181F]/80 border border-slate-200/60 dark:border-zinc-800/70 divide-y divide-slate-200/50 dark:divide-zinc-800/70 overflow-hidden"
+            className="w-[85vw] max-w-[360px] xl:w-auto xl:max-w-none shrink-0 snap-start rounded-[28px] bg-[var(--md-surface-container)] divide-y divide-[var(--md-outline-variant)]/25 overflow-hidden"
           >
             {col.map((app) => {
               const catVisual = CATEGORY_VISUALS[app.category];
@@ -283,27 +449,27 @@ export function AppGroupedShelf({
                   }}
                   role="button"
                   tabIndex={0}
-                  className="flex items-center gap-3 p-3 hover:bg-white dark:hover:bg-[#1C2029] transition-colors cursor-pointer"
+                  className="flex items-center gap-3.5 p-3.5 hover:bg-[var(--md-surface-container-high)] transition-colors cursor-pointer"
                 >
                   <AppIconTile
                     title={app.title}
                     category={app.category}
                     coverUrl={app.coverUrl}
                     coverPreset={app.coverPreset}
-                    sizeClass="w-[52px] h-[52px]"
+                    sizeClass="w-[54px] h-[54px]"
                   />
                   <div className="min-w-0 flex-1">
-                    <p className="text-[13.5px] font-semibold text-[#111318] dark:text-white truncate">
+                    <p className="text-[14px] font-semibold text-[var(--md-on-surface)] truncate">
                       {app.title}
                     </p>
-                    <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
+                    <div className="mt-0.5 flex items-center gap-2.5 text-[11px] text-[var(--md-on-surface-variant)]">
                       <span className="inline-flex items-center gap-1 truncate">
                         <CatIcon className="w-3 h-3 shrink-0 opacity-80" strokeWidth={2} />
                         {CATEGORY_LABELS[app.category]}
                       </span>
                       <MetaItem kind="size" value={app.fileSize} className="font-mono" />
                     </div>
-                    <div className="mt-0.5 flex items-center gap-2.5 text-[11px] font-mono text-slate-500 dark:text-zinc-400">
+                    <div className="mt-0.5 flex items-center gap-2.5 text-[11px] font-mono text-[var(--md-on-surface-variant)]">
                       <MetaItem kind="version" value={`v${app.currentVersion}`} />
                       <MetaItem kind="downloads" value={formatDownloads(app.downloadCount)} />
                     </div>
@@ -314,9 +480,13 @@ export function AppGroupedShelf({
                       e.stopPropagation();
                       onQuickDownload(app);
                     }}
-                    className="shrink-0 min-h-[34px] px-3.5 rounded-full bg-white dark:bg-[#232833] text-[#B31410] dark:text-[#FF8A85] border border-slate-200/80 dark:border-zinc-700 hover:bg-[#D91E18] hover:border-[#D91E18] hover:text-white text-xs font-semibold transition-colors"
+                    className={`shrink-0 min-h-[36px] px-4 rounded-full text-xs font-semibold transition-all active:scale-[0.97] ${
+                      installedMap?.[getAppPackageName(app)]
+                        ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
+                        : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
+                    }`}
                   >
-                    Get
+                    {installedMap?.[getAppPackageName(app)] ? t.open : t.install}
                   </button>
                 </div>
               );
@@ -349,11 +519,11 @@ export function AppShelf({
       <div className="flex items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
         <div className="flex items-center gap-2.5 min-w-0">
           {Icon && (
-            <span className="w-7 h-7 rounded-lg bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[#D91E18] dark:text-[#FF8A85] flex items-center justify-center shrink-0">
+            <span className="w-7 h-7 rounded-lg bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] flex items-center justify-center shrink-0">
               <Icon className="w-4 h-4" strokeWidth={2.2} />
             </span>
           )}
-          <h2 className="font-display text-[17px] sm:text-[18px] font-bold tracking-tight text-[#111318] dark:text-white truncate">
+          <h2 className="font-display text-[17px] sm:text-[18px] font-bold tracking-tight text-[var(--md-on-surface)] truncate">
             {title}
           </h2>
         </div>
@@ -362,18 +532,18 @@ export function AppShelf({
             type="button"
             onClick={onSeeAll}
             aria-label={`View all ${title}`}
-            className="min-w-[36px] min-h-[36px] -mr-2 flex items-center justify-center rounded-full text-[#D91E18] dark:text-[#FF8A85] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/20 transition-colors shrink-0"
+            className="min-w-[36px] min-h-[36px] -mr-2 flex items-center justify-center rounded-full text-[var(--md-primary)] hover:bg-[var(--md-primary-container)]/55 transition-colors shrink-0"
           >
             <ChevronRight className="w-5 h-5" strokeWidth={2.2} />
           </button>
         )}
       </div>
 
-      <div className="flex lg:grid lg:grid-cols-6 xl:grid-cols-7 gap-3.5 sm:gap-5 overflow-x-auto lg:overflow-visible no-scrollbar px-4 sm:px-6 lg:px-8 pb-1 snap-x snap-mandatory">
+      <div className="flex lg:grid lg:grid-cols-6 xl:grid-cols-7 gap-4 sm:gap-5 overflow-x-auto lg:overflow-visible no-scrollbar overscroll-x-contain px-4 sm:px-6 lg:px-8 pb-1 snap-x snap-mandatory scroll-pl-4 sm:scroll-pl-6">
         {apps.map((app) => (
           <div
             key={app.id}
-            className="w-[80px] sm:w-[94px] lg:w-auto shrink-0 snap-start"
+            className="w-[82px] sm:w-[96px] lg:w-auto shrink-0 snap-start"
           >
             <AppCard app={app} onOpen={onOpenApp} />
           </div>
@@ -383,15 +553,26 @@ export function AppShelf({
   );
 }
 
-/** Ranked list row for Top charts with crisp size, version, downloads & category icons */
+/** Ranked list row for Top charts with podium rank styling and metadata icons */
 export function AppChartRow({
   app,
   rank,
   onOpen,
   onQuickDownload,
-}: AppCardProps & { rank: number }) {
+  isInstalled,
+}: AppCardProps & { rank: number; isInstalled?: boolean }) {
+  const { t } = useLanguage();
   const catVisual = CATEGORY_VISUALS[app.category];
   const CatIcon = catVisual.icon;
+
+  const rankBadge =
+    rank === 1
+      ? 'bg-[var(--md-primary)] text-[var(--md-on-primary)]'
+      : rank === 2
+      ? 'bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)]'
+      : rank === 3
+      ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)]'
+      : 'text-[var(--md-on-surface-variant)]';
 
   return (
     <div
@@ -404,14 +585,10 @@ export function AppChartRow({
       }}
       tabIndex={0}
       role="button"
-      className="group flex items-center gap-3.5 px-3 py-3 rounded-2xl hover:bg-slate-100/80 dark:hover:bg-zinc-800/60 transition-colors cursor-pointer"
+      className="group flex items-center gap-3.5 px-3.5 py-3.5 rounded-[24px] bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] transition-colors cursor-pointer"
     >
       <span
-        className={`w-7 text-center text-sm font-bold tabular-nums shrink-0 ${
-          rank <= 3
-            ? 'text-[#D91E18] dark:text-[#FF8A85]'
-            : 'text-slate-400 dark:text-zinc-500'
-        }`}
+        className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold tabular-nums shrink-0 ${rankBadge}`}
       >
         {rank}
       </span>
@@ -425,10 +602,10 @@ export function AppChartRow({
       />
 
       <div className="min-w-0 flex-1">
-        <h3 className="text-sm font-semibold text-[#111318] dark:text-zinc-100 truncate">
+        <h3 className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
           {app.title}
         </h3>
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500 dark:text-zinc-400">
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--md-on-surface-variant)]">
           <span className="inline-flex items-center gap-1">
             <CatIcon className="w-3.5 h-3.5 shrink-0 opacity-80" strokeWidth={2} />
             {CATEGORY_LABELS[app.category]}
@@ -446,17 +623,36 @@ export function AppChartRow({
           if (onQuickDownload) onQuickDownload(app);
           else onOpen(app);
         }}
-        className="shrink-0 min-h-[38px] px-4 py-1.5 rounded-full bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[#B31410] dark:text-[#FF8A85] hover:bg-[#D91E18] hover:text-white dark:hover:bg-[#D91E18] dark:hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+        className={`shrink-0 min-h-[38px] px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap ${
+          isInstalled
+            ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
+            : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
+        }`}
       >
-        <Download className="w-3.5 h-3.5" strokeWidth={2.2} />
-        Install
+        {isInstalled ? (
+          t.open
+        ) : (
+          <>
+            <Download className="w-3.5 h-3.5" strokeWidth={2.2} />
+            {t.install}
+          </>
+        )}
       </button>
     </div>
   );
 }
 
-/** Updates row showing version, size, and date icons plus Update CTA */
-export function AppUpdateRow({ app, onOpen, onQuickDownload }: AppCardProps) {
+/** Updates row showing version, size, date icons, and live device update status */
+export function AppUpdateRow({
+  app,
+  deviceMatch,
+  onOpen,
+  onQuickDownload,
+}: AppCardProps & { deviceMatch?: DeviceUpdateMatch }) {
+  const hasUpdate = deviceMatch?.status === 'update_available';
+  const isUpToDate =
+    deviceMatch?.status === 'up_to_date' || deviceMatch?.status === 'ahead';
+
   return (
     <div
       onClick={() => onOpen(app)}
@@ -468,7 +664,7 @@ export function AppUpdateRow({ app, onOpen, onQuickDownload }: AppCardProps) {
       }}
       tabIndex={0}
       role="button"
-      className="flex items-start gap-3.5 px-4 py-3.5 rounded-2xl hover:bg-slate-100/70 dark:hover:bg-zinc-800/50 transition-colors cursor-pointer"
+      className="flex items-start gap-3.5 px-4 py-4 rounded-[24px] bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] transition-colors cursor-pointer"
     >
       <AppIconTile
         title={app.title}
@@ -480,11 +676,20 @@ export function AppUpdateRow({ app, onOpen, onQuickDownload }: AppCardProps) {
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <h3 className="text-sm font-semibold text-[#111318] dark:text-white truncate">
-              {app.title}
-            </h3>
-            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] font-mono text-slate-500 dark:text-zinc-400">
-              <MetaItem kind="version" value={`v${app.currentVersion}`} iconClassName="text-[#D91E18] dark:text-[#FF8A85]" />
+            <div className="flex items-center gap-2 min-w-0">
+              <h3 className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
+                {app.title}
+              </h3>
+              {hasUpdate && (
+                <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--md-primary-container)] text-[10.5px] font-mono font-semibold text-[var(--md-on-primary-container)]">
+                  v{deviceMatch.installed.version}
+                  <ArrowRight className="w-2.5 h-2.5" strokeWidth={2.5} />
+                  v{app.currentVersion}
+                </span>
+              )}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] font-mono text-[var(--md-on-surface-variant)]">
+              <MetaItem kind="version" value={`v${app.currentVersion}`} iconClassName="text-[var(--md-primary)]" />
               <MetaItem kind="size" value={app.fileSize} />
               <MetaItem kind="date" value={app.releaseDate} />
             </div>
@@ -496,13 +701,33 @@ export function AppUpdateRow({ app, onOpen, onQuickDownload }: AppCardProps) {
               if (onQuickDownload) onQuickDownload(app);
               else onOpen(app);
             }}
-            className="shrink-0 min-h-[36px] px-4 rounded-full bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[#B31410] dark:text-[#FF8A85] hover:bg-[#D91E18] hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            className={`shrink-0 min-h-[36px] px-4 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap ${
+              hasUpdate
+                ? 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
+                : isUpToDate
+                ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)]'
+                : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
+            }`}
           >
-            <RefreshCw className="w-3.5 h-3.5" strokeWidth={2.2} />
-            Update
+            {hasUpdate ? (
+              <>
+                <RefreshCw className="w-3.5 h-3.5" strokeWidth={2.2} />
+                Update
+              </>
+            ) : isUpToDate ? (
+              <>
+                <Check className="w-3.5 h-3.5" strokeWidth={2.4} />
+                Latest
+              </>
+            ) : (
+              <>
+                <Download className="w-3.5 h-3.5" strokeWidth={2.2} />
+                Install
+              </>
+            )}
           </button>
         </div>
-        <p className="mt-1.5 text-xs text-slate-600 dark:text-zinc-400 line-clamp-2 leading-relaxed">
+        <p className="mt-1.5 text-xs text-[var(--md-on-surface-variant)] line-clamp-2 leading-relaxed">
           {app.changelog || app.tagline}
         </p>
       </div>
@@ -510,7 +735,7 @@ export function AppUpdateRow({ app, onOpen, onQuickDownload }: AppCardProps) {
   );
 }
 
-/** Compact Preview Banner Card used inside AdminAppForm preview */
+/** Compact Material Design 3 filled preview card used inside AdminAppForm */
 export function AppBannerCard({ app, onOpen, onQuickDownload }: AppCardProps) {
   return (
     <div
@@ -523,7 +748,7 @@ export function AppBannerCard({ app, onOpen, onQuickDownload }: AppCardProps) {
           onOpen(app);
         }
       }}
-      className="flex items-center gap-3.5 p-4 rounded-2xl bg-white dark:bg-[#191D25] border border-slate-200/80 dark:border-zinc-800 shadow-sm cursor-pointer"
+      className="flex items-center gap-3.5 p-4 rounded-[24px] bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] transition-colors cursor-pointer"
     >
       <AppIconTile
         title={app.title}
@@ -533,10 +758,10 @@ export function AppBannerCard({ app, onOpen, onQuickDownload }: AppCardProps) {
         sizeClass="w-14 h-14"
       />
       <div className="min-w-0 flex-1">
-        <p className="text-sm font-semibold text-[#111318] dark:text-white truncate">
+        <p className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
           {app.title}
         </p>
-        <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] font-mono text-slate-500 dark:text-zinc-400">
+        <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] font-mono text-[var(--md-on-surface-variant)]">
           <span className="inline-flex items-center gap-1">
             <Tag className="w-3 h-3" />v{app.currentVersion}
           </span>
@@ -552,7 +777,7 @@ export function AppBannerCard({ app, onOpen, onQuickDownload }: AppCardProps) {
           if (onQuickDownload) onQuickDownload(app);
           else onOpen(app);
         }}
-        className="shrink-0 px-4 py-1.5 rounded-full bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[#B31410] dark:text-[#FF8A85] text-xs font-semibold inline-flex items-center gap-1.5"
+        className="shrink-0 min-h-[38px] px-4 rounded-full bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
       >
         <Download className="w-3.5 h-3.5" />
         Install

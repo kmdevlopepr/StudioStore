@@ -3,8 +3,11 @@ import {
   Bookmark,
   Download,
   Gamepad2,
+  Gem,
+  Globe,
   Grid2x2,
   History,
+  Info,
   LogOut,
   Moon,
   Shield,
@@ -13,8 +16,9 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type { StaffAccess } from '../types.ts';
-import { BRAND_ICON_SRC } from './SplashScreen.tsx';
+import { STORE_VERSION, type StaffAccess } from '../types.ts';
+import { useLanguage } from '../i18n.tsx';
+import { HEADER_LOGO_SRC } from './SplashScreen.tsx';
 
 export type NavSection = 'apps' | 'games' | 'tools' | 'updates' | 'admin';
 
@@ -28,28 +32,24 @@ interface HeaderProps {
   onOpenLibrary: () => void;
   darkMode: boolean;
   onToggleTheme: () => void;
+  updateCount?: number;
+  onOpenVersion?: () => void;
+  diamonds: number;
+  diamondPulse?: number;
 }
 
-const SECTION_TITLES: Record<NavSection, string> = {
-  apps: 'Apps',
-  games: 'Games',
-  tools: 'Tools',
-  updates: 'Updates',
-  admin: 'Admin Panel',
-};
-
-const BOTTOM_TABS: { id: NavSection; label: string; icon: typeof Grid2x2 }[] = [
-  { id: 'apps', label: 'Apps', icon: Grid2x2 },
-  { id: 'games', label: 'Games', icon: Gamepad2 },
-  { id: 'tools', label: 'Tools', icon: Wrench },
-  { id: 'updates', label: 'Updates', icon: History },
+const BOTTOM_TABS: { id: NavSection; icon: typeof Grid2x2 }[] = [
+  { id: 'apps', icon: Grid2x2 },
+  { id: 'games', icon: Gamepad2 },
+  { id: 'tools', icon: Wrench },
+  { id: 'updates', icon: History },
 ];
 
-const PUBLIC_RAIL_TABS: { id: NavSection; label: string; icon: typeof Grid2x2 }[] = [
-  { id: 'apps', label: 'Apps', icon: Grid2x2 },
-  { id: 'games', label: 'Games', icon: Gamepad2 },
-  { id: 'tools', label: 'Tools', icon: Wrench },
-  { id: 'updates', label: 'Updates', icon: History },
+const PUBLIC_RAIL_TABS: { id: NavSection; icon: typeof Grid2x2 }[] = [
+  { id: 'apps', icon: Grid2x2 },
+  { id: 'games', icon: Gamepad2 },
+  { id: 'tools', icon: Wrench },
+  { id: 'updates', icon: History },
 ];
 
 const ROLE_LABELS: Record<NonNullable<StaffAccess['role']>, string> = {
@@ -68,9 +68,19 @@ export function Header({
   onOpenLibrary,
   darkMode,
   onToggleTheme,
+  updateCount = 0,
+  onOpenVersion,
+  diamonds,
+  diamondPulse = 0,
 }: HeaderProps) {
+  const { t, toggleLang } = useLanguage();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [user?.photoURL]);
 
   useEffect(() => {
     function handleOutside(e: MouseEvent) {
@@ -82,95 +92,167 @@ export function Header({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [menuOpen]);
 
+  const sectionTitles: Record<NavSection, string> = {
+    apps: t.apps,
+    games: t.games,
+    tools: t.tools,
+    updates: t.updates,
+    admin: t.adminPanel,
+  };
+
+  const tabLabels: Record<NavSection, string> = {
+    apps: t.apps,
+    games: t.games,
+    tools: t.tools,
+    updates: t.updates,
+    admin: t.admin,
+  };
+
   const railTabs = staffAccess.isStaff
-    ? [...PUBLIC_RAIL_TABS, { id: 'admin' as NavSection, label: 'Admin', icon: Shield }]
+    ? [...PUBLIC_RAIL_TABS, { id: 'admin' as NavSection, icon: Shield }]
     : PUBLIC_RAIL_TABS;
 
   return (
     <>
-      {/* Desktop Left Navigation Rail */}
-      <aside className="hidden md:flex fixed top-0 left-0 bottom-0 w-24 lg:w-60 flex-col bg-[#F7F8FA] dark:bg-[#15181F] border-r border-slate-200/80 dark:border-zinc-800/80 z-40 px-2.5 lg:px-4 py-5">
+      {/* Material Design 3 Navigation Rail / Drawer (mirrors automatically in RTL) */}
+      <aside className="hidden md:flex fixed top-0 start-0 bottom-0 w-24 lg:w-64 flex-col bg-[var(--md-surface-container-low)] z-40 px-3 lg:px-4 py-5">
+        {/* Top-left standalone PNG brand mark — no text beside picture */}
         <button
           type="button"
           onClick={() => onSelectSection('apps')}
-          className="flex items-center justify-center lg:justify-start gap-3 px-1.5 lg:px-2.5 mb-7 text-left group"
+          aria-label="BuildShelf Home"
+          className="flex items-center justify-center lg:justify-start px-2 mb-6 group focus-visible:outline-2 rounded-2xl min-h-[48px]"
         >
           <img
-            src={BRAND_ICON_SRC}
+            src={HEADER_LOGO_SRC}
             alt="BuildShelf"
-            className="w-10 h-10 rounded-[24%] object-cover shadow-sm shrink-0 transition-transform group-hover:scale-105"
+            className="h-12 w-auto max-w-[140px] object-contain shrink-0 transition-transform duration-200 group-hover:scale-105 dark:drop-shadow-[0_2px_10px_rgba(255,255,255,0.14)]"
           />
-          <div className="hidden lg:block min-w-0">
-            <span className="block font-display text-xl font-extrabold tracking-tight text-[#111318] dark:text-white leading-none">
-              Build<span className="text-[#D91E18]">Shelf</span>
-            </span>
-            <span className="block text-[11px] font-medium text-slate-500 dark:text-zinc-400 mt-1">
-              Android Store
-            </span>
-          </div>
         </button>
 
-        <nav aria-label="Store navigation" className="flex-1 space-y-1.5">
+        <nav aria-label="Store navigation" className="flex-1 space-y-1">
           {railTabs.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
+            const showBadge = item.id === 'updates' && updateCount > 0;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => onSelectSection(item.id)}
-                className={`w-full flex flex-col lg:flex-row items-center lg:gap-3.5 py-2.5 px-2 lg:px-4 rounded-full transition-colors ${
+                className={`relative w-full flex flex-col lg:flex-row items-center lg:gap-3.5 py-2.5 lg:py-3 px-2 lg:px-4 rounded-full transition-colors duration-200 ${
                   active
-                    ? 'bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[#B31410] dark:text-[#FF8A85] font-semibold'
-                    : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-200/60 dark:hover:bg-zinc-800/60 font-medium'
+                    ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] font-semibold'
+                    : 'text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] font-medium'
                 }`}
               >
-                <Icon className="w-5 h-5 shrink-0" strokeWidth={active ? 2.2 : 1.8} />
-                <span className="text-[11px] lg:text-sm mt-1 lg:mt-0 whitespace-nowrap">
-                  {item.label}
+                <span className="relative inline-flex items-center justify-center shrink-0">
+                  <Icon className="w-5 h-5" strokeWidth={active ? 2.3 : 1.85} />
+                  {showBadge && (
+                    <span
+                      aria-label={`${updateCount} update${updateCount === 1 ? '' : 's'} available`}
+                      className="lg:hidden absolute -top-1.5 -end-2 min-w-[16px] h-4 px-1 rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)] text-[10px] font-bold leading-none flex items-center justify-center"
+                    >
+                      {updateCount > 9 ? '9+' : updateCount}
+                    </span>
+                  )}
                 </span>
+                <span className="text-[11px] lg:text-sm mt-1 lg:mt-0 whitespace-nowrap flex-1 text-start">
+                  {tabLabels[item.id]}
+                </span>
+                {showBadge && (
+                  <span
+                    aria-label={`${updateCount} update${updateCount === 1 ? '' : 's'} available`}
+                    className="hidden lg:inline-flex min-w-[22px] h-5 px-1.5 rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)] text-[11px] font-bold leading-none items-center justify-center tabular-nums"
+                  >
+                    {updateCount > 99 ? '99+' : updateCount}
+                  </span>
+                )}
               </button>
             );
           })}
         </nav>
 
-        <div className="pt-4 border-t border-slate-200/80 dark:border-zinc-800 space-y-1">
+        <div className="pt-4 border-t border-[var(--md-outline-variant)]/40 space-y-1">
+          <button
+            type="button"
+            onClick={toggleLang}
+            className="w-full flex flex-col lg:flex-row items-center lg:gap-3.5 py-2.5 px-2 lg:px-4 rounded-full text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] transition-colors"
+          >
+            <Globe className="w-5 h-5" />
+            <span className="text-[11px] lg:text-sm mt-1 lg:mt-0 whitespace-nowrap">
+              {t.languageLabel}
+            </span>
+          </button>
           <button
             type="button"
             onClick={onToggleTheme}
-            className="w-full flex flex-col lg:flex-row items-center lg:gap-3.5 py-2.5 px-2 lg:px-4 rounded-full text-slate-600 dark:text-zinc-400 hover:bg-slate-200/60 dark:hover:bg-zinc-800/60 transition-colors"
+            className="w-full flex flex-col lg:flex-row items-center lg:gap-3.5 py-2.5 px-2 lg:px-4 rounded-full text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] transition-colors"
           >
             {darkMode ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
             <span className="text-[11px] lg:text-sm mt-1 lg:mt-0 whitespace-nowrap">
-              {darkMode ? 'Light mode' : 'Dark mode'}
+              {darkMode ? t.lightMode : t.darkMode}
             </span>
           </button>
+          {onOpenVersion && (
+            <button
+              type="button"
+              onClick={onOpenVersion}
+              className="w-full hidden lg:flex items-center gap-3 px-4 py-2 rounded-full text-[11px] font-mono text-[var(--md-on-surface-variant)]/80 hover:text-[var(--md-primary)] hover:bg-[var(--md-surface-container-high)] transition-colors"
+            >
+              <Info className="w-3.5 h-3.5" />
+              <span>v{STORE_VERSION}</span>
+            </button>
+          )}
         </div>
       </aside>
 
-      {/* Top App Bar */}
-      <header className="sticky top-0 z-30 md:pl-24 lg:pl-60 h-14 sm:h-16 bg-white/95 dark:bg-[#0F1115]/95 backdrop-blur-md">
+      {/* Material Design 3 Top App Bar */}
+      <header className="sticky top-0 z-30 md:ps-24 lg:ps-64 h-16 bg-[var(--md-surface)]/92 backdrop-blur-md">
         <div className="h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src={BRAND_ICON_SRC}
-              alt="BuildShelf"
-              className="md:hidden w-8 h-8 rounded-[24%] object-cover shadow-sm shrink-0"
-            />
-            <h1 className="font-display text-[21px] sm:text-2xl font-bold tracking-tight text-[#111318] dark:text-white truncate">
-              {SECTION_TITLES[activeSection]}
+          {/* Left slot: standalone PNG on mobile (no text beside it); section title on desktop */}
+          <div className="flex items-center min-w-0">
+            <button
+              type="button"
+              onClick={() => onSelectSection('apps')}
+              aria-label="BuildShelf Home"
+              className="md:hidden inline-flex items-center justify-center min-h-[44px] py-1 shrink-0 active:scale-95 transition-transform"
+            >
+              <img
+                src={HEADER_LOGO_SRC}
+                alt="BuildShelf"
+                className="h-10 w-auto max-w-[96px] object-contain dark:drop-shadow-[0_2px_8px_rgba(255,255,255,0.14)]"
+              />
+            </button>
+            <h1 className="hidden md:block font-display text-[22px] lg:text-[24px] font-bold tracking-tight text-[var(--md-on-surface)] truncate">
+              {sectionTitles[activeSection]}
             </h1>
           </div>
 
-          <div className="flex items-center gap-1" ref={menuRef}>
+          <div className="flex items-center gap-1.5 sm:gap-2" ref={menuRef}>
+            {/* M3 Tertiary Diamond Points Balance */}
+            <button
+              key={diamondPulse}
+              type="button"
+              onClick={onOpenLibrary}
+              aria-label={`${diamonds} ${t.diamonds}`}
+              title={`${diamonds} ${t.diamonds} · ${t.diamondsHint}`}
+              className={`min-h-[40px] px-3.5 rounded-full bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95 dark:hover:brightness-110 active:scale-95 inline-flex items-center gap-1.5 text-xs font-bold tabular-nums transition-all shrink-0 ${
+                diamondPulse > 0 ? 'animate-diamond-pop' : ''
+              }`}
+            >
+              <Gem className="w-4 h-4 shrink-0" strokeWidth={2.2} />
+              <span>{diamonds.toLocaleString()}</span>
+            </button>
+
             <button
               type="button"
               onClick={onOpenLibrary}
-              aria-label="Downloads and saved apps"
-              title="Downloads & Library"
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+              aria-label={t.library}
+              title={t.library}
+              className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-full bg-[var(--md-surface-container-high)] text-[var(--md-on-surface-variant)] hover:bg-[var(--md-primary-container)] hover:text-[var(--md-on-primary-container)] active:scale-95 transition-all"
             >
-              <Download className="w-[21px] h-[21px]" strokeWidth={1.9} />
+              <Download className="w-[19px] h-[19px]" strokeWidth={2} />
             </button>
 
             <div className="relative">
@@ -181,50 +263,51 @@ export function Header({
                 aria-haspopup="menu"
                 aria-label="Account menu"
                 title="Account"
-                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] transition-colors"
               >
-                {user?.photoURL ? (
+                {user?.photoURL && !avatarFailed ? (
                   <img
                     src={user.photoURL}
                     alt={user.displayName || 'Account avatar'}
                     referrerPolicy="no-referrer"
-                    className="w-8 h-8 rounded-full object-cover ring-2 ring-[#FDECEC] dark:ring-[#D91E18]/50"
+                    onError={() => setAvatarFailed(true)}
+                    className="w-8 h-8 rounded-full object-cover ring-2 ring-[var(--md-primary-container)]"
                   />
                 ) : (
-                  <UserCircle2 className="w-[23px] h-[23px]" strokeWidth={1.85} />
+                  <UserCircle2 className="w-[24px] h-[24px]" strokeWidth={1.85} />
                 )}
               </button>
 
               {menuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-1.5 w-64 rounded-2xl bg-white dark:bg-[#191D25] border border-slate-200 dark:border-zinc-800 shadow-xl py-2 z-50 animate-modal-reveal"
+                  className="absolute end-0 mt-1.5 w-64 rounded-[24px] bg-[var(--md-surface-container-high)] border border-[var(--md-outline-variant)]/40 shadow-xl py-2 z-50 animate-modal-reveal"
                 >
                   {user ? (
-                    <div className="px-4 py-2.5 border-b border-slate-100 dark:border-zinc-800">
-                      <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                    <div className="px-4 py-2.5 border-b border-[var(--md-outline-variant)]/30">
+                      <p className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
                         {user.displayName || 'Member'}
                       </p>
-                      <p className="text-xs text-slate-500 dark:text-zinc-400 truncate mt-0.5">
+                      <p className="text-xs text-[var(--md-on-surface-variant)] truncate mt-0.5">
                         {user.email}
                       </p>
                       {staffAccess.isStaff && staffAccess.role && (
-                        <p className="text-xs font-semibold text-[#D91E18] dark:text-[#FF8A85] mt-1">
+                        <p className="text-xs font-semibold text-[var(--md-primary)] mt-1">
                           {ROLE_LABELS[staffAccess.role]}
                         </p>
                       )}
                     </div>
                   ) : (
-                    <div className="px-3 pb-2 border-b border-slate-100 dark:border-zinc-800">
+                    <div className="px-3 pb-2 border-b border-[var(--md-outline-variant)]/30">
                       <button
                         type="button"
                         onClick={() => {
                           setMenuOpen(false);
                           onSignIn();
                         }}
-                        className="w-full py-2.5 px-4 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-sm font-semibold transition-colors"
+                        className="w-full py-2.5 px-4 rounded-full bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)] text-sm font-semibold transition-colors"
                       >
-                        Sign in with Google
+                        {t.signInGoogle}
                       </button>
                     </div>
                   )}
@@ -236,10 +319,30 @@ export function Header({
                       setMenuOpen(false);
                       onOpenLibrary();
                     }}
-                    className="w-full px-4 py-2.5 text-left text-sm text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center gap-3"
+                    className="w-full px-3.5 py-2.5 text-start text-sm font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)] flex items-center gap-3"
                   >
-                    <Bookmark className="w-4 h-4 text-slate-400" />
-                    My library &amp; downloads
+                    <span className="w-8 h-8 rounded-full bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] flex items-center justify-center shrink-0">
+                      <Gem className="w-4 h-4" strokeWidth={2.2} />
+                    </span>
+                    <span className="flex-1 truncate">{t.diamonds}</span>
+                    <span className="font-mono text-xs font-bold tabular-nums text-[var(--md-tertiary)]">
+                      {diamonds.toLocaleString()}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenLibrary();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-start text-sm font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)] flex items-center gap-3"
+                  >
+                    <span className="w-8 h-8 rounded-full bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] flex items-center justify-center shrink-0">
+                      <Bookmark className="w-4 h-4" strokeWidth={2.1} />
+                    </span>
+                    {t.myLibrary}
                   </button>
 
                   {staffAccess.isStaff && (
@@ -250,12 +353,29 @@ export function Header({
                         setMenuOpen(false);
                         onSelectSection('admin');
                       }}
-                      className="w-full px-4 py-2.5 text-left text-sm font-medium text-[#B31410] dark:text-[#FF8A85] hover:bg-[#FDECEC]/60 dark:hover:bg-[#D91E18]/15 flex items-center gap-3"
+                      className="w-full px-3.5 py-2.5 text-start text-sm font-semibold text-[var(--md-on-primary-container)] hover:bg-[var(--md-primary-container)]/50 flex items-center gap-3"
                     >
-                      <Shield className="w-4 h-4" />
-                      Admin Panel
+                      <span className="w-8 h-8 rounded-full bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] flex items-center justify-center shrink-0">
+                        <Shield className="w-4 h-4" strokeWidth={2.2} />
+                      </span>
+                      {t.adminPanel}
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      toggleLang();
+                      setMenuOpen(false);
+                    }}
+                    className="w-full px-3.5 py-2.5 text-start text-sm font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)] flex items-center gap-3"
+                  >
+                    <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] flex items-center justify-center shrink-0">
+                      <Globe className="w-4 h-4" strokeWidth={2.1} />
+                    </span>
+                    {t.languageLabel}
+                  </button>
 
                   <button
                     type="button"
@@ -264,19 +384,39 @@ export function Header({
                       onToggleTheme();
                       setMenuOpen(false);
                     }}
-                    className="w-full px-4 py-2.5 text-left text-sm text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center gap-3"
+                    className="w-full px-3.5 py-2.5 text-start text-sm font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)] flex items-center gap-3"
                   >
-                    {darkMode ? (
-                      <Sun className="w-4 h-4 text-slate-400" />
-                    ) : (
-                      <Moon className="w-4 h-4 text-slate-400" />
-                    )}
-                    {darkMode ? 'Light theme' : 'Dark theme'}
+                    <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] flex items-center justify-center shrink-0">
+                      {darkMode ? (
+                        <Sun className="w-4 h-4" strokeWidth={2.1} />
+                      ) : (
+                        <Moon className="w-4 h-4" strokeWidth={2.1} />
+                      )}
+                    </span>
+                    {darkMode ? t.lightMode : t.darkMode}
                   </button>
+
+                  {onOpenVersion && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenVersion();
+                      }}
+                      className="w-full px-3.5 py-2.5 text-start text-sm font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)] flex items-center gap-3"
+                    >
+                      <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] flex items-center justify-center shrink-0">
+                        <Info className="w-4 h-4" strokeWidth={2.1} />
+                      </span>
+                      <span className="flex-1">{t.storeVersion}</span>
+                      <span className="font-mono text-[11px] text-[var(--md-on-surface-variant)]">v{STORE_VERSION}</span>
+                    </button>
+                  )}
 
                   {user && (
                     <>
-                      <div className="my-1 border-t border-slate-100 dark:border-zinc-800" />
+                      <div className="my-1 border-t border-[var(--md-outline-variant)]/30" />
                       <button
                         type="button"
                         role="menuitem"
@@ -284,10 +424,12 @@ export function Header({
                           setMenuOpen(false);
                           onSignOut();
                         }}
-                        className="w-full px-4 py-2.5 text-left text-sm text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center gap-3"
+                        className="w-full px-3.5 py-2.5 text-start text-sm font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)] flex items-center gap-3"
                       >
-                        <LogOut className="w-4 h-4 text-slate-400" />
-                        Sign out
+                        <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] flex items-center justify-center shrink-0">
+                          <LogOut className="w-4 h-4" strokeWidth={2.1} />
+                        </span>
+                        {t.signOut}
                       </button>
                     </>
                   )}
@@ -298,42 +440,51 @@ export function Header({
         </div>
       </header>
 
-      {/* Mobile Material 3 Bottom Navigation Bar */}
+      {/* Material Design 3 Bottom Navigation Bar */}
       <nav
         aria-label="Mobile store navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#F7F8FA] dark:bg-[#15181F] border-t border-slate-200/80 dark:border-zinc-800 pb-safe"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--md-surface-container)] pb-safe"
       >
-        <div className={`grid ${staffAccess.isStaff ? 'grid-cols-5' : 'grid-cols-4'} h-[72px]`}>
+        <div className={`grid ${staffAccess.isStaff ? 'grid-cols-5' : 'grid-cols-4'} h-[76px]`}>
           {(staffAccess.isStaff
-            ? [...BOTTOM_TABS, { id: 'admin' as NavSection, label: 'Admin', icon: Shield }]
+            ? [...BOTTOM_TABS, { id: 'admin' as NavSection, icon: Shield }]
             : BOTTOM_TABS
           ).map((tab) => {
             const Icon = tab.icon;
             const active = activeSection === tab.id;
+            const showBadge = tab.id === 'updates' && updateCount > 0;
             return (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => onSelectSection(tab.id)}
-                className="flex flex-col items-center justify-center gap-1.5 min-h-[44px]"
+                className="flex flex-col items-center justify-center gap-1 min-h-[44px]"
               >
                 <span
-                  className={`flex items-center justify-center w-14 h-8 rounded-full transition-colors ${
+                  className={`relative flex items-center justify-center w-16 h-8 rounded-full transition-all duration-200 ${
                     active
-                      ? 'bg-[#FDECEC] dark:bg-[#D91E18]/25 text-[#B31410] dark:text-[#FF8A85]'
-                      : 'text-slate-600 dark:text-zinc-400'
+                      ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]'
+                      : 'text-[var(--md-on-surface-variant)]'
                   }`}
                 >
-                  <Icon className="w-5 h-5" strokeWidth={active ? 2.2 : 1.8} />
+                  <Icon className="w-5 h-5" strokeWidth={active ? 2.3 : 1.85} />
+                  {showBadge && (
+                    <span
+                      aria-label={`${updateCount} update${updateCount === 1 ? '' : 's'} available`}
+                      className="absolute -top-0.5 end-2 min-w-[17px] h-[17px] px-1 rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)] text-[10px] font-bold leading-none flex items-center justify-center ring-2 ring-[var(--md-surface-container)] tabular-nums"
+                    >
+                      {updateCount > 9 ? '9+' : updateCount}
+                    </span>
+                  )}
                 </span>
                 <span
                   className={`text-[11px] leading-none ${
                     active
-                      ? 'font-semibold text-[#111318] dark:text-white'
-                      : 'font-medium text-slate-600 dark:text-zinc-400'
+                      ? 'font-bold text-[var(--md-on-surface)]'
+                      : 'font-medium text-[var(--md-on-surface-variant)]'
                   }`}
                 >
-                  {tab.label}
+                  {tabLabels[tab.id]}
                 </span>
               </button>
             );

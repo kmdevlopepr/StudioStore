@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AppWindow, Gamepad2, Wrench } from 'lucide-react';
 import type { AppCategory } from '../types.ts';
 import { COVER_PRESETS } from '../data/showcaseCatalog.ts';
@@ -21,6 +21,10 @@ export function AppCoverArt({
   className = '',
 }: AppCoverArtProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [coverUrl]);
 
   const preset = COVER_PRESETS.find((p) => p.id === coverPreset);
   const gradient =

@@ -56,6 +56,7 @@ export const FIELD_LIMITS = {
   packageNameMax: 120,
   minAndroidMax: 32,
   apkArchMax: 32,
+  coverDataUrlMax: 140000,
 } as const;
 
 export const FIELD_PATTERNS = {
@@ -67,7 +68,12 @@ export const FIELD_PATTERNS = {
   githubOrEmpty: /^$|^https:\/\/github\.com\/[^\s]+$/,
   packageName: /^$|^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/,
   emailId: /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/,
+  safeCoverDataUrl: /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/,
 } as const;
+
+export const STORE_VERSION = '2.5.0';
+export const STORE_RELEASE_DATE = '2026-12-26';
+export const DIAMONDS_PER_DOWNLOAD = 25;
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'khaleddzbessnes1@gmail.com';
 
@@ -186,4 +192,24 @@ export interface AppFormInput {
   packageName: string;
   minAndroid: string;
   apkArch: string;
+}
+
+export interface DiamondSummary {
+  userId: string;
+  diamonds: number;
+  totalEarned: number;
+  downloadsRewarded: number;
+  lastClaimId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DiamondClaim {
+  id: string;
+  userId: string;
+  appId: string;
+  appTitle: string;
+  version: string;
+  amount: number;
+  claimedAt?: unknown;
 }

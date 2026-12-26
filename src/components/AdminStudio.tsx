@@ -1,5 +1,8 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  AlertTriangle,
+  BarChart3,
+  CheckCircle2,
   Database,
   Eye,
   EyeOff,
@@ -8,13 +11,16 @@ import {
   Lock,
   Pencil,
   Shield,
+  ShieldCheck,
   Tag,
   Trash2,
   UserPlus,
   Users,
   X,
+  XCircle,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { getReadableErrorMessage } from '../firebase.ts';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   CATEGORY_LABELS,
@@ -40,11 +46,14 @@ import {
   updateAdminEmailRole,
   updateAdminRole,
 } from '../services/storeService.ts';
-import { computeSha256Hex, formatBytes } from '../utils/sqlExport.ts';
+import { formatBytes } from '../utils/sqlExport.ts';
+import { validateAndScanApkFile, type ApkScanReport } from '../utils/apkValidator.ts';
 import { AdminAppForm } from './AdminAppForm.tsx';
+import { AdminAnalyticsPanel } from './AdminAnalyticsPanel.tsx';
 import { GitHubSqlExportPanel } from './GitHubSqlExportPanel.tsx';
+import { AppIconTile } from './AppIconTile.tsx';
 
-export type AdminTab = 'catalog' | 'upload' | 'sql' | 'admins';
+export type AdminTab = 'catalog' | 'upload' | 'analytics' | 'sql' | 'admins';
 
 interface AdminStudioProps {
   user: User;
@@ -75,7 +84,10 @@ export function AdminStudio({
   const [editingApp, setEditingApp] = useState<StoreApp | null>(initialEditApp);
   const [releaseApp, setReleaseApp] = useState<StoreApp | null>(initialReleaseApp);
   const [search, setSearch] = useState('');
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [catFilter, setCatFilter] = useState<'all' | 'apps' | 'tools' | 'games'>('all');
+  const [deleteTargetApp, setDeleteTargetApp] = useState<StoreApp | null>(null);
+  const [deletingApp, setDeletingApp] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [importing, setImporting] = useState(false);
 
   // Team State (Full Admins only)
@@ -102,6 +114,8 @@ export function AdminStudio({
   const [relNotes, setRelNotes] = useState('');
   const [relSaving, setRelSaving] = useState(false);
   const [relError, setRelError] = useState('');
+  const [relScanning, setRelScanning] = useState(false);
+  const [relScanReport, setRelScanReport] = useState<ApkScanReport | null>(null);
 
   useEffect(() => {
     if (initialEditApp) {
@@ -156,6 +170,7 @@ export function AdminStudio({
     setRelSha256('');
     setRelNotes('');
     setRelError('');
+    setRelScanReport(null);
   };
 
   if (!staffAccess.isStaff) {
@@ -163,11 +178,16 @@ export function AdminStudio({
   }
 
   const handleSaveApp = async (input: AppFormInput, isEditing: boolean) => {
-    await saveApp(input, user, isEditing);
+    const isPersistedEdit = isEditing && !editingApp?.isSamplePreview;
+    await saveApp(input, user, isPersistedEdit);
     await onRefresh();
     setEditingApp(null);
     setTab('catalog');
-    onNotify(isEditing ? `Saved changes to ${input.title}.` : `Published ${input.title} v${input.currentVersion}.`);
+    onNotify(
+      isPersistedEdit
+        ? `Saved changes to ${input.title}.`
+        : `Published ${input.title} v${input.currentVersion}.`
+    );
   };
 
   const handleImportSample = async () => {
@@ -177,7 +197,7 @@ export function AdminStudio({
       await onRefresh();
       onNotify('Starter catalog imported into your database.');
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not import starter catalog.');
+      onNotify(getReadableErrorMessage(err, 'Could not import starter catalog.'));
     } finally {
       setImporting(false);
     }
@@ -185,34 +205,57 @@ export function AdminStudio({
 
   const handleToggleStatus = async (app: StoreApp) => {
     if (app.isSamplePreview) return;
-    await toggleAppStatus(app);
-    await onRefresh();
-    onNotify(
-      app.status === 'published'
-        ? `${app.title} moved to drafts.`
-        : `${app.title} is now published.`
-    );
+    try {
+      await toggleAppStatus(app);
+      await onRefresh();
+      onNotify(
+        app.status === 'published'
+          ? `${app.title} moved to drafts.`
+          : `${app.title} is now published.`
+      );
+    } catch (err) {
+      onNotify(getReadableErrorMessage(err, 'Could not update app visibility.'));
+    }
   };
 
   const handleDelete = async (app: StoreApp) => {
     if (app.isSamplePreview || !staffAccess.isFullAdmin) return;
-    await deleteStoreApp(app.id);
-    setConfirmDeleteId(null);
-    await onRefresh();
-    onNotify(`Deleted ${app.title}.`);
+    setDeletingApp(true);
+    setDeleteError('');
+    try {
+      await deleteStoreApp(app.id);
+      setDeleteTargetApp(null);
+      await onRefresh();
+      onNotify(`Deleted ${app.title} and all release records.`);
+    } catch (err) {
+      setDeleteError(getReadableErrorMessage(err, 'Could not delete app.'));
+    } finally {
+      setDeletingApp(false);
+    }
   };
 
   const handleReleaseFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setRelError('');
+    setRelScanReport(null);
     setRelFileName(file.name);
     setRelFileSize(formatBytes(file.size));
     setRelFileSizeBytes(Math.floor(file.size));
+    setRelScanning(true);
     try {
-      const hash = await computeSha256Hex(file);
-      setRelSha256(hash);
-    } catch {
-      setRelError('Could not compute SHA-256 hash.');
+      const report = await validateAndScanApkFile(file, {
+        expectedPackageName: releaseApp?.packageName,
+        previousSha256: releaseApp?.sha256,
+        previousVersion: releaseApp?.currentVersion,
+      });
+      setRelSha256(report.sha256);
+      setRelScanReport(report);
+    } catch (err) {
+      setRelError(getReadableErrorMessage(err, 'Could not scan APK file.'));
+    } finally {
+      setRelScanning(false);
+      e.target.value = '';
     }
   };
 
@@ -240,7 +283,7 @@ export function AdminStudio({
       await onRefresh();
       onNotify(`Published ${releaseApp.title} v${relVersion}.`);
     } catch (err) {
-      setRelError(err instanceof Error ? err.message : 'Could not publish release.');
+      setRelError(getReadableErrorMessage(err, 'Could not publish release.'));
     } finally {
       setRelSaving(false);
     }
@@ -256,7 +299,7 @@ export function AdminStudio({
       await loadTeam();
       onNotify(`Added ${inviteRole === 'admin' ? 'administrator' : 'moderator'}.`);
     } catch (err) {
-      setTeamError(err instanceof Error ? err.message : 'Could not add team member.');
+      setTeamError(getReadableErrorMessage(err, 'Could not add team member.'));
     } finally {
       setSavingMember(false);
     }
@@ -269,7 +312,7 @@ export function AdminStudio({
       await loadTeam();
       onNotify(`Updated ${member.email} to ${nextRole}.`);
     } catch (err) {
-      setTeamError(err instanceof Error ? err.message : 'Could not update role.');
+      setTeamError(getReadableErrorMessage(err, 'Could not update role.'));
     }
   };
 
@@ -279,7 +322,7 @@ export function AdminStudio({
       await loadTeam();
       onNotify(`Removed ${email}.`);
     } catch (err) {
-      setTeamError(err instanceof Error ? err.message : 'Could not remove member.');
+      setTeamError(getReadableErrorMessage(err, 'Could not remove member.'));
     }
   };
 
@@ -294,7 +337,7 @@ export function AdminStudio({
       await loadTeam();
       onNotify(`Added ${newUidRole === 'admin' ? 'administrator' : 'moderator'} by UID.`);
     } catch (err) {
-      setTeamError(err instanceof Error ? err.message : 'Could not add team member.');
+      setTeamError(getReadableErrorMessage(err, 'Could not add team member.'));
     } finally {
       setSavingMember(false);
     }
@@ -308,7 +351,7 @@ export function AdminStudio({
       await loadTeam();
       onNotify(`Updated ${member.email} to ${nextRole}.`);
     } catch (err) {
-      setTeamError(err instanceof Error ? err.message : 'Could not update role.');
+      setTeamError(getReadableErrorMessage(err, 'Could not update role.'));
     }
   };
 
@@ -318,16 +361,21 @@ export function AdminStudio({
       await loadTeam();
       onNotify('Removed team member.');
     } catch (err) {
-      setTeamError(err instanceof Error ? err.message : 'Could not remove member.');
+      setTeamError(getReadableErrorMessage(err, 'Could not remove member.'));
     }
   };
 
-  const filteredApps = apps.filter(
-    (a) =>
-      a.title.toLowerCase().includes(search.toLowerCase()) ||
-      a.category.toLowerCase().includes(search.toLowerCase()) ||
-      a.currentVersion.toLowerCase().includes(search.toLowerCase())
-  );
+  const filteredApps = apps.filter((a) => {
+    const matchesCat = catFilter === 'all' || a.category === catFilter;
+    const q = search.toLowerCase();
+    const matchesSearch =
+      !q ||
+      a.title.toLowerCase().includes(q) ||
+      a.category.toLowerCase().includes(q) ||
+      a.currentVersion.toLowerCase().includes(q) ||
+      (a.packageName || '').toLowerCase().includes(q);
+    return matchesCat && matchesSearch;
+  });
 
   const totalDownloads = apps.reduce((sum, a) => sum + a.downloadCount, 0);
   const publishedCount = apps.filter((a) => a.status === 'published').length;
@@ -335,6 +383,7 @@ export function AdminStudio({
   const sidebarItems: { id: AdminTab; label: string; icon: typeof LayoutGrid }[] = [
     { id: 'catalog', label: 'Catalog', icon: LayoutGrid },
     { id: 'upload', label: editingApp ? 'Edit App' : 'Upload App', icon: FolderPlus },
+    { id: 'analytics', label: 'Analytics', icon: BarChart3 },
     { id: 'sql', label: 'SQL & GitHub', icon: Database },
     ...(staffAccess.isFullAdmin
       ? [{ id: 'admins' as AdminTab, label: 'Team & Roles', icon: Users }]
@@ -462,14 +511,30 @@ export function AdminStudio({
                 </div>
               )}
 
-              <div>
+              <div className="flex flex-wrap items-center gap-3">
                 <input
                   type="search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Filter by name, category, or version..."
+                  placeholder="Filter by name, package ID, or version..."
                   className="w-full max-w-sm px-4 py-2.5 text-sm rounded-full border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#191D25] text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 focus:border-[#D91E18] focus:outline-none"
                 />
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  {(['all', 'apps', 'tools', 'games'] as const).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCatFilter(cat)}
+                      className={`px-3.5 py-2 rounded-full text-xs font-semibold capitalize transition-colors whitespace-nowrap ${
+                        catFilter === cat
+                          ? 'bg-[#D91E18] text-white'
+                          : 'bg-[#F5F6F9] dark:bg-[#191D25] text-slate-600 dark:text-zinc-300 border border-slate-200/80 dark:border-zinc-800'
+                      }`}
+                    >
+                      {cat === 'all' ? 'All' : CATEGORY_LABELS[cat]}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#15181F] overflow-hidden">
@@ -500,7 +565,25 @@ export function AdminStudio({
                             className="hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors"
                           >
                             <td className="py-3 px-4 font-medium text-slate-900 dark:text-zinc-100 whitespace-nowrap">
-                              {app.title}
+                              <div className="flex items-center gap-3">
+                                <AppIconTile
+                                  title={app.title}
+                                  category={app.category}
+                                  coverUrl={app.coverUrl}
+                                  coverPreset={app.coverPreset}
+                                  sizeClass="w-9 h-9"
+                                />
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-sm text-[#111318] dark:text-white truncate max-w-[180px]">
+                                    {app.title}
+                                  </p>
+                                  {app.packageName && (
+                                    <p className="text-[10.5px] font-mono text-slate-400 truncate max-w-[180px]">
+                                      {app.packageName}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
                             </td>
                             <td className="py-3 px-4 text-slate-600 dark:text-zinc-400 whitespace-nowrap">
                               {CATEGORY_LABELS[app.category]}
@@ -511,30 +594,37 @@ export function AdminStudio({
                             <td className="py-3 px-4 font-mono tabular-nums text-slate-600 dark:text-zinc-400 whitespace-nowrap">
                               {app.fileSize}
                             </td>
-                            <td className="py-3 px-4 text-slate-600 dark:text-zinc-400 whitespace-nowrap capitalize">
-                              {app.isSamplePreview ? 'Preview' : app.status}
+                            <td className="py-3 px-4 whitespace-nowrap capitalize">
+                              <span
+                                className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                                  app.isSamplePreview
+                                    ? 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400'
+                                    : app.status === 'published'
+                                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                }`}
+                              >
+                                {app.isSamplePreview ? 'Preview' : app.status}
+                              </span>
                             </td>
                             <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-zinc-300 whitespace-nowrap">
                               {app.downloadCount.toLocaleString()}
                             </td>
                             <td className="py-3 px-4 text-right whitespace-nowrap">
                               {app.isSamplePreview ? (
-                                <span className="text-xs text-slate-400">Preview</span>
-                              ) : confirmDeleteId === app.id ? (
-                                <div className="inline-flex items-center gap-2">
+                                <div className="inline-flex items-center gap-1">
                                   <button
                                     type="button"
-                                    onClick={() => handleDelete(app)}
-                                    className="text-xs font-semibold text-[#D91E18] hover:underline"
+                                    onClick={() => {
+                                      setEditingApp(app);
+                                      setTab('upload');
+                                    }}
+                                    title="Edit and publish to store"
+                                    aria-label={`Edit ${app.title}`}
+                                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:text-[#D91E18] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/15 inline-flex items-center gap-1 transition-colors"
                                   >
-                                    Confirm
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(null)}
-                                    className="text-xs text-slate-500 hover:underline"
-                                  >
-                                    Cancel
+                                    <Pencil className="w-3.5 h-3.5" />
+                                    Edit
                                   </button>
                                 </div>
                               ) : (
@@ -542,8 +632,9 @@ export function AdminStudio({
                                   <button
                                     type="button"
                                     onClick={() => openReleaseDialog(app)}
-                                    title="Publish new version"
-                                    className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+                                    title="Release new APK version"
+                                    aria-label={`Release new version for ${app.title}`}
+                                    className="p-2 rounded-lg text-slate-500 hover:text-[#D91E18] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/15 transition-colors"
                                   >
                                     <Tag className="w-4 h-4" />
                                   </button>
@@ -553,8 +644,9 @@ export function AdminStudio({
                                       setEditingApp(app);
                                       setTab('upload');
                                     }}
-                                    title="Edit details"
-                                    className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+                                    title="Edit app"
+                                    aria-label={`Edit ${app.title}`}
+                                    className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
                                   >
                                     <Pencil className="w-4 h-4" />
                                   </button>
@@ -562,7 +654,8 @@ export function AdminStudio({
                                     type="button"
                                     onClick={() => handleToggleStatus(app)}
                                     title={app.status === 'published' ? 'Move to draft' : 'Publish'}
-                                    className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+                                    aria-label={app.status === 'published' ? `Unpublish ${app.title}` : `Publish ${app.title}`}
+                                    className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
                                   >
                                     {app.status === 'published' ? (
                                       <EyeOff className="w-4 h-4" />
@@ -573,9 +666,13 @@ export function AdminStudio({
                                   {staffAccess.isFullAdmin && (
                                     <button
                                       type="button"
-                                      onClick={() => setConfirmDeleteId(app.id)}
+                                      onClick={() => {
+                                        setDeleteError('');
+                                        setDeleteTargetApp(app);
+                                      }}
                                       title="Delete app"
-                                      className="p-1.5 rounded-md text-slate-500 hover:text-[#D91E18] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/15 transition-colors"
+                                      aria-label={`Delete ${app.title}`}
+                                      className="p-2 rounded-lg text-slate-500 hover:text-[#D91E18] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/15 transition-colors"
                                     >
                                       <Trash2 className="w-4 h-4" />
                                     </button>
@@ -595,7 +692,7 @@ export function AdminStudio({
 
           {tab === 'upload' && (
             <AdminAppForm
-              key={editingApp?.id || 'new'}
+              key={`${editingApp?.id || 'new'}-${editingApp?.isSamplePreview ? 'preview' : 'live'}`}
               initialApp={editingApp}
               onSubmit={handleSaveApp}
               onCancel={() => {
@@ -604,6 +701,10 @@ export function AdminStudio({
               }}
               defaultAuthor={user.displayName || 'BuildShelf Studio'}
             />
+          )}
+
+          {tab === 'analytics' && (
+            <AdminAnalyticsPanel apps={apps} hasCloudApps={hasCloudApps} />
           )}
 
           {tab === 'sql' && (
@@ -833,6 +934,7 @@ export function AdminStudio({
           onClick={() => setReleaseApp(null)}
         >
           <form
+            noValidate
             onSubmit={handlePublishRelease}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-lg rounded-3xl bg-white dark:bg-[#191D25] border border-slate-200 dark:border-zinc-800 shadow-2xl p-6 space-y-4 animate-modal-reveal"
@@ -856,9 +958,46 @@ export function AdminStudio({
             )}
 
             <label className="block rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 px-3.5 py-2.5 text-xs text-slate-600 dark:text-zinc-400 cursor-pointer hover:border-[#D91E18]">
-              Select new APK file to auto-fill filename, size, and SHA-256 hash
-              <input type="file" onChange={handleReleaseFile} className="sr-only" />
+              {relScanning
+                ? 'Scanning APK structure, signing block & SHA-256...'
+                : 'Select new APK file to validate, scan & auto-fill size/checksum'}
+              <input type="file" accept=".apk,.aab,.apks,.zip" onChange={handleReleaseFile} className="sr-only" />
             </label>
+
+            {relScanReport && (
+              <div className="rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#0F1115] p-3 space-y-1.5 text-[11px]">
+                <div className="flex items-center justify-between gap-2 font-semibold text-[#111318] dark:text-white">
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShieldCheck
+                      className={`w-3.5 h-3.5 ${
+                        relScanReport.overallStatus === 'fail'
+                          ? 'text-red-600'
+                          : relScanReport.overallStatus === 'warn'
+                          ? 'text-amber-500'
+                          : 'text-emerald-600'
+                      }`}
+                    />
+                    Scan: {relScanReport.signingSchemeLabel}
+                  </span>
+                  <span className="font-mono text-slate-500">{relScanReport.fileSizeLabel}</span>
+                </div>
+                {relScanReport.checks.map((chk) => (
+                  <div key={chk.id} className="flex items-start gap-1.5 text-slate-600 dark:text-zinc-400">
+                    {chk.status === 'pass' ? (
+                      <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : chk.status === 'warn' ? (
+                      <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0 mt-0.5" />
+                    ) : (
+                      <XCircle className="w-3 h-3 text-red-600 shrink-0 mt-0.5" />
+                    )}
+                    <span>
+                      <strong className="text-[#111318] dark:text-zinc-200">{chk.label}:</strong>{' '}
+                      {chk.detail}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -919,7 +1058,8 @@ export function AdminStudio({
                 Download URL (GitHub Release / HTTPS)
               </label>
               <input
-                type="url"
+                type="text"
+                inputMode="url"
                 value={relDownloadUrl}
                 onChange={(e) => setRelDownloadUrl(e.target.value)}
                 placeholder="https://github.com/user/repo/releases/download/..."
@@ -962,13 +1102,67 @@ export function AdminStudio({
               </button>
               <button
                 type="submit"
-                disabled={relSaving}
+                disabled={relSaving || relScanning}
                 className="px-5 py-2 text-sm font-semibold rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white disabled:opacity-60"
               >
                 {relSaving ? 'Publishing...' : 'Publish version'}
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Delete App Confirmation Modal */}
+      {deleteTargetApp && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !deletingApp && setDeleteTargetApp(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-[#191D25] border border-slate-200 dark:border-zinc-800 shadow-2xl p-6 space-y-4 animate-modal-reveal"
+          >
+            <div className="flex items-start gap-3">
+              <span className="w-10 h-10 rounded-2xl bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[#D91E18] dark:text-[#FF8A85] flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <h3 className="font-display text-lg font-bold text-[#111318] dark:text-white">
+                  Delete {deleteTargetApp.title}?
+                </h3>
+                <p className="mt-1 text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+                  This permanently deletes the listing and all older release records from the store database. This cannot be undone.
+                </p>
+              </div>
+            </div>
+
+            {deleteError && (
+              <p role="alert" className="text-xs text-[#D91E18] dark:text-[#FF8A85]">
+                {deleteError}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={deletingApp}
+                onClick={() => setDeleteTargetApp(null)}
+                className="px-4 py-2 text-sm font-medium rounded-full border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingApp}
+                onClick={() => handleDelete(deleteTargetApp)}
+                className="px-5 py-2 text-sm font-semibold rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white disabled:opacity-60"
+              >
+                {deletingApp ? 'Deleting...' : 'Delete permanently'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

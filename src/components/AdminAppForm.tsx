@@ -1,5 +1,13 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
-import { Upload } from 'lucide-react';
+import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ImagePlus,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  XCircle,
+} from 'lucide-react';
 import {
   ALLOWED_PLATFORMS,
   ANDROID_VERSIONS,
@@ -12,8 +20,15 @@ import {
   type StoreApp,
 } from '../types.ts';
 import { COVER_PRESETS } from '../data/showcaseCatalog.ts';
-import { computeSha256Hex, formatBytes, slugifyAppId } from '../utils/sqlExport.ts';
+import { formatBytes, slugifyAppId } from '../utils/sqlExport.ts';
+import {
+  compressUploadedAppIcon,
+  validateAndScanApkFile,
+  type ApkScanReport,
+} from '../utils/apkValidator.ts';
+import { getReadableErrorMessage } from '../firebase.ts';
 import { AppBannerCard } from './AppCard.tsx';
+import { AppIconTile } from './AppIconTile.tsx';
 
 interface AdminAppFormProps {
   initialApp: StoreApp | null;
@@ -33,6 +48,7 @@ export function AdminAppForm({
   defaultAuthor,
 }: AdminAppFormProps) {
   const isEditing = Boolean(initialApp);
+  const isPersistedEdit = Boolean(initialApp && !initialApp.isSamplePreview);
 
   const [title, setTitle] = useState(initialApp?.title || '');
   const [id, setId] = useState(initialApp?.id || '');
@@ -63,9 +79,19 @@ export function AdminAppForm({
   const [status, setStatus] = useState<AppStatus>(initialApp?.status || 'published');
   const [changelog, setChangelog] = useState(initialApp?.changelog || 'Initial Android release.');
 
+  const iconInputRef = useRef<HTMLInputElement>(null);
   const [hashing, setHashing] = useState(false);
+  const [scanReport, setScanReport] = useState<ApkScanReport | null>(null);
+  const [uploadingIcon, setUploadingIcon] = useState(false);
+  const [uploadedIconInfo, setUploadedIconInfo] = useState<string | null>(null);
+  const [iconError, setIconError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  const packageChanged =
+    isEditing &&
+    Boolean(initialApp?.packageName) &&
+    packageName.trim() !== (initialApp?.packageName || '').trim();
 
   const handleTitleChange = (val: string) => {
     setTitle(val);
@@ -88,6 +114,7 @@ export function AdminAppForm({
     const file = e.target.files?.[0];
     if (!file) return;
     setError('');
+    setScanReport(null);
     setFileName(file.name.slice(0, FIELD_LIMITS.fileNameMax));
     setFileSize(formatBytes(file.size));
     setFileSizeBytes(Math.floor(file.size));
@@ -99,18 +126,48 @@ export function AdminAppForm({
 
     setHashing(true);
     try {
-      const hash = await computeSha256Hex(file);
-      setSha256(hash);
-    } catch {
-      setError('Could not compute SHA-256 checksum for this APK.');
+      const report = await validateAndScanApkFile(file, {
+        expectedPackageName: packageName,
+        previousSha256: isEditing ? initialApp?.sha256 : undefined,
+        previousVersion: isEditing ? initialApp?.currentVersion : undefined,
+      });
+      setSha256(report.sha256);
+      setScanReport(report);
+    } catch (err) {
+      setError(getReadableErrorMessage(err, 'Could not scan this APK file.'));
     } finally {
       setHashing(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleIconFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    setIconError('');
+    setUploadedIconInfo(null);
+    setUploadingIcon(true);
+    try {
+      const result = await compressUploadedAppIcon(file);
+      setCoverUrl(result.dataUrl);
+      setCoverPreset('uploaded-icon');
+      setUploadedIconInfo(`Uploaded ${result.dimensions} · ${formatBytes(result.byteEstimate)}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not upload app icon.';
+      setIconError(msg);
+      setError(msg);
+    } finally {
+      setUploadingIcon(false);
+      e.target.value = '';
     }
   };
 
   const handleSelectPreset = (presetId: string) => {
     const found = COVER_PRESETS.find((p) => p.id === presetId);
     setCoverPreset(presetId);
+    setUploadedIconInfo(null);
+    setIconError('');
     if (found) setCoverUrl(found.url);
   };
 
@@ -149,7 +206,7 @@ export function AdminAppForm({
         isEditing
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save APK listing.');
+      setError(getReadableErrorMessage(err, 'Could not save APK listing.'));
     } finally {
       setSubmitting(false);
     }
@@ -190,7 +247,11 @@ export function AdminAppForm({
   const labelClass = 'block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5';
 
   return (
-    <form onSubmit={handleSubmit} className="grid grid-cols-1 xl:grid-cols-12 gap-8 items-start">
+    <form
+      noValidate
+      onSubmit={handleSubmit}
+      className="grid grid-cols-1 xl:grid-cols-12 gap-8 items-start"
+    >
       <div className="xl:col-span-8 space-y-6">
         <div className="flex items-center justify-between gap-4">
           <div>
@@ -219,23 +280,89 @@ export function AdminAppForm({
           </div>
         )}
 
-        {/* Local APK Inspector */}
-        <label className="block rounded-2xl border border-dashed border-slate-300 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#121417]/60 hover:border-[#D91E18] p-5 cursor-pointer transition-colors">
-          <div className="flex items-center gap-4">
-            <div className="w-11 h-11 rounded-xl bg-[#FDECEC] dark:bg-[#D91E18]/20 flex items-center justify-center text-[#D91E18] dark:text-[#FF8A85] shrink-0">
-              <Upload className="w-5 h-5" />
+        {/* Local APK Inspector & Pre-Publish Security Scanner */}
+        <div className="space-y-3">
+          <label className="block rounded-2xl border border-dashed border-slate-300 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#121417]/60 hover:border-[#D91E18] p-5 cursor-pointer transition-colors">
+            <div className="flex items-center gap-4">
+              <div className="w-11 h-11 rounded-xl bg-[#FDECEC] dark:bg-[#D91E18]/20 flex items-center justify-center text-[#D91E18] dark:text-[#FF8A85] shrink-0">
+                {hashing ? (
+                  <ShieldCheck className="w-5 h-5 animate-pulse" />
+                ) : (
+                  <Upload className="w-5 h-5" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-slate-900 dark:text-zinc-100">
+                  {hashing
+                    ? 'Scanning APK structure, signature & SHA-256...'
+                    : 'Drop or select an .apk / .aab file to validate & scan'}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                  Checks ZIP format, AndroidManifest.xml, DEX code, APK signature (v1/v2/v3), exact MB size, and SHA-256 checksum before publishing.
+                </p>
+              </div>
             </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-slate-900 dark:text-zinc-100">
-                {hashing ? 'Hashing APK signature...' : 'Drop an .apk or .aab file to inspect'}
-              </p>
-              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                Auto-fills filename, exact MB size, version, and SHA-256 checksum locally. Upload the APK binary to GitHub Releases and paste its link below.
-              </p>
+            <input type="file" accept=".apk,.aab,.zip,.apks" onChange={handleLocalFileInspect} className="sr-only" />
+          </label>
+
+          {scanReport && (
+            <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#15181F] p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 text-xs font-bold text-[#111318] dark:text-white">
+                  <ShieldCheck
+                    className={`w-4 h-4 ${
+                      scanReport.overallStatus === 'fail'
+                        ? 'text-red-600'
+                        : scanReport.overallStatus === 'warn'
+                        ? 'text-amber-500'
+                        : 'text-emerald-600'
+                    }`}
+                  />
+                  Pre-publish scan report: {scanReport.fileName}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold uppercase ${
+                    scanReport.overallStatus === 'fail'
+                      ? 'bg-red-500/10 text-red-600 dark:text-red-400'
+                      : scanReport.overallStatus === 'warn'
+                      ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                      : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  {scanReport.overallStatus === 'pass'
+                    ? 'Verified'
+                    : scanReport.overallStatus === 'warn'
+                    ? 'Review'
+                    : 'Failed'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {scanReport.checks.map((chk) => (
+                  <div
+                    key={chk.id}
+                    className="p-2.5 rounded-xl bg-[#F7F8FA] dark:bg-[#0F1115] border border-slate-200/60 dark:border-zinc-800/80 flex items-start gap-2"
+                  >
+                    {chk.status === 'pass' ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : chk.status === 'warn' ? (
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                    ) : (
+                      <XCircle className="w-3.5 h-3.5 text-red-600 shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-[11.5px] font-semibold text-[#111318] dark:text-zinc-100">
+                        {chk.label}
+                      </p>
+                      <p className="text-[10.5px] text-slate-500 dark:text-zinc-400 leading-snug break-all">
+                        {chk.detail}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
-          <input type="file" accept=".apk,.aab,.zip,.apks" onChange={handleLocalFileInspect} className="sr-only" />
-        </label>
+          )}
+        </div>
 
         {/* Core Identity */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -263,7 +390,7 @@ export function AdminAppForm({
               id="app-id"
               type="text"
               required
-              disabled={isEditing}
+              disabled={isPersistedEdit}
               maxLength={FIELD_LIMITS.appIdMax}
               value={id}
               onChange={(e) => {
@@ -292,8 +419,14 @@ export function AdminAppForm({
                 setPackageName(e.target.value.trim());
               }}
               placeholder="com.studio.appname"
-              className={`${inputClass} font-mono text-xs`}
+              className={`${inputClass} font-mono text-xs ${packageChanged ? 'border-amber-500' : ''}`}
             />
+            {packageChanged && (
+              <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                Changing package ID breaks in-place Android updates.
+              </p>
+            )}
           </div>
 
           <div>
@@ -306,6 +439,9 @@ export function AdminAppForm({
               onChange={(e) => setMinAndroid(e.target.value)}
               className={inputClass}
             >
+              {!(ANDROID_VERSIONS as readonly string[]).includes(minAndroid) && minAndroid && (
+                <option value={minAndroid}>{minAndroid}</option>
+              )}
               {ANDROID_VERSIONS.map((v) => (
                 <option key={v} value={v}>
                   {v}
@@ -324,6 +460,9 @@ export function AdminAppForm({
               onChange={(e) => setApkArch(e.target.value)}
               className={`${inputClass} font-mono text-xs`}
             >
+              {!(APK_ARCHITECTURES as readonly string[]).includes(apkArch) && apkArch && (
+                <option value={apkArch}>{apkArch}</option>
+              )}
               {APK_ARCHITECTURES.map((a) => (
                 <option key={a} value={a}>
                   {a}
@@ -513,7 +652,8 @@ export function AdminAppForm({
             </label>
             <input
               id="app-download-url"
-              type="url"
+              type="text"
+              inputMode="url"
               maxLength={FIELD_LIMITS.urlMax}
               value={downloadUrl}
               onChange={(e) => setDownloadUrl(e.target.value)}
@@ -528,7 +668,8 @@ export function AdminAppForm({
             </label>
             <input
               id="app-repo-url"
-              type="url"
+              type="text"
+              inputMode="url"
               maxLength={FIELD_LIMITS.urlMax}
               value={githubRepoUrl}
               onChange={(e) => setGithubRepoUrl(e.target.value)}
@@ -554,53 +695,133 @@ export function AdminAppForm({
           />
         </div>
 
-        {/* Icon & Banner Art */}
-        <div className="space-y-3">
-          <span className={labelClass}>App icon &amp; banner artwork</span>
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
-            {COVER_PRESETS.map((preset) => {
-              const selected = coverPreset === preset.id && coverUrl === preset.url;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => handleSelectPreset(preset.id)}
-                  title={preset.label}
-                  className={`aspect-square rounded-[22%] overflow-hidden border-2 transition-all ${
-                    selected
-                      ? 'border-[#D91E18] ring-2 ring-[#D91E18]/20'
-                      : 'border-transparent hover:border-slate-300 dark:hover:border-zinc-600'
-                  }`}
-                >
-                  {preset.url ? (
-                    <img
-                      src={preset.url}
-                      alt={preset.label}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <div
-                      className={`w-full h-full bg-gradient-to-br ${preset.gradient} flex items-center justify-center text-[10px] font-medium text-slate-700 dark:text-zinc-200`}
-                    >
-                      Icon
-                    </div>
-                  )}
-                </button>
-              );
-            })}
+        {/* Upload App Icon & Artwork */}
+        <div className="space-y-3.5 p-4 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-[#F7F8FA]/70 dark:bg-[#15181F]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span className="block text-xs font-semibold text-[#111318] dark:text-white">
+                App icon upload
+              </span>
+              <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                Supports PNG, JPG, JPEG, JFIF, WebP, GIF, AVIF, BMP, ICO, and HEIC/HEIF (auto-resized to 256×256).
+              </p>
+            </div>
           </div>
-          <input
-            type="url"
-            maxLength={FIELD_LIMITS.urlMax}
-            value={coverUrl}
-            onChange={(e) => {
-              setCoverUrl(e.target.value);
-              setCoverPreset('custom');
-            }}
-            placeholder="Or paste a custom https:// icon/banner image URL"
-            className={`${inputClass} font-mono text-xs`}
-          />
+
+          <div className="flex flex-wrap items-center gap-4">
+            <AppIconTile
+              key={`${coverPreset}-${coverUrl.length}-${coverUrl.slice(-24)}`}
+              title={title || 'App'}
+              category={category}
+              coverUrl={coverUrl}
+              coverPreset={coverPreset}
+              sizeClass="w-20 h-20 ring-2 ring-slate-200 dark:ring-zinc-700"
+            />
+            <div className="flex flex-col gap-2 min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={iconInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp,image/x-icon,image/vnd.microsoft.icon,image/heic,image/heif,.png,.jpg,.jpeg,.jfif,.pjpeg,.webp,.gif,.avif,.bmp,.ico,.heic,.heif,image/*"
+                  onChange={handleIconFileUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingIcon}
+                  onClick={() => iconInputRef.current?.click()}
+                  className="px-4 py-2 rounded-full bg-[#D91E18] hover:bg-[#B31410] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  {uploadingIcon ? 'Processing icon...' : 'Upload app icon'}
+                </button>
+
+                {coverUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCoverUrl('');
+                      setCoverPreset('vec-term-slate');
+                      setUploadedIconInfo(null);
+                      setIconError('');
+                    }}
+                    className="px-3.5 py-2 rounded-full border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1E232D] text-xs font-medium text-slate-600 dark:text-zinc-300 hover:text-[#D91E18] inline-flex items-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Remove
+                  </button>
+                )}
+              </div>
+              {uploadedIconInfo && (
+                <p className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
+                  {uploadedIconInfo}
+                </p>
+              )}
+              {iconError && (
+                <p role="alert" className="text-[11.5px] font-medium text-red-600 dark:text-red-400">
+                  {iconError}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-slate-200/70 dark:border-zinc-800 space-y-2.5">
+            <span className="block text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+              Or choose a built-in preset
+            </span>
+            <div className="grid grid-cols-4 sm:grid-cols-6 gap-2.5">
+              {COVER_PRESETS.map((preset) => {
+                const selected = coverPreset === preset.id && coverUrl === preset.url;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => handleSelectPreset(preset.id)}
+                    title={preset.label}
+                    className={`aspect-square rounded-[22%] overflow-hidden border-2 transition-all ${
+                      selected
+                        ? 'border-[#D91E18] ring-2 ring-[#D91E18]/20'
+                        : 'border-transparent hover:border-slate-300 dark:hover:border-zinc-600'
+                    }`}
+                  >
+                    {preset.url ? (
+                      <img
+                        src={preset.url}
+                        alt={preset.label}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div
+                        className={`w-full h-full bg-gradient-to-br ${preset.gradient} flex items-center justify-center text-[10px] font-medium text-slate-700 dark:text-zinc-200`}
+                      >
+                        Icon
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <input
+              type="text"
+              inputMode="url"
+              maxLength={FIELD_LIMITS.urlMax}
+              value={coverUrl.startsWith('data:') ? '' : coverUrl}
+              onChange={(e) => {
+                setCoverUrl(e.target.value);
+                setCoverPreset('custom');
+                setUploadedIconInfo(null);
+                setIconError('');
+              }}
+              placeholder={
+                coverUrl.startsWith('data:')
+                  ? 'Custom icon uploaded (paste an https:// URL here to replace)'
+                  : 'Or paste a custom https:// icon image URL'
+              }
+              className={`${inputClass} font-mono text-xs`}
+            />
+          </div>
         </div>
 
         {/* Changelog */}
@@ -650,6 +871,15 @@ export function AdminAppForm({
             </div>
           </div>
 
+          {error && (
+            <div
+              role="alert"
+              className="w-full px-4 py-2.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-xs font-medium text-red-700 dark:text-red-300"
+            >
+              {error}
+            </div>
+          )}
+
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -660,12 +890,12 @@ export function AdminAppForm({
             </button>
             <button
               type="submit"
-              disabled={submitting || hashing}
+              disabled={submitting || hashing || uploadingIcon}
               className="px-6 py-2.5 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-sm font-semibold transition-colors disabled:opacity-60"
             >
               {submitting
                 ? 'Saving...'
-                : isEditing
+                : isPersistedEdit
                 ? 'Save APK listing'
                 : status === 'published'
                 ? 'Publish APK'

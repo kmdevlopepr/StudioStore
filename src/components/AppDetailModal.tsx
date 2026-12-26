@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowDownToLine,
+  ArrowRight,
   BadgeCheck,
   Bookmark,
   Calendar,
@@ -10,10 +11,12 @@ import {
   Download,
   ExternalLink,
   FileBox,
+  Gem,
   HardDrive,
   History,
   Package,
   Pencil,
+  RefreshCw,
   Scale,
   Share2,
   ShieldCheck,
@@ -22,7 +25,9 @@ import {
   Tag,
   X,
 } from 'lucide-react';
-import { CATEGORY_LABELS, type Release, type StoreApp } from '../types.ts';
+import { CATEGORY_LABELS, DIAMONDS_PER_DOWNLOAD, type Release, type StoreApp } from '../types.ts';
+import type { DeviceUpdateMatch } from '../utils/deviceUpdates.ts';
+import { useLanguage } from '../i18n.tsx';
 import { fetchAppReleases } from '../services/storeService.ts';
 import { SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
 import {
@@ -47,6 +52,10 @@ interface AppDetailModalProps {
   onEditApp: (app: StoreApp) => void;
   onNewRelease: (app: StoreApp) => void;
   onNotify: (message: string) => void;
+  deviceMatch?: DeviceUpdateMatch;
+  isOnline?: boolean;
+  diamondClaimed?: boolean;
+  isInstalled?: boolean;
 }
 
 export function AppDetailModal({
@@ -62,10 +71,20 @@ export function AppDetailModal({
   onEditApp,
   onNewRelease,
   onNotify,
+  deviceMatch,
+  isOnline = true,
+  diamondClaimed = false,
+  isInstalled = false,
 }: AppDetailModalProps) {
+  const { t } = useLanguage();
   const [releases, setReleases] = useState<Release[]>([]);
   const [loadingReleases, setLoadingReleases] = useState(true);
   const [copiedHash, setCopiedHash] = useState(false);
+  const [bannerFailed, setBannerFailed] = useState(false);
+
+  useEffect(() => {
+    setBannerFailed(false);
+  }, [app.coverUrl]);
 
   const catVisual = CATEGORY_VISUALS[app.category];
   const CatIcon = catVisual.icon;
@@ -145,28 +164,46 @@ export function AppDetailModal({
   const handleDownloadClick = (targetRelease?: Release) => {
     const url = targetRelease ? targetRelease.downloadUrl : app.downloadUrl;
     const targetFile = targetRelease ? targetRelease.fileName : app.fileName;
+    const targetVersion = targetRelease ? targetRelease.version : app.currentVersion;
     if (isSafeDownloadUrl(url)) {
-      const a = document.createElement('a');
-      a.href = url;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      a.download = targetFile;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      onNotify(`Downloading ${targetFile}`);
+      if (!isOnline) {
+        onNotify('Download could not start. Check your connection or try again.');
+        return;
+      }
+      try {
+        const a = document.createElement('a');
+        a.href = url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.download = targetFile;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        onNotify(`Downloading ${targetFile}`);
+      } catch {
+        onNotify('Download could not start. Check your connection or try again.');
+        return;
+      }
     } else {
-      const manifest = buildReleaseManifestText(app);
+      const manifestApp: StoreApp = targetRelease
+        ? {
+            ...app,
+            currentVersion: targetRelease.version,
+            releaseDate: targetRelease.releaseDate,
+            fileName: targetRelease.fileName,
+            fileSize: targetRelease.fileSize,
+            downloadUrl: targetRelease.downloadUrl,
+            sha256: targetRelease.sha256,
+            changelog: targetRelease.notes || app.changelog,
+          }
+        : app;
+      const manifest = buildReleaseManifestText(manifestApp);
       triggerTextDownload(
-        `${app.id}-v${targetRelease ? targetRelease.version : app.currentVersion}-info.txt`,
+        `${app.id}-v${targetVersion}-info.txt`,
         manifest,
         'text/plain'
       );
-      onNotify(
-        `Saved info sheet for ${app.title} v${
-          targetRelease ? targetRelease.version : app.currentVersion
-        }.`
-      );
+      onNotify(`Saved info sheet for ${app.title} v${targetVersion}.`);
     }
     onDownload(app, targetRelease);
   };
@@ -190,15 +227,15 @@ export function AppDetailModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl max-h-[92vh] md:max-h-[86vh] overflow-y-auto bg-white dark:bg-[#15181F] border-t md:border border-slate-200 dark:border-zinc-800 rounded-t-3xl md:rounded-3xl shadow-2xl animate-sheet-up md:animate-modal-reveal"
+        className="w-full max-w-xl max-h-[92vh] md:max-h-[86vh] overflow-y-auto bg-[var(--md-surface-container-low)] border-t md:border border-[var(--md-outline-variant)]/30 rounded-t-[28px] md:rounded-[28px] shadow-2xl animate-sheet-up md:animate-modal-reveal"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="md:hidden pt-3 pb-1 flex justify-center">
-          <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-zinc-600" />
+          <span className="w-10 h-1 rounded-full bg-[var(--md-outline-variant)]" />
         </div>
 
-        <div className="sticky top-0 z-10 flex items-center justify-between px-5 sm:px-6 py-3 bg-white/95 dark:bg-[#15181F]/95 backdrop-blur-sm border-b border-slate-100 dark:border-zinc-800">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-zinc-300">
+        <div className="sticky top-0 z-10 flex items-center justify-between px-5 sm:px-6 py-3 bg-[var(--md-surface-container-low)]/95 backdrop-blur-sm border-b border-[var(--md-outline-variant)]/30">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--md-on-surface-variant)]">
             <CatIcon className={`w-3.5 h-3.5 ${catVisual.accentText}`} strokeWidth={2.2} />
             {CATEGORY_LABELS[app.category]}
           </span>
@@ -285,17 +322,56 @@ export function AppDetailModal({
             </div>
           </div>
 
+          {/* Live Device Update Notice */}
+          {deviceMatch?.status === 'update_available' && (
+            <div className="px-3.5 py-2.5 rounded-2xl bg-[#FDECEC] dark:bg-[#D91E18]/15 border border-[#D91E18]/25 flex items-center justify-between gap-3 text-xs">
+              <span className="inline-flex items-center gap-2 font-semibold text-[#B31410] dark:text-[#FF8A85]">
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" strokeWidth={2.3} />
+                Newer version detected for your phone
+              </span>
+              <span className="inline-flex items-center gap-1 font-mono font-semibold text-[#B31410] dark:text-[#FF8A85] shrink-0">
+                v{deviceMatch.installed.version}
+                <ArrowRight className="w-3 h-3" />
+                v{app.currentVersion}
+              </span>
+            </div>
+          )}
+
           {/* Primary Actions */}
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
-              onClick={() => handleDownloadClick()}
-              className="flex-1 min-w-[200px] min-h-[46px] px-5 py-2.5 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors active:scale-[0.99] shadow-sm"
+              onClick={() => {
+                if (isInstalled && deviceMatch?.status !== 'update_available') {
+                  onNotify(`${app.title} is installed on this device.`);
+                  return;
+                }
+                handleDownloadClick();
+              }}
+              className={`flex-1 min-w-[200px] min-h-[48px] px-5 py-2.5 rounded-full text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors active:scale-[0.985] ${
+                isInstalled && deviceMatch?.status !== 'update_available'
+                  ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
+                  : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
+              }`}
             >
-              <Download className="w-4 h-4" strokeWidth={2.2} />
-              {isSafeDownloadUrl(app.downloadUrl)
-                ? `Install APK (${app.fileSize})`
-                : `Download info`}
+              {deviceMatch?.status === 'update_available' ? (
+                <>
+                  <RefreshCw className="w-4 h-4" strokeWidth={2.2} />
+                  {`Update to v${app.currentVersion} (${app.fileSize})`}
+                </>
+              ) : isInstalled ? (
+                <>
+                  <ExternalLink className="w-4 h-4" strokeWidth={2.2} />
+                  {t.open}
+                </>
+              ) : (
+                <>
+                  <Download className="w-4 h-4" strokeWidth={2.2} />
+                  {isSafeDownloadUrl(app.downloadUrl)
+                    ? `Install APK (${app.fileSize})`
+                    : `Download info`}
+                </>
+              )}
             </button>
 
             <button
@@ -309,14 +385,14 @@ export function AppDetailModal({
                   ? 'Available once published'
                   : ''
               }
-              className={`min-h-[46px] px-4 rounded-full border text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+              className={`min-h-[48px] px-4 rounded-full text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                 isBookmarked
-                  ? 'border-[#D91E18] text-[#B31410] dark:text-[#FF8A85] bg-[#FDECEC] dark:bg-[#D91E18]/20'
-                  : 'border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800'
+                  ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]'
+                  : 'bg-[var(--md-surface-container-high)] text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)]'
               }`}
             >
               <Bookmark className="w-4 h-4" />
-              {isBookmarked ? 'Saved' : 'Save'}
+              {isBookmarked ? t.saved : t.save}
             </button>
 
             {isSafeGithubUrl(app.githubRepoUrl) && (
@@ -324,21 +400,33 @@ export function AppDetailModal({
                 href={app.githubRepoUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[46px] px-4 rounded-full border border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
+                className="min-h-[48px] px-4 rounded-full bg-[var(--md-surface-container-high)] text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
               >
                 <ExternalLink className="w-4 h-4" />
-                Source
+                {t.source}
               </a>
             )}
           </div>
 
+          {/* Diamond Reward Hint */}
+          <div className="flex items-center gap-2 text-xs font-medium text-[var(--md-on-tertiary-container)] bg-[var(--md-tertiary-container)]/70 px-3.5 py-2.5 rounded-2xl">
+            <Gem className="w-4 h-4 text-[var(--md-tertiary)] shrink-0" strokeWidth={2.2} />
+            <span className="flex-1">
+              {diamondClaimed
+                ? t.diamondsClaimed
+                : `+${DIAMONDS_PER_DOWNLOAD} ${t.diamonds} · ${t.diamondsHint}`}
+            </span>
+            {diamondClaimed && <Check className="w-4 h-4 text-[var(--md-tertiary)] shrink-0" strokeWidth={2.4} />}
+          </div>
+
           {/* Store Preview Artwork Banner */}
-          {app.coverUrl && (
+          {app.coverUrl && !bannerFailed && (
             <div className="relative h-36 sm:h-44 rounded-2xl overflow-hidden border border-slate-200/70 dark:border-zinc-800 bg-slate-100 dark:bg-zinc-900">
               <img
                 src={app.coverUrl}
                 alt={`${app.title} preview banner`}
                 referrerPolicy="no-referrer"
+                onError={() => setBannerFailed(true)}
                 className="w-full h-full object-cover"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent" />
@@ -391,17 +479,21 @@ export function AppDetailModal({
             </h3>
             <dl className="divide-y divide-slate-100 dark:divide-zinc-800 text-sm">
               <div className="py-2.5 flex items-center justify-between gap-4">
-                <dt className="inline-flex items-center gap-2 text-slate-500 dark:text-zinc-400">
-                  <FileBox className="w-4 h-4 opacity-80" />
+                <dt className="inline-flex items-center gap-2.5 text-slate-600 dark:text-zinc-300 font-medium">
+                  <span className="w-7 h-7 rounded-lg bg-[#F5F6F9] dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
+                    <FileBox className="w-3.5 h-3.5" strokeWidth={2.2} />
+                  </span>
                   APK file
                 </dt>
-                <dd className="font-mono text-xs text-slate-900 dark:text-zinc-200 truncate max-w-[240px]">
+                <dd className="font-mono text-xs text-slate-900 dark:text-zinc-200 truncate max-w-[230px]">
                   {app.fileName}
                 </dd>
               </div>
               <div className="py-2.5 flex items-center justify-between gap-4">
-                <dt className="inline-flex items-center gap-2 text-slate-500 dark:text-zinc-400">
-                  <Cpu className="w-4 h-4 opacity-80" />
+                <dt className="inline-flex items-center gap-2.5 text-slate-600 dark:text-zinc-300 font-medium">
+                  <span className="w-7 h-7 rounded-lg bg-[#F5F6F9] dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
+                    <Cpu className="w-3.5 h-3.5" strokeWidth={2.2} />
+                  </span>
                   Architecture
                 </dt>
                 <dd className="font-mono text-xs text-slate-900 dark:text-zinc-200">
@@ -409,15 +501,19 @@ export function AppDetailModal({
                 </dd>
               </div>
               <div className="py-2.5 flex items-center justify-between gap-4">
-                <dt className="inline-flex items-center gap-2 text-slate-500 dark:text-zinc-400">
-                  <Scale className="w-4 h-4 opacity-80" />
+                <dt className="inline-flex items-center gap-2.5 text-slate-600 dark:text-zinc-300 font-medium">
+                  <span className="w-7 h-7 rounded-lg bg-[#F5F6F9] dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
+                    <Scale className="w-3.5 h-3.5" strokeWidth={2.2} />
+                  </span>
                   License
                 </dt>
-                <dd className="text-slate-900 dark:text-zinc-200">{app.license}</dd>
+                <dd className="text-slate-900 dark:text-zinc-200 font-medium">{app.license}</dd>
               </div>
               <div className="py-2.5 flex items-center justify-between gap-4">
-                <dt className="inline-flex items-center gap-2 text-slate-500 dark:text-zinc-400">
-                  <Calendar className="w-4 h-4 opacity-80" />
+                <dt className="inline-flex items-center gap-2.5 text-slate-600 dark:text-zinc-300 font-medium">
+                  <span className="w-7 h-7 rounded-lg bg-[#F5F6F9] dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
+                    <Calendar className="w-3.5 h-3.5" strokeWidth={2.2} />
+                  </span>
                   Updated on
                 </dt>
                 <dd className="font-mono text-xs text-slate-900 dark:text-zinc-200 tabular-nums">
@@ -518,7 +614,7 @@ export function AppDetailModal({
             </div>
           )}
 
-          {isAdmin && !app.isSamplePreview && (
+          {isAdmin && (
             <div className="pt-4 border-t border-slate-100 dark:border-zinc-800 flex gap-2.5">
               <button
                 type="button"
@@ -526,16 +622,18 @@ export function AppDetailModal({
                 className="flex-1 min-h-[42px] px-3 rounded-full border border-slate-300 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 inline-flex items-center justify-center gap-1.5"
               >
                 <Pencil className="w-3.5 h-3.5" />
-                Edit listing
+                {app.isSamplePreview ? 'Edit & publish' : 'Edit listing'}
               </button>
-              <button
-                type="button"
-                onClick={() => onNewRelease(app)}
-                className="flex-1 min-h-[42px] px-3 rounded-full border border-slate-300 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 inline-flex items-center justify-center gap-1.5"
-              >
-                <Tag className="w-3.5 h-3.5" />
-                Push update
-              </button>
+              {!app.isSamplePreview && (
+                <button
+                  type="button"
+                  onClick={() => onNewRelease(app)}
+                  className="flex-1 min-h-[42px] px-3 rounded-full border border-slate-300 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 inline-flex items-center justify-center gap-1.5"
+                >
+                  <Tag className="w-3.5 h-3.5" />
+                  Push update
+                </button>
+              )}
             </div>
           )}
         </div>

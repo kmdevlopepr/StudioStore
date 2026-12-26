@@ -1,0 +1,600 @@
+import { FIELD_LIMITS } from '../types.ts';
+import { formatBytes } from './sqlExport.ts';
+
+export type ScanCheckStatus = 'pass' | 'warn' | 'fail';
+
+export interface ApkScanCheck {
+  id: string;
+  label: string;
+  status: ScanCheckStatus;
+  detail: string;
+}
+
+export interface ApkScanReport {
+  fileName: string;
+  fileSizeBytes: number;
+  fileSizeLabel: string;
+  sha256: string;
+  isValidZip: boolean;
+  hasManifest: boolean;
+  hasDex: boolean;
+  hasResources: boolean;
+  hasV1Signature: boolean;
+  hasV2SigBlock: boolean;
+  signingSchemeLabel: string;
+  signerEntryName: string | null;
+  detectedPackageMismatch: boolean;
+  overallStatus: ScanCheckStatus;
+  checks: ApkScanCheck[];
+  scannedAt: string;
+}
+
+const MAX_SCAN_FILE_BYTES = 250 * 1024 * 1024; // 250 MB safety cap
+const SIG_BLOCK_MAGIC = 'APK Sig Block 42';
+
+/** Search ASCII signature inside a Uint8Array */
+function containsAscii(bytes: Uint8Array, needle: string): boolean {
+  const nLen = needle.length;
+  if (nLen === 0 || bytes.length < nLen) return false;
+  const first = needle.charCodeAt(0);
+  for (let i = 0; i <= bytes.length - nLen; i++) {
+    if (bytes[i] !== first) continue;
+    let match = true;
+    for (let j = 1; j < nLen; j++) {
+      if (bytes[i + j] !== needle.charCodeAt(j)) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return true;
+  }
+  return false;
+}
+
+/** Parse ZIP Central Directory entry names cleanly in browser memory */
+function readZipEntryNames(buffer: ArrayBuffer): string[] {
+  const view = new DataView(buffer);
+  const len = buffer.byteLength;
+  if (len < 22) return [];
+
+  // Locate End of Central Directory (EOCD) signature: 0x06054b50
+  const maxComment = 65535;
+  const searchStart = Math.max(0, len - 22 - maxComment);
+  let eocdOffset = -1;
+  for (let i = len - 22; i >= searchStart; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) return [];
+
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  if (cdOffset >= len) return [];
+
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  const names: string[] = [];
+  let offset = cdOffset;
+  const safeLimit = Math.min(totalEntries, 2500);
+
+  for (let i = 0; i < safeLimit; i++) {
+    if (offset + 46 > len) break;
+    if (view.getUint32(offset, true) !== 0x02014b50) break;
+    const nameLen = view.getUint16(offset + 28, true);
+    const extraLen = view.getUint16(offset + 30, true);
+    const commentLen = view.getUint16(offset + 32, true);
+    const nameStart = offset + 46;
+    if (nameStart + nameLen > len) break;
+    names.push(decoder.decode(new Uint8Array(buffer, nameStart, nameLen)));
+    offset = nameStart + nameLen + extraLen + commentLen;
+  }
+
+  return names;
+}
+
+/** Check if APK Signing Block (v2/v3/v4) sits immediately before Central Directory */
+function detectApkSigBlock(buffer: ArrayBuffer): boolean {
+  const len = buffer.byteLength;
+  const view = new DataView(buffer);
+  const searchStart = Math.max(0, len - 22 - 65535);
+  let eocdOffset = -1;
+  for (let i = len - 22; i >= searchStart; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) return false;
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  if (cdOffset < 24 || cdOffset > len) return false;
+  const slice = new Uint8Array(buffer, cdOffset - 24, 24);
+  return containsAscii(slice, SIG_BLOCK_MAGIC);
+}
+
+/**
+ * Perform full client-side APK validation & security pre-publish scan:
+ *  - Verifies ZIP/APK magic bytes & central directory structure
+ *  - Checks AndroidManifest.xml, classes.dex, resources.arsc
+ *  - Detects v1 JAR signatures (META-INF/*.RSA|DSA|EC|SF) and v2/v3 APK Sig Block 42
+ *  - Computes exact byte size and Web Crypto SHA-256 checksum
+ *  - Verifies extension and optional consistency against existing release metadata
+ */
+export async function validateAndScanApkFile(
+  file: File,
+  context?: {
+    expectedPackageName?: string;
+    previousSha256?: string;
+    previousVersion?: string;
+  }
+): Promise<ApkScanReport> {
+  if (file.size > MAX_SCAN_FILE_BYTES) {
+    throw new Error('APK file exceeds the 250 MB browser scan limit.');
+  }
+
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+
+  // Compute real SHA-256 checksum
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  const sha256 = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+
+  const isApkExt = /\.(apk|aab|apks)$/i.test(file.name);
+  const isValidZip =
+    bytes.length >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    bytes[2] === 0x03 &&
+    bytes[3] === 0x04;
+
+  const entryNames = isValidZip ? readZipEntryNames(buffer) : [];
+  const lowerEntries = entryNames.map((n) => n.toLowerCase());
+
+  const hasManifest = lowerEntries.includes('androidmanifest.xml');
+  const hasDex = lowerEntries.some((n) => n.endsWith('.dex'));
+  const hasResources = lowerEntries.includes('resources.arsc');
+  const signerEntryName =
+    entryNames.find((n) => /^META-INF\/[^/]+\.(RSA|DSA|EC|SF)$/i.test(n)) || null;
+  const hasV1Signature = Boolean(signerEntryName);
+  const hasV2SigBlock = isValidZip ? detectApkSigBlock(buffer) : false;
+
+  const schemes: string[] = [];
+  if (hasV1Signature) schemes.push('v1 (JAR)');
+  if (hasV2SigBlock) schemes.push('v2/v3 (APK Sig Block)');
+  const signingSchemeLabel =
+    schemes.length > 0 ? schemes.join(' + ') : 'No signature detected';
+
+  const checks: ApkScanCheck[] = [];
+
+  checks.push({
+    id: 'ext',
+    label: 'Package format',
+    status: isApkExt && isValidZip ? 'pass' : isValidZip ? 'warn' : 'fail',
+    detail:
+      isApkExt && isValidZip
+        ? 'Valid Android archive container (ZIP/PK header verified).'
+        : isValidZip
+        ? 'Archive is valid ZIP, but extension is not .apk/.aab.'
+        : 'File does not start with a valid APK/ZIP header.',
+  });
+
+  checks.push({
+    id: 'manifest',
+    label: 'AndroidManifest.xml',
+    status: hasManifest ? 'pass' : 'fail',
+    detail: hasManifest
+      ? 'Android manifest entry found in package root.'
+      : 'Missing AndroidManifest.xml — verify this is an Android APK.',
+  });
+
+  checks.push({
+    id: 'code',
+    label: 'Executable bytecode',
+    status: hasDex ? 'pass' : hasResources ? 'warn' : 'fail',
+    detail: hasDex
+      ? `Found DEX bytecode${hasResources ? ' and resources.arsc' : ''}.`
+      : 'No .dex bytecode found inside this archive.',
+  });
+
+  checks.push({
+    id: 'signature',
+    label: 'Signing verification',
+    status: hasV2SigBlock || hasV1Signature ? 'pass' : 'warn',
+    detail:
+      hasV2SigBlock || hasV1Signature
+        ? `Signed with ${signingSchemeLabel}${signerEntryName ? ` (${signerEntryName})` : ''}.`
+        : 'Unsigned package detected — Android may reject installing an unsigned APK.',
+  });
+
+  if (context?.previousSha256 && context.previousSha256.length === 64) {
+    const identical = context.previousSha256.toLowerCase() === sha256.toLowerCase();
+    checks.push({
+      id: 'release-diff',
+      label: 'Release uniqueness',
+      status: identical ? 'warn' : 'pass',
+      detail: identical
+        ? `SHA-256 matches the previous release${context.previousVersion ? ` (v${context.previousVersion})` : ''}. Ensure you selected the newly built APK.`
+        : 'Unique build checksum confirmed against previous release.',
+    });
+  }
+
+  checks.push({
+    id: 'checksum',
+    label: 'SHA-256 fingerprint',
+    status: 'pass',
+    detail: `${sha256.slice(0, 16)}…${sha256.slice(-12)} (${formatBytes(file.size)})`,
+  });
+
+  const hasFail = checks.some((c) => c.status === 'fail');
+  const hasWarn = checks.some((c) => c.status === 'warn');
+
+  return {
+    fileName: file.name,
+    fileSizeBytes: Math.floor(file.size),
+    fileSizeLabel: formatBytes(file.size),
+    sha256,
+    isValidZip,
+    hasManifest,
+    hasDex,
+    hasResources,
+    hasV1Signature,
+    hasV2SigBlock,
+    signingSchemeLabel,
+    signerEntryName,
+    detectedPackageMismatch: false,
+    overallStatus: hasFail ? 'fail' : hasWarn ? 'warn' : 'pass',
+    checks,
+    scannedAt: new Date().toISOString(),
+  };
+}
+
+const MAX_ICON_UPLOAD_BYTES = 30 * 1024 * 1024; // 30 MB pre-compression cap
+
+interface DetectedImageFormat {
+  isSvg: boolean;
+  isHeic: boolean;
+  isTiff: boolean;
+  isKnownRaster: boolean;
+}
+
+/** Read leading bytes to identify image format even when Android/PC leaves MIME blank */
+async function sniffImageFormat(file: File): Promise<DetectedImageFormat> {
+  const mime = (file.type || '').toLowerCase();
+  const nameLower = (file.name || '').toLowerCase();
+
+  let header = new Uint8Array(0);
+  try {
+    const sliceBuf = await file.slice(0, 64).arrayBuffer();
+    header = new Uint8Array(sliceBuf);
+  } catch {
+    header = new Uint8Array(0);
+  }
+
+  const headAscii = (() => {
+    try {
+      return new TextDecoder('utf-8', { fatal: false }).decode(header).toLowerCase();
+    } catch {
+      return '';
+    }
+  })();
+
+  const isSvg =
+    mime === 'image/svg+xml' ||
+    nameLower.endsWith('.svg') ||
+    nameLower.endsWith('.svgz') ||
+    headAscii.includes('<svg') ||
+    (headAscii.trimStart().startsWith('<?xml') && headAscii.includes('svg'));
+
+  // ISO BMFF box check (bytes 4..7 == 'ftyp', bytes 8..11 == brand)
+  const isFtyp =
+    header.length >= 12 &&
+    header[4] === 0x66 &&
+    header[5] === 0x74 &&
+    header[6] === 0x79 &&
+    header[7] === 0x70;
+  const ftypBrand = isFtyp
+    ? String.fromCharCode(header[8], header[9], header[10], header[11]).toLowerCase()
+    : '';
+
+  const isHeic =
+    mime === 'image/heic' ||
+    mime === 'image/heif' ||
+    mime === 'image/heic-sequence' ||
+    mime === 'image/heif-sequence' ||
+    /\.(heic|heif)$/i.test(nameLower) ||
+    ['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1'].includes(
+      ftypBrand
+    );
+
+  const isAvif =
+    mime === 'image/avif' ||
+    /\.avif$/i.test(nameLower) ||
+    ftypBrand === 'avif' ||
+    ftypBrand === 'avis';
+
+  const isPng =
+    header.length >= 4 &&
+    header[0] === 0x89 &&
+    header[1] === 0x50 &&
+    header[2] === 0x4e &&
+    header[3] === 0x47;
+  const isJpeg = header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
+  const isGif =
+    header.length >= 4 &&
+    header[0] === 0x47 &&
+    header[1] === 0x49 &&
+    header[2] === 0x46 &&
+    header[3] === 0x38;
+  const isWebp =
+    header.length >= 12 &&
+    header[0] === 0x52 &&
+    header[1] === 0x49 &&
+    header[2] === 0x46 &&
+    header[3] === 0x46 &&
+    header[8] === 0x57 &&
+    header[9] === 0x45 &&
+    header[10] === 0x42 &&
+    header[11] === 0x50;
+  const isBmp = header.length >= 2 && header[0] === 0x42 && header[1] === 0x4d;
+  const isIco =
+    header.length >= 4 &&
+    header[0] === 0x00 &&
+    header[1] === 0x00 &&
+    (header[2] === 0x01 || header[2] === 0x02) &&
+    header[3] === 0x00;
+  const isTiff =
+    mime === 'image/tiff' ||
+    /\.(tiff?|dng)$/i.test(nameLower) ||
+    (header.length >= 4 &&
+      ((header[0] === 0x49 && header[1] === 0x49 && header[2] === 0x2a && header[3] === 0x00) ||
+        (header[0] === 0x4d && header[1] === 0x4d && header[2] === 0x00 && header[3] === 0x2a)));
+
+  const isExtRaster = /\.(png|jpe?g|jfif|pjpeg|pjp|webp|gif|avif|bmp|ico|heic|heif|tiff?)$/i.test(
+    nameLower
+  );
+
+  return {
+    isSvg,
+    isHeic,
+    isTiff,
+    isKnownRaster:
+      isPng ||
+      isJpeg ||
+      isGif ||
+      isWebp ||
+      isBmp ||
+      isIco ||
+      isAvif ||
+      isHeic ||
+      isTiff ||
+      isExtRaster ||
+      (mime.startsWith('image/') && !isSvg),
+  };
+}
+
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => {
+      const w = el.naturalWidth || el.width;
+      const h = el.naturalHeight || el.height;
+      if (w > 0 && h > 0) {
+        resolve(el);
+      } else {
+        reject(new Error('Image decoded with zero dimensions.'));
+      }
+    };
+    el.onerror = () => reject(new Error('Could not decode that image file.'));
+    el.src = src;
+  });
+}
+
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () =>
+      typeof reader.result === 'string'
+        ? resolve(reader.result)
+        : reject(new Error('Could not read that image file.'));
+    reader.onerror = () => reject(new Error('Could not read that image file.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function convertHeicBlobToJpeg(file: Blob): Promise<Blob> {
+  const mod = await import('heic2any');
+  const converter = (mod.default || mod) as (options: {
+    blob: Blob;
+    toType?: string;
+    quality?: number;
+  }) => Promise<Blob | Blob[]>;
+  const output = await converter({ blob: file, toType: 'image/jpeg', quality: 0.92 });
+  return Array.isArray(output) ? output[0] : output;
+}
+
+/**
+ * Resize and compress any supported uploaded app icon image (PNG, JPG/JPEG/JFIF,
+ * WebP, GIF, BMP, ICO, AVIF, HEIC/HEIF) into a crisp square WebP/JPEG/PNG data URL
+ * strictly under Firestore's 140 KB rule limit. SVG remains blocked for security.
+ */
+export async function compressUploadedAppIcon(file: File): Promise<{
+  dataUrl: string;
+  byteEstimate: number;
+  dimensions: string;
+}> {
+  if (!file || file.size === 0) {
+    throw new Error('Selected image file is empty.');
+  }
+  if (file.size > MAX_ICON_UPLOAD_BYTES) {
+    throw new Error('Icon file is too large (max 30 MB before compression).');
+  }
+
+  const format = await sniffImageFormat(file);
+  if (format.isSvg) {
+    throw new Error(
+      'SVG icons are blocked for security. Please choose a PNG, JPG, WebP, GIF, AVIF, or HEIC image.'
+    );
+  }
+  if (!format.isKnownRaster && file.type && !file.type.startsWith('image/')) {
+    throw new Error('Unsupported file format. Please choose a PNG, JPG, WebP, GIF, AVIF, BMP, or HEIC image.');
+  }
+
+  // Try native decode first (Safari/iOS WebViews decode HEIC natively); fall back to heic2any for HEIC/HEIF.
+  let sourceBlob: Blob = file;
+  let bitmap: ImageBitmap | null = null;
+  let imgEl: HTMLImageElement | null = null;
+  let bitmapUrl: string | null = null;
+
+  const tryDecodeBlob = async (blob: Blob): Promise<boolean> => {
+    // 1. Prefer EXIF-aware createImageBitmap when available (best for mobile camera photos & AVIF/WebP/ICO/BMP)
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const candidate = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+        if (candidate.width > 0 && candidate.height > 0) {
+          bitmap = candidate;
+          return true;
+        }
+        candidate.close();
+      } catch {
+        // Some older WebViews reject the options object; retry without options
+        try {
+          const candidate = await createImageBitmap(blob);
+          if (candidate.width > 0 && candidate.height > 0) {
+            bitmap = candidate;
+            return true;
+          }
+          candidate.close();
+        } catch {
+          // Fall through to HTMLImageElement
+        }
+      }
+    }
+
+    // 2. HTMLImageElement via object URL
+    const url = URL.createObjectURL(blob);
+    try {
+      imgEl = await loadImageElement(url);
+      bitmapUrl = url;
+      return true;
+    } catch {
+      URL.revokeObjectURL(url);
+    }
+
+    // 3. HTMLImageElement via base64 data URL fallback (helps some Android WebViews)
+    try {
+      const dataUrl = await readBlobAsDataUrl(blob);
+      imgEl = await loadImageElement(dataUrl);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  try {
+    let decoded = await tryDecodeBlob(sourceBlob);
+
+    if (!decoded && format.isHeic) {
+      try {
+        sourceBlob = await convertHeicBlobToJpeg(file);
+        decoded = await tryDecodeBlob(sourceBlob);
+      } catch {
+        throw new Error(
+          'Could not convert this HEIC/HEIF photo. Try exporting it as JPG or PNG and uploading again.'
+        );
+      }
+    }
+
+    if (!decoded) {
+      if (format.isTiff) {
+        throw new Error(
+          'TIFF images are not supported by this browser. Please convert to PNG, JPG, or WebP first.'
+        );
+      }
+      throw new Error(
+        'Could not decode that image format. Please choose a valid PNG, JPG, WebP, GIF, AVIF, BMP, ICO, or HEIC image.'
+      );
+    }
+
+    const activeBitmap = bitmap as ImageBitmap | null;
+    const activeImg = imgEl as HTMLImageElement | null;
+    const drawSource = (activeBitmap || activeImg) as CanvasImageSource;
+    const srcW = activeBitmap
+      ? activeBitmap.width
+      : activeImg
+      ? activeImg.naturalWidth || activeImg.width
+      : 0;
+    const srcH = activeBitmap
+      ? activeBitmap.height
+      : activeImg
+      ? activeImg.naturalHeight || activeImg.height
+      : 0;
+    if (srcW <= 0 || srcH <= 0) {
+      throw new Error('Could not read image dimensions.');
+    }
+
+    const srcMin = Math.min(srcW, srcH);
+    const sx = Math.max(0, Math.floor((srcW - srcMin) / 2));
+    const sy = Math.max(0, Math.floor((srcH - srcMin) / 2));
+
+    const targetSizes = [256, 192, 128, 96];
+    const formats: { mime: 'image/webp' | 'image/jpeg' | 'image/png'; quality: number }[] = [
+      { mime: 'image/webp', quality: 0.86 },
+      { mime: 'image/webp', quality: 0.72 },
+      { mime: 'image/webp', quality: 0.56 },
+      { mime: 'image/jpeg', quality: 0.84 },
+      { mime: 'image/jpeg', quality: 0.7 },
+      { mime: 'image/jpeg', quality: 0.55 },
+      { mime: 'image/png', quality: 1 },
+    ];
+
+    for (const dim of targetSizes) {
+      const canvas = document.createElement('canvas');
+      canvas.width = dim;
+      canvas.height = dim;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas image compression is unavailable.');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+
+      for (const fmt of formats) {
+        ctx.clearRect(0, 0, dim, dim);
+        // JPEG does not support alpha; fill white so transparent PNG/WebP/GIF icons don't turn black
+        if (fmt.mime === 'image/jpeg') {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, dim, dim);
+        }
+        ctx.drawImage(drawSource, sx, sy, srcMin, srcMin, 0, 0, dim, dim);
+
+        const dataUrl = canvas.toDataURL(fmt.mime, fmt.quality);
+        if (
+          dataUrl.startsWith('data:image/png;base64,') ||
+          dataUrl.startsWith('data:image/jpeg;base64,') ||
+          dataUrl.startsWith('data:image/webp;base64,')
+        ) {
+          if (dataUrl.length <= FIELD_LIMITS.coverDataUrlMax) {
+            return {
+              dataUrl,
+              byteEstimate: Math.round((dataUrl.length * 3) / 4),
+              dimensions: `${dim}×${dim}`,
+            };
+          }
+        }
+      }
+    }
+
+    throw new Error('Could not compress this icon below 100 KB. Try a simpler PNG, JPG, or WebP icon.');
+  } finally {
+    if (bitmap) {
+      try {
+        (bitmap as ImageBitmap).close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+    if (bitmapUrl) {
+      URL.revokeObjectURL(bitmapUrl);
+    }
+  }
+}

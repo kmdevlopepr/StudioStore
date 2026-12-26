@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity,
   AppWindow,
@@ -117,6 +117,10 @@ export function AppIconTile({
   className = '',
 }: AppIconTileProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [coverUrl]);
 
   const vectorPreset = coverPreset ? VECTOR_ICON_MAP[coverPreset] : undefined;
   const fallbackIcon =

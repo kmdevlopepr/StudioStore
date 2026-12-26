@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+        Android 11+ (API 30+) package visibility:
+        Declare ONLY the exact target package names managed by this store.
+        Do NOT declare QUERY_ALL_PACKAGES.
+    -->
+    <queries>
+        <package android:name="com.buildshelf.folionotes" />
+        <package android:name="com.buildshelf.gitdeck" />
+        <package android:name="com.buildshelf.alpineapex" />
+        <package android:name="com.buildshelf.bastiongrid" />
+        <package android:name="com.buildshelf.swatchdial" />
+        <package android:name="com.buildshelf.breezechat" />
+        <package android:name="com.buildshelf.paperdrop" />
+        <package android:name="com.buildshelf.keylock" />
+        <package android:name="com.buildshelf.waveplayer" />
+        <package android:name="com.buildshelf.clipstream" />
+        <package android:name="com.buildshelf.pocketterm" />
+        <package android:name="com.buildshelf.netguard" />
+        <package android:name="com.buildshelf.shelfsync" />
+        <package android:name="com.buildshelf.pulsearena" />
+        <package android:name="com.buildshelf.voltcircuit" />
+    </queries>
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:allowBackup="false"
+        android:label="BuildShelf"
+        android:usesCleartextTraffic="false">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>
