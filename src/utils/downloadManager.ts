@@ -161,7 +161,7 @@ export function createManagedRecord(
     progress: 0,
     etaSeconds: null,
     speedBps: 0,
-    destinationFolder: destinationFolder || 'Downloads/BuildShelf',
+    destinationFolder: destinationFolder || 'Downloads/StudioStore',
     downloadUrl: app.downloadUrl,
     isApk,
     isManifestFallback: !hasRealUrl,

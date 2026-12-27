@@ -1,5 +1,4 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -20,6 +19,7 @@ import {
   type AppReport,
   type DeveloperProfile,
   type StoreApp,
+  type StoreUser,
 } from '../types.ts';
 import {
   fetchDeveloperApps,
@@ -28,12 +28,12 @@ import {
   saveApp,
   submitDeveloperProfile,
 } from '../services/storeService.ts';
-import { getReadableErrorMessage } from '../firebase.ts';
+import { getReadableErrorMessage } from '../utils/errors.ts';
 import { AdminAppForm } from './AdminAppForm.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
 
 interface DeveloperPortalProps {
-  user: User;
+  user: StoreUser;
   profile: DeveloperProfile | null;
   onRefreshProfile: () => Promise<void>;
   onRefreshStore: () => Promise<void>;
@@ -186,7 +186,7 @@ export function DeveloperPortal({
                 Developer Portal
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400">
-                Publish your own Android apps on BuildShelf after account approval.
+                Publish your own Android apps on Studio Store after account approval.
               </p>
             </div>
           </div>

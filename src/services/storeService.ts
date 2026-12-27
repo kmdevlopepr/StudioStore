@@ -1,43 +1,44 @@
+import type { SqlValue } from 'sql.js';
 import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  increment,
-  limit,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import type { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType } from '../firebase.ts';
+  getSqliteDb,
+  hashPassword,
+  persistSqliteDb,
+  queryOne,
+  queryRows,
+  readStoreConfigRow,
+  safeJsonParse,
+  verifyPassword,
+} from '../db/sqliteEngine.ts';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   DEFAULT_STORE_CONFIG,
   DIAMONDS_PER_DOWNLOAD,
   FIELD_LIMITS,
   FIELD_PATTERNS,
+  LISTING_CATEGORY_IDS,
   type AdminEmailRecord,
   type AdminRecord,
+  type AppCategory,
   type AppFormInput,
   type AppReport,
   type AppReview,
   type AppStatus,
+  type CountryRuleMode,
   type DeveloperProfile,
   type DeveloperStatus,
   type DiamondClaim,
   type DiamondSummary,
+  type ListingCategoryId,
+  type Platform,
   type Release,
+  type ReleaseAvailability,
   type ReportReason,
   type ReportStatus,
   type StaffAccess,
   type StaffRole,
   type StoreApp,
   type StoreConfig,
+  type StoreUser,
   type UserBookmark,
   type UserDownload,
 } from '../types.ts';
@@ -45,7 +46,8 @@ import { SHOWCASE_APPS, SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
 import { compareVersions } from '../utils/deviceUpdates.ts';
 import { buildDiamondClaimId } from '../utils/diamonds.ts';
 import { normalizeCountriesList } from '../utils/countryAvailability.ts';
-import { LISTING_CATEGORY_IDS } from '../types.ts';
+
+const SESSION_STORAGE_KEY = 'studiostore-session-v1';
 
 function sanitizeString(value: string, maxLen: number): string {
   return value.trim().slice(0, maxLen);
@@ -81,6 +83,322 @@ function sanitizeScreenshots(shots: string[]): string[] {
   return clean;
 }
 
+function sanitizeTrendingItems(raw: unknown): NonNullable<StoreConfig['trendingItems']> {
+  if (!Array.isArray(raw)) return [];
+  const out: NonNullable<StoreConfig['trendingItems']> = [];
+  for (let i = 0; i < raw.length && out.length < FIELD_LIMITS.trendingItemsMax; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawId = typeof rec.id === 'string' ? rec.id.replace(/[^a-zA-Z0-9_-]/g, '') : '';
+    const id = rawId.slice(0, 64) || `trend-${i + 1}`;
+    const title = sanitizeString(String(rec.title ?? ''), FIELD_LIMITS.trendingTitleMax);
+    if (!title) continue;
+    const rawImg = typeof rec.imageUrl === 'string' ? rec.imageUrl.trim() : '';
+    const isAllowedImg =
+      rawImg === '' ||
+      (rawImg.length <= FIELD_LIMITS.urlMax && FIELD_PATTERNS.httpOrEmpty.test(rawImg)) ||
+      (rawImg.length >= 24 &&
+        rawImg.length <= FIELD_LIMITS.coverDataUrlMax &&
+        FIELD_PATTERNS.safeCoverDataUrl.test(rawImg));
+    out.push({
+      id,
+      eyebrow: sanitizeString(String(rec.eyebrow ?? ''), FIELD_LIMITS.trendingEyebrowMax),
+      title,
+      subtitle: sanitizeString(String(rec.subtitle ?? ''), FIELD_LIMITS.trendingSubtitleMax),
+      imageUrl: isAllowedImg ? rawImg : '',
+      appId: sanitizeString(String(rec.appId ?? ''), FIELD_LIMITS.appIdMax),
+      ctaLabel: sanitizeString(String(rec.ctaLabel ?? ''), FIELD_LIMITS.trendingCtaMax),
+      enabled: Boolean(rec.enabled),
+    });
+  }
+  return out;
+}
+
+function rowToStoreApp(row: Record<string, SqlValue>): StoreApp {
+  const category = (row.category === 'tools' || row.category === 'games' ? row.category : 'apps') as AppCategory;
+  const listingRaw = String(row.listing_category || category);
+  const listingCategory = (LISTING_CATEGORY_IDS as readonly string[]).includes(listingRaw)
+    ? (listingRaw as ListingCategoryId)
+    : category;
+  const avail: ReleaseAvailability =
+    row.release_availability === 'not_published' ? 'not_published' : 'available';
+  const countryMode: CountryRuleMode =
+    row.country_mode === 'allow' || row.country_mode === 'deny' ? row.country_mode : 'all';
+  const statusRaw = String(row.status || 'published');
+  const status: AppStatus =
+    statusRaw === 'draft' || statusRaw === 'pending_review' || statusRaw === 'unpublished'
+      ? statusRaw
+      : 'published';
+
+  return {
+    id: String(row.id || ''),
+    title: String(row.title || ''),
+    tagline: String(row.tagline || ''),
+    description: String(row.description || ''),
+    category,
+    listingCategory,
+    releaseAvailability: avail,
+    countryMode,
+    countries: safeJsonParse<string[]>(row.countries_json, []),
+    authorName: String(row.author_name || 'Studio Store'),
+    ownerId: String(row.owner_id || 'studio-store-seed'),
+    currentVersion: String(row.current_version || '1.0.0'),
+    releaseDate: String(row.release_date || '2026-01-01'),
+    fileName: String(row.file_name || 'app.apk'),
+    fileSize: String(row.file_size || '0 MB'),
+    fileSizeBytes: Number(row.file_size_bytes || 0),
+    license: String(row.license || 'Free'),
+    platforms: safeJsonParse<Platform[]>(row.platforms_json, ['Android']),
+    downloadUrl: String(row.download_url || ''),
+    githubRepoUrl: String(row.github_repo_url || ''),
+    coverUrl: String(row.cover_url || ''),
+    coverPreset: String(row.cover_preset || 'minimal-slate'),
+    featuredBgUrl: String(row.featured_bg_url || ''),
+    featuredGradient: String(row.featured_gradient || ''),
+    featuredOrder: Number(row.featured_order || 0),
+    sha256: String(row.sha256 || ''),
+    featured: Number(row.featured) === 1,
+    status,
+    downloadCount: Number(row.download_count || 0),
+    changelog: String(row.changelog || ''),
+    packageName: String(row.package_name || ''),
+    minAndroid: String(row.min_android || 'Android 8.0+'),
+    apkArch: String(row.apk_arch || 'universal'),
+    ageRatingSystem: String(row.age_rating_system || 'PEGI'),
+    ageRatingValue: String(row.age_rating_value || '3'),
+    screenshots: safeJsonParse<string[]>(row.screenshots_json, []),
+    tags: safeJsonParse<string[]>(row.tags_json, []),
+    reviewNote: String(row.review_note || ''),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+function rowToRelease(row: Record<string, SqlValue>): Release {
+  return {
+    id: String(row.id || ''),
+    appId: String(row.app_id || ''),
+    version: String(row.version || ''),
+    releaseDate: String(row.release_date || ''),
+    notes: String(row.notes || ''),
+    fileName: String(row.file_name || ''),
+    fileSize: String(row.file_size || ''),
+    downloadUrl: String(row.download_url || ''),
+    sha256: String(row.sha256 || ''),
+    ownerId: String(row.owner_id || ''),
+    createdAt: String(row.created_at || ''),
+  };
+}
+
+function rowToReview(row: Record<string, SqlValue>): AppReview {
+  return {
+    id: String(row.id || ''),
+    appId: String(row.app_id || ''),
+    userId: String(row.user_id || ''),
+    userName: String(row.user_name || 'Store Member'),
+    userPhoto: String(row.user_photo || ''),
+    rating: Number(row.rating || 5),
+    comment: String(row.comment || ''),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+function rowToReport(row: Record<string, SqlValue>): AppReport {
+  return {
+    id: String(row.id || ''),
+    appId: String(row.app_id || ''),
+    appTitle: String(row.app_title || ''),
+    appOwnerId: String(row.app_owner_id || ''),
+    reporterId: String(row.reporter_id || ''),
+    reporterEmail: String(row.reporter_email || ''),
+    reason: (String(row.reason || 'other') as ReportReason),
+    details: String(row.details || ''),
+    status: (String(row.status || 'open') as ReportStatus),
+    resolutionNote: String(row.resolution_note || ''),
+    reviewedBy: String(row.reviewed_by || ''),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+function rowToDevProfile(row: Record<string, SqlValue>): DeveloperProfile {
+  return {
+    uid: String(row.uid || ''),
+    email: String(row.email || ''),
+    displayName: String(row.display_name || ''),
+    studioName: String(row.studio_name || ''),
+    contactEmail: String(row.contact_email || ''),
+    website: String(row.website || ''),
+    bio: String(row.bio || ''),
+    status: (String(row.status || 'pending') as DeveloperStatus),
+    adminNote: String(row.admin_note || ''),
+    reviewedBy: String(row.reviewed_by || ''),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+function rowToStoreUser(row: Record<string, SqlValue>): StoreUser {
+  return {
+    uid: String(row.uid || ''),
+    email: String(row.email || ''),
+    displayName: String(row.display_name || 'Store Member'),
+    photoURL: String(row.photo_url || ''),
+    emailVerified: true,
+    isOwner: Number(row.is_owner) === 1,
+  };
+}
+
+// ---------------------------------------------------------
+// Local SQLite Authentication (Zero external dependencies)
+// ---------------------------------------------------------
+function readSessionUid(): string | null {
+  try {
+    return localStorage.getItem(SESSION_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionUid(uid: string | null): void {
+  try {
+    if (uid) {
+      localStorage.setItem(SESSION_STORAGE_KEY, uid);
+    } else {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage issues
+  }
+}
+
+function generateUserId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `usr_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  }
+  return `usr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export async function getHasOwnerAccount(): Promise<boolean> {
+  const db = await getSqliteDb();
+  const row = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT COUNT(*) as cnt FROM users WHERE is_owner = 1'
+  );
+  return Number(row?.cnt || 0) > 0;
+}
+
+export async function getCurrentSessionUser(): Promise<StoreUser | null> {
+  const uid = readSessionUid();
+  if (!uid) return null;
+  try {
+    const db = await getSqliteDb();
+    const row = queryOne<Record<string, SqlValue>>(
+      db,
+      'SELECT uid, email, display_name, photo_url, is_owner FROM users WHERE uid = ?',
+      [uid]
+    );
+    if (!row) {
+      writeSessionUid(null);
+      return null;
+    }
+    return rowToStoreUser(row);
+  } catch {
+    return null;
+  }
+}
+
+export async function registerLocalAccount(
+  email: string,
+  password: string,
+  displayName: string
+): Promise<StoreUser> {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanName = sanitizeString(displayName, FIELD_LIMITS.displayNameMax) || cleanEmail.split('@')[0] || 'Member';
+  if (!FIELD_PATTERNS.emailId.test(cleanEmail) || cleanEmail.length > FIELD_LIMITS.emailMax) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (password.length < 6) {
+    throw new Error('Password must be at least 6 characters long.');
+  }
+
+  const db = await getSqliteDb();
+  const existing = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT uid FROM users WHERE email = ?',
+    [cleanEmail]
+  );
+  if (existing) {
+    throw new Error('An account with that email already exists. Switch to Sign in.');
+  }
+
+  const ownerExists = await getHasOwnerAccount();
+  // First account created on a fresh independent copy becomes the store owner.
+  // Once a store.sqlite containing an owner account is committed to GitHub, visitors register as regular members.
+  const assignOwner = !ownerExists;
+
+  const { saltHex, hashHex } = await hashPassword(password);
+  const uid = generateUserId();
+  const now = new Date().toISOString();
+
+  db.run(
+    `INSERT INTO users (
+      uid, email, display_name, photo_url, password_salt, password_hash, is_owner, created_at, updated_at
+    ) VALUES (?,?,?,?,?,?,?,?,?)`,
+    [uid, cleanEmail, cleanName, '', saltHex, hashHex, assignOwner ? 1 : 0, now, now]
+  );
+  await persistSqliteDb();
+
+  writeSessionUid(uid);
+  return {
+    uid,
+    email: cleanEmail,
+    displayName: cleanName,
+    photoURL: '',
+    emailVerified: true,
+    isOwner: assignOwner,
+  };
+}
+
+export async function signInLocalAccount(
+  email: string,
+  password: string
+): Promise<StoreUser> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !password) {
+    throw new Error('Enter both your email and password.');
+  }
+  const db = await getSqliteDb();
+  const row = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT uid, email, display_name, photo_url, password_salt, password_hash, is_owner FROM users WHERE email = ?',
+    [cleanEmail]
+  );
+  if (!row) {
+    throw new Error('No account found for that email. Create an account first.');
+  }
+  const ok = await verifyPassword(
+    password,
+    String(row.password_salt || ''),
+    String(row.password_hash || '')
+  );
+  if (!ok) {
+    throw new Error('Incorrect password. Please try again.');
+  }
+  const user = rowToStoreUser(row);
+  writeSessionUid(user.uid);
+  return user;
+}
+
+export async function signOutLocalAccount(): Promise<void> {
+  writeSessionUid(null);
+}
+
+// ---------------------------------------------------------
+// Form Validation
+// ---------------------------------------------------------
 export function validateAppForm(input: AppFormInput): string | null {
   const id = input.id.trim();
   if (!id || id.length > FIELD_LIMITS.appIdMax || !FIELD_PATTERNS.id.test(id)) {
@@ -169,41 +487,43 @@ export function validateAppForm(input: AppFormInput): string | null {
   return null;
 }
 
-export async function checkStaffAccess(user: User | null): Promise<StaffAccess> {
+// ---------------------------------------------------------
+// Staff Roles & Profile Sync
+// ---------------------------------------------------------
+export async function checkStaffAccess(user: StoreUser | null): Promise<StaffAccess> {
   const none: StaffAccess = { isStaff: false, isFullAdmin: false, isOwner: false, role: null };
-  if (!user || !user.emailVerified) return none;
+  if (!user) return none;
 
   const emailLower = (user.email || '').trim().toLowerCase();
-  if (emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+  if (user.isOwner || emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
     return { isStaff: true, isFullAdmin: true, isOwner: true, role: 'owner' };
   }
 
+  const db = await getSqliteDb();
   let matchedRole: StaffRole | null = null;
 
-  if (emailLower && FIELD_PATTERNS.emailId.test(emailLower)) {
-    try {
-      const emailSnap = await getDoc(doc(db, 'adminEmails', emailLower));
-      if (emailSnap.exists()) {
-        const data = emailSnap.data() as Partial<AdminEmailRecord>;
-        matchedRole = data.role === 'moderator' ? 'moderator' : 'admin';
-      }
-    } catch (error) {
-      console.warn('Admin email check returned none:', error);
+  if (emailLower) {
+    const emailRow = queryOne<Record<string, SqlValue>>(
+      db,
+      'SELECT role FROM staff_emails WHERE email = ?',
+      [emailLower]
+    );
+    if (emailRow) {
+      matchedRole = emailRow.role === 'moderator' ? 'moderator' : 'admin';
     }
   }
 
   if (matchedRole !== 'admin') {
-    try {
-      const uidSnap = await getDoc(doc(db, 'admins', user.uid));
-      if (uidSnap.exists()) {
-        const data = uidSnap.data() as Partial<AdminRecord>;
-        const uidRole: StaffRole = data.role === 'moderator' ? 'moderator' : 'admin';
-        if (uidRole === 'admin' || !matchedRole) {
-          matchedRole = uidRole;
-        }
+    const uidRow = queryOne<Record<string, SqlValue>>(
+      db,
+      'SELECT role FROM admins WHERE uid = ?',
+      [user.uid]
+    );
+    if (uidRow) {
+      const uidRole: StaffRole = uidRow.role === 'moderator' ? 'moderator' : 'admin';
+      if (uidRole === 'admin' || !matchedRole) {
+        matchedRole = uidRole;
       }
-    } catch (error) {
-      console.warn('Admin UID check returned none:', error);
     }
   }
 
@@ -216,165 +536,140 @@ export async function checkStaffAccess(user: User | null): Promise<StaffAccess> 
   };
 }
 
-export async function checkIsAdmin(user: User | null): Promise<boolean> {
+export async function checkIsAdmin(user: StoreUser | null): Promise<boolean> {
   const access = await checkStaffAccess(user);
   return access.isStaff;
 }
 
-export async function syncUserProfile(user: User): Promise<void> {
-  const path = `users/${user.uid}/private/profile`;
-  try {
-    const ref = doc(db, 'users', user.uid, 'private', 'profile');
-    const existing = await getDoc(ref);
-    const email = sanitizeString(user.email || '', FIELD_LIMITS.emailMax);
-    const displayName = sanitizeString(
-      user.displayName || 'Store Member',
-      FIELD_LIMITS.displayNameMax
-    );
-    const rawPhoto = user.photoURL || '';
-    const photoURL = FIELD_PATTERNS.httpOrEmpty.test(rawPhoto)
-      ? rawPhoto.slice(0, FIELD_LIMITS.urlMax)
-      : '';
-
-    if (!email) return;
-
-    if (!existing.exists()) {
-      await setDoc(ref, {
-        uid: user.uid,
-        email,
-        displayName,
-        photoURL,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, {
-        email,
-        displayName,
-        photoURL,
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+export async function syncUserProfile(user: StoreUser): Promise<void> {
+  const db = await getSqliteDb();
+  const existing = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT display_name, photo_url FROM users WHERE uid = ?',
+    [user.uid]
+  );
+  if (!existing) return;
+  const cleanName = sanitizeString(user.displayName || 'Store Member', FIELD_LIMITS.displayNameMax);
+  const cleanPhoto = sanitizeString(user.photoURL || '', FIELD_LIMITS.urlMax);
+  if (String(existing.display_name || '') === cleanName && String(existing.photo_url || '') === cleanPhoto) {
+    return;
   }
+  db.run(
+    'UPDATE users SET display_name = ?, photo_url = ?, updated_at = ? WHERE uid = ?',
+    [cleanName, cleanPhoto, new Date().toISOString(), user.uid]
+  );
+  await persistSqliteDb();
 }
 
-export async function fetchStoreConfig(): Promise<StoreConfig> {
+export function clearStorefrontCache(): void {
+  // SQLite reads directly from memory — kept as a no-op for caller compatibility.
+}
+
+export function readCachedPublicApps(): StoreApp[] {
+  return [];
+}
+
+// ---------------------------------------------------------
+// Store Config
+// ---------------------------------------------------------
+export async function fetchStoreConfig(_forceRefresh = false): Promise<StoreConfig> {
   try {
-    const snap = await getDoc(doc(db, 'storeConfig', 'main'));
-    if (!snap.exists()) return { ...DEFAULT_STORE_CONFIG };
-    const data = snap.data() as Partial<StoreConfig>;
-    return {
-      announcementEnabled: Boolean(data.announcementEnabled),
-      announcementText:
-        typeof data.announcementText === 'string' ? data.announcementText : '',
-      featuredIds: Array.isArray(data.featuredIds) ? data.featuredIds : [],
-      sectionOrder:
-        Array.isArray(data.sectionOrder) && data.sectionOrder.length > 0
-          ? data.sectionOrder
-          : DEFAULT_STORE_CONFIG.sectionOrder,
-      categories:
-        Array.isArray(data.categories) && data.categories.length > 0
-          ? data.categories
-          : DEFAULT_STORE_CONFIG.categories,
-      defaultTags: Array.isArray(data.defaultTags)
-        ? data.defaultTags
-        : DEFAULT_STORE_CONFIG.defaultTags,
-      updatedAt: data.updatedAt,
-    };
-  } catch {
+    const db = await getSqliteDb();
+    return readStoreConfigRow(db);
+  } catch (err) {
+    console.warn('Could not read store config from SQLite:', err);
     return { ...DEFAULT_STORE_CONFIG };
   }
 }
 
 export async function saveStoreConfig(config: StoreConfig): Promise<void> {
-  const path = 'storeConfig/main';
-  try {
-    const payload = {
-      announcementEnabled: Boolean(config.announcementEnabled),
-      announcementText: sanitizeString(config.announcementText, FIELD_LIMITS.announcementMax),
-      featuredIds: config.featuredIds.slice(0, FIELD_LIMITS.featuredIdsMax),
-      sectionOrder: config.sectionOrder.slice(0, FIELD_LIMITS.sectionOrderMax),
-      categories: config.categories.slice(0, FIELD_LIMITS.categoriesMax),
-      defaultTags: sanitizeTags(config.defaultTags).slice(0, FIELD_LIMITS.defaultTagsMax),
-      updatedAt: serverTimestamp(),
-    };
-    const existing = await getDoc(doc(db, 'storeConfig', 'main'));
-    if (existing.exists()) {
-      await updateDoc(doc(db, 'storeConfig', 'main'), payload);
-    } else {
-      await setDoc(doc(db, 'storeConfig', 'main'), payload);
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  const db = await getSqliteDb();
+  const now = new Date().toISOString();
+  db.run(
+    `INSERT OR REPLACE INTO store_config (
+      id, announcement_enabled, announcement_text, featured_ids_json,
+      section_order_json, categories_json, default_tags_json,
+      trending_items_json, updated_at
+    ) VALUES (?,?,?,?,?,?,?,?,?)`,
+    [
+      'main',
+      config.announcementEnabled ? 1 : 0,
+      sanitizeString(config.announcementText, FIELD_LIMITS.announcementMax),
+      JSON.stringify(config.featuredIds.slice(0, FIELD_LIMITS.featuredIdsMax)),
+      JSON.stringify(config.sectionOrder.slice(0, FIELD_LIMITS.sectionOrderMax)),
+      JSON.stringify(config.categories.slice(0, FIELD_LIMITS.categoriesMax)),
+      JSON.stringify(sanitizeTags(config.defaultTags).slice(0, FIELD_LIMITS.defaultTagsMax)),
+      JSON.stringify(sanitizeTrendingItems(config.trendingItems)),
+      now,
+    ]
+  );
+  await persistSqliteDb();
 }
 
-export async function fetchStoreApps(includeDrafts: boolean): Promise<StoreApp[]> {
-  const path = 'apps';
-  try {
-    const q = includeDrafts
-      ? query(collection(db, path), limit(100))
-      : query(collection(db, path), where('status', '==', 'published'), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as StoreApp);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+// ---------------------------------------------------------
+// Apps & Releases
+// ---------------------------------------------------------
+export async function fetchStoreApps(
+  includeDrafts: boolean,
+  _forceRefresh = false
+): Promise<StoreApp[]> {
+  const db = await getSqliteDb();
+  const rows = includeDrafts
+    ? queryRows<Record<string, SqlValue>>(db, 'SELECT * FROM apps ORDER BY updated_at DESC')
+    : queryRows<Record<string, SqlValue>>(
+        db,
+        "SELECT * FROM apps WHERE status = 'published' ORDER BY updated_at DESC"
+      );
+  return rows.map(rowToStoreApp);
 }
 
 export async function fetchDeveloperApps(uid: string): Promise<StoreApp[]> {
-  const path = 'apps';
-  try {
-    const q = query(collection(db, path), where('ownerId', '==', uid), limit(60));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as StoreApp);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  const db = await getSqliteDb();
+  const rows = queryRows<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM apps WHERE owner_id = ? ORDER BY updated_at DESC',
+    [uid]
+  );
+  return rows.map(rowToStoreApp);
 }
 
 export async function fetchAppReleases(appId: string): Promise<Release[]> {
-  const path = `apps/${appId}/releases`;
-  try {
-    const q = query(collection(db, path), limit(100));
-    const snap = await getDocs(q);
-    const list = snap.docs.map((d) => d.data() as Release);
-    return list.sort((a, b) => {
-      const dateCmp = b.releaseDate.localeCompare(a.releaseDate);
-      if (dateCmp !== 0) return dateCmp;
-      return compareVersions(b.version, a.version);
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  const db = await getSqliteDb();
+  const rows = queryRows<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM releases WHERE app_id = ?',
+    [appId]
+  );
+  return rows.map(rowToRelease).sort((a, b) => {
+    const dateCmp = b.releaseDate.localeCompare(a.releaseDate);
+    if (dateCmp !== 0) return dateCmp;
+    return compareVersions(b.version, a.version);
+  });
 }
 
 export async function fetchRecentReleaseActivity(
   apps: StoreApp[]
 ): Promise<{ release: Release; appTitle: string; category: StoreApp['category'] }[]> {
-  const realApps = apps.filter((a) => !a.isSamplePreview).slice(0, 18);
-  const results = await Promise.allSettled(
-    realApps.map(async (app) => {
-      const list = await fetchAppReleases(app.id);
-      return list.map((release) => ({
-        release,
-        appTitle: app.title,
-        category: app.category,
-      }));
-    })
+  const db = await getSqliteDb();
+  const appMap = new Map(apps.map((a) => [a.id, a]));
+  const rows = queryRows<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM releases ORDER BY release_date DESC LIMIT 100'
   );
   const merged: { release: Release; appTitle: string; category: StoreApp['category'] }[] = [];
-  for (const r of results) {
-    if (r.status === 'fulfilled') merged.push(...r.value);
+  for (const row of rows) {
+    const release = rowToRelease(row);
+    const app = appMap.get(release.appId);
+    if (app) {
+      merged.push({ release, appTitle: app.title, category: app.category });
+    }
   }
-  return merged.sort((a, b) => b.release.releaseDate.localeCompare(a.release.releaseDate));
+  return merged;
 }
 
 export async function saveApp(
   input: AppFormInput,
-  user: User,
+  user: StoreUser,
   isEditing: boolean,
   options?: { isStaffWrite?: boolean }
 ): Promise<void> {
@@ -383,130 +678,187 @@ export async function saveApp(
 
   const isStaffWrite = options?.isStaffWrite !== false;
   const id = input.id.trim();
-  const path = `apps/${id}`;
-  const docRef = doc(db, 'apps', id);
-
+  const now = new Date().toISOString();
   const safeStatus: AppStatus = isStaffWrite
     ? input.status
     : input.status === 'pending_review'
     ? 'pending_review'
     : 'draft';
+  const listingCategory = (LISTING_CATEGORY_IDS as readonly string[]).includes(input.listingCategory)
+    ? input.listingCategory
+    : input.category;
+  const releaseAvailability: ReleaseAvailability =
+    input.releaseAvailability === 'not_published' ? 'not_published' : 'available';
+  const countryMode: CountryRuleMode =
+    input.countryMode === 'allow' || input.countryMode === 'deny' ? input.countryMode : 'all';
+  const countries = countryMode === 'all' ? [] : normalizeCountriesList(input.countries);
 
-  const baseFields = {
-    title: sanitizeString(input.title, FIELD_LIMITS.titleMax),
-    tagline: sanitizeString(input.tagline, FIELD_LIMITS.taglineMax),
-    description: sanitizeString(input.description, FIELD_LIMITS.descriptionMax),
-    category: input.category,
-    listingCategory: (LISTING_CATEGORY_IDS as readonly string[]).includes(input.listingCategory)
-      ? input.listingCategory
-      : input.category,
-    releaseAvailability:
-      input.releaseAvailability === 'not_published' ? 'not_published' : 'available',
-    countryMode:
-      input.countryMode === 'allow' || input.countryMode === 'deny' ? input.countryMode : 'all',
-    countries:
-      input.countryMode === 'allow' || input.countryMode === 'deny'
-        ? normalizeCountriesList(input.countries)
-        : [],
-    authorName: sanitizeString(input.authorName, FIELD_LIMITS.authorNameMax),
-    currentVersion: sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
-    releaseDate: input.releaseDate.trim(),
-    fileName: sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
-    fileSize: sanitizeString(input.fileSize, FIELD_LIMITS.fileSizeMax),
-    fileSizeBytes: Math.max(0, Math.floor(input.fileSizeBytes || 0)),
-    license: sanitizeString(input.license, FIELD_LIMITS.licenseMax),
-    platforms: input.platforms.slice(0, 6),
-    downloadUrl: sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
-    githubRepoUrl: sanitizeString(input.githubRepoUrl, FIELD_LIMITS.urlMax),
-    coverUrl: sanitizeString(input.coverUrl, FIELD_LIMITS.coverDataUrlMax),
-    coverPreset: sanitizeString(input.coverPreset || 'minimal-slate', 64),
-    featuredBgUrl: sanitizeString(input.featuredBgUrl || '', FIELD_LIMITS.coverDataUrlMax),
-    sha256: sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
-    status: safeStatus,
-    changelog: sanitizeString(input.changelog, FIELD_LIMITS.changelogMax),
-    packageName: sanitizeString(input.packageName, FIELD_LIMITS.packageNameMax),
-    minAndroid: sanitizeString(input.minAndroid || 'Android 8.0+', FIELD_LIMITS.minAndroidMax),
-    apkArch: sanitizeString(input.apkArch || 'universal', FIELD_LIMITS.apkArchMax),
-    ageRatingSystem: sanitizeString(
-      input.ageRatingSystem || 'PEGI',
-      FIELD_LIMITS.ageRatingSystemMax
-    ),
-    ageRatingValue: sanitizeString(
-      input.ageRatingValue || '3',
-      FIELD_LIMITS.ageRatingValueMax
-    ),
-    screenshots: sanitizeScreenshots(input.screenshots || []),
-    tags: sanitizeTags(input.tags || []),
-    updatedAt: serverTimestamp(),
-  };
+  const db = await getSqliteDb();
 
-  const staffOnlyFields = isStaffWrite
-    ? {
-        featured: Boolean(input.featured),
-        featuredGradient: sanitizeString(
-          input.featuredGradient || '',
-          FIELD_LIMITS.featuredGradientMax
-        ),
-        featuredOrder: Math.max(0, Math.min(999, Math.floor(input.featuredOrder || 0))),
-      }
-    : {};
+  if (isEditing) {
+    const existing = queryOne<Record<string, SqlValue>>(
+      db,
+      'SELECT featured, featured_gradient, featured_order FROM apps WHERE id = ?',
+      [id]
+    );
+    if (!existing) {
+      throw new Error(`App "${id}" was not found in the database.`);
+    }
+    const featured = isStaffWrite ? (input.featured ? 1 : 0) : Number(existing.featured || 0);
+    const featuredGradient = isStaffWrite
+      ? sanitizeString(input.featuredGradient || '', FIELD_LIMITS.featuredGradientMax)
+      : String(existing.featured_gradient || '');
+    const featuredOrder = isStaffWrite
+      ? Math.max(0, Math.min(999, Math.floor(input.featuredOrder || 0)))
+      : Number(existing.featured_order || 0);
 
-  try {
-    if (isEditing) {
-      await updateDoc(docRef, {
-        ...baseFields,
-        ...staffOnlyFields,
-      });
-    } else {
-      let existsAlready = false;
-      try {
-        const existingSnap = await getDoc(docRef);
-        existsAlready = existingSnap.exists();
-      } catch (readError) {
-        console.warn('Pre-create existence check skipped:', path, readError);
-      }
-      if (existsAlready) {
-        throw new Error(
-          `An app with Store ID "${id}" already exists. Choose a different Store ID or edit the existing app.`
-        );
-      }
-      const releaseId = `v-${input.currentVersion.trim().replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 48) || 'initial'}`;
-      const batch = writeBatch(db);
-      batch.set(docRef, {
+    db.run(
+      `UPDATE apps SET
+        title = ?, tagline = ?, description = ?, category = ?, listing_category = ?,
+        release_availability = ?, country_mode = ?, countries_json = ?,
+        author_name = ?, current_version = ?, release_date = ?, file_name = ?,
+        file_size = ?, file_size_bytes = ?, license = ?, platforms_json = ?,
+        download_url = ?, github_repo_url = ?, cover_url = ?, cover_preset = ?,
+        featured_bg_url = ?, featured_gradient = ?, featured_order = ?, sha256 = ?,
+        featured = ?, status = ?, changelog = ?, package_name = ?, min_android = ?,
+        apk_arch = ?, age_rating_system = ?, age_rating_value = ?,
+        screenshots_json = ?, tags_json = ?, updated_at = ?
+      WHERE id = ?`,
+      [
+        sanitizeString(input.title, FIELD_LIMITS.titleMax),
+        sanitizeString(input.tagline, FIELD_LIMITS.taglineMax),
+        sanitizeString(input.description, FIELD_LIMITS.descriptionMax),
+        input.category,
+        listingCategory,
+        releaseAvailability,
+        countryMode,
+        JSON.stringify(countries),
+        sanitizeString(input.authorName, FIELD_LIMITS.authorNameMax),
+        sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
+        input.releaseDate.trim(),
+        sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
+        sanitizeString(input.fileSize, FIELD_LIMITS.fileSizeMax),
+        Math.max(0, Math.floor(input.fileSizeBytes || 0)),
+        sanitizeString(input.license, FIELD_LIMITS.licenseMax),
+        JSON.stringify(input.platforms.slice(0, 6)),
+        sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
+        sanitizeString(input.githubRepoUrl, FIELD_LIMITS.urlMax),
+        sanitizeString(input.coverUrl, FIELD_LIMITS.coverDataUrlMax),
+        sanitizeString(input.coverPreset || 'minimal-slate', 64),
+        sanitizeString(input.featuredBgUrl || '', FIELD_LIMITS.coverDataUrlMax),
+        featuredGradient,
+        featuredOrder,
+        sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
+        featured,
+        safeStatus,
+        sanitizeString(input.changelog, FIELD_LIMITS.changelogMax),
+        sanitizeString(input.packageName, FIELD_LIMITS.packageNameMax),
+        sanitizeString(input.minAndroid || 'Android 8.0+', FIELD_LIMITS.minAndroidMax),
+        sanitizeString(input.apkArch || 'universal', FIELD_LIMITS.apkArchMax),
+        sanitizeString(input.ageRatingSystem || 'PEGI', FIELD_LIMITS.ageRatingSystemMax),
+        sanitizeString(input.ageRatingValue || '3', FIELD_LIMITS.ageRatingValueMax),
+        JSON.stringify(sanitizeScreenshots(input.screenshots || [])),
+        JSON.stringify(sanitizeTags(input.tags || [])),
+        now,
         id,
-        ...baseFields,
-        featured: isStaffWrite ? Boolean(input.featured) : false,
-        featuredGradient: isStaffWrite
-          ? sanitizeString(input.featuredGradient || '', FIELD_LIMITS.featuredGradientMax)
-          : '',
-        featuredOrder: isStaffWrite
-          ? Math.max(0, Math.min(999, Math.floor(input.featuredOrder || 0)))
-          : 0,
-        ownerId: user.uid,
-        downloadCount: 0,
-        createdAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'apps', id, 'releases', releaseId), {
-        id: releaseId,
-        appId: id,
-        version: sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
-        releaseDate: input.releaseDate.trim(),
-        notes: sanitizeString(input.changelog || 'Initial release.', FIELD_LIMITS.changelogMax),
-        fileName: sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
-        fileSize: sanitizeString(input.fileSize, FIELD_LIMITS.fileSizeMax),
-        downloadUrl: sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
-        sha256: sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
-        ownerId: user.uid,
-        createdAt: serverTimestamp(),
-      });
-      await batch.commit();
+      ]
+    );
+  } else {
+    const existing = queryOne<Record<string, SqlValue>>(
+      db,
+      'SELECT id FROM apps WHERE id = ?',
+      [id]
+    );
+    if (existing) {
+      throw new Error(
+        `An app with Store ID "${id}" already exists. Choose a different Store ID or edit the existing app.`
+      );
     }
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('An app with Store ID')) {
-      throw error;
+
+    const releaseId = `v-${input.currentVersion.trim().replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 48) || 'initial'}`;
+    db.run('BEGIN TRANSACTION');
+    try {
+      db.run(
+        `INSERT INTO apps (
+          id, title, tagline, description, category, listing_category,
+          release_availability, country_mode, countries_json,
+          author_name, owner_id, current_version, release_date,
+          file_name, file_size, file_size_bytes, license, platforms_json,
+          download_url, github_repo_url, cover_url, cover_preset,
+          featured_bg_url, featured_gradient, featured_order, sha256,
+          featured, status, download_count, changelog, package_name,
+          min_android, apk_arch, age_rating_system, age_rating_value,
+          screenshots_json, tags_json, review_note, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [
+          id,
+          sanitizeString(input.title, FIELD_LIMITS.titleMax),
+          sanitizeString(input.tagline, FIELD_LIMITS.taglineMax),
+          sanitizeString(input.description, FIELD_LIMITS.descriptionMax),
+          input.category,
+          listingCategory,
+          releaseAvailability,
+          countryMode,
+          JSON.stringify(countries),
+          sanitizeString(input.authorName, FIELD_LIMITS.authorNameMax),
+          user.uid,
+          sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
+          input.releaseDate.trim(),
+          sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
+          sanitizeString(input.fileSize, FIELD_LIMITS.fileSizeMax),
+          Math.max(0, Math.floor(input.fileSizeBytes || 0)),
+          sanitizeString(input.license, FIELD_LIMITS.licenseMax),
+          JSON.stringify(input.platforms.slice(0, 6)),
+          sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
+          sanitizeString(input.githubRepoUrl, FIELD_LIMITS.urlMax),
+          sanitizeString(input.coverUrl, FIELD_LIMITS.coverDataUrlMax),
+          sanitizeString(input.coverPreset || 'minimal-slate', 64),
+          sanitizeString(input.featuredBgUrl || '', FIELD_LIMITS.coverDataUrlMax),
+          isStaffWrite ? sanitizeString(input.featuredGradient || '', FIELD_LIMITS.featuredGradientMax) : '',
+          isStaffWrite ? Math.max(0, Math.min(999, Math.floor(input.featuredOrder || 0))) : 0,
+          sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
+          isStaffWrite && input.featured ? 1 : 0,
+          safeStatus,
+          0,
+          sanitizeString(input.changelog, FIELD_LIMITS.changelogMax),
+          sanitizeString(input.packageName, FIELD_LIMITS.packageNameMax),
+          sanitizeString(input.minAndroid || 'Android 8.0+', FIELD_LIMITS.minAndroidMax),
+          sanitizeString(input.apkArch || 'universal', FIELD_LIMITS.apkArchMax),
+          sanitizeString(input.ageRatingSystem || 'PEGI', FIELD_LIMITS.ageRatingSystemMax),
+          sanitizeString(input.ageRatingValue || '3', FIELD_LIMITS.ageRatingValueMax),
+          JSON.stringify(sanitizeScreenshots(input.screenshots || [])),
+          JSON.stringify(sanitizeTags(input.tags || [])),
+          '',
+          now,
+          now,
+        ]
+      );
+      db.run(
+        `INSERT INTO releases (
+          id, app_id, version, release_date, notes, file_name,
+          file_size, download_url, sha256, owner_id, created_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        [
+          releaseId,
+          id,
+          sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
+          input.releaseDate.trim(),
+          sanitizeString(input.changelog || 'Initial release.', FIELD_LIMITS.changelogMax),
+          sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
+          sanitizeString(input.fileSize, FIELD_LIMITS.fileSizeMax),
+          sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
+          sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
+          user.uid,
+          now,
+        ]
+      );
+      db.run('COMMIT');
+    } catch (err) {
+      db.run('ROLLBACK');
+      throw err;
     }
-    handleFirestoreError(error, isEditing ? OperationType.UPDATE : OperationType.CREATE, path);
   }
+  await persistSqliteDb();
 }
 
 export async function publishNewRelease(
@@ -521,7 +873,7 @@ export async function publishNewRelease(
     downloadUrl: string;
     sha256: string;
   },
-  user: User
+  user: StoreUser
 ): Promise<void> {
   if (!FIELD_PATTERNS.version.test(release.version.trim())) {
     throw new Error('Version must look like 1.2.0 or 2.0.0-rc1.');
@@ -537,48 +889,64 @@ export async function publishNewRelease(
   }
 
   const releaseId = `v-${release.version.trim().replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 48)}`;
-  const path = `apps/${app.id}/releases/${releaseId}`;
-
-  try {
-    const releaseRef = doc(db, 'apps', app.id, 'releases', releaseId);
-    const existingRel = await getDoc(releaseRef);
-    if (existingRel.exists()) {
-      throw new Error(
-        `Version v${release.version.trim()} already exists for ${app.title}. Enter a newer version number.`
-      );
-    }
-    const batch = writeBatch(db);
-    batch.set(releaseRef, {
-      id: releaseId,
-      appId: app.id,
-      version: sanitizeString(release.version, FIELD_LIMITS.versionMax),
-      releaseDate: release.releaseDate.trim(),
-      notes: sanitizeString(release.notes, FIELD_LIMITS.changelogMax),
-      fileName: sanitizeString(release.fileName, FIELD_LIMITS.fileNameMax),
-      fileSize: sanitizeString(release.fileSize, FIELD_LIMITS.fileSizeMax),
-      downloadUrl: sanitizeString(release.downloadUrl, FIELD_LIMITS.urlMax),
-      sha256: sanitizeString(release.sha256, FIELD_LIMITS.sha256Max),
-      ownerId: user.uid,
-      createdAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'apps', app.id), {
-      currentVersion: sanitizeString(release.version, FIELD_LIMITS.versionMax),
-      releaseDate: release.releaseDate.trim(),
-      fileName: sanitizeString(release.fileName, FIELD_LIMITS.fileNameMax),
-      fileSize: sanitizeString(release.fileSize, FIELD_LIMITS.fileSizeMax),
-      fileSizeBytes: Math.max(0, Math.floor(release.fileSizeBytes || 0)),
-      downloadUrl: sanitizeString(release.downloadUrl, FIELD_LIMITS.urlMax),
-      sha256: sanitizeString(release.sha256, FIELD_LIMITS.sha256Max),
-      changelog: sanitizeString(release.notes, FIELD_LIMITS.changelogMax),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('already exists for')) {
-      throw error;
-    }
-    handleFirestoreError(error, OperationType.WRITE, path);
+  const now = new Date().toISOString();
+  const db = await getSqliteDb();
+  const existingRel = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT id FROM releases WHERE app_id = ? AND id = ?',
+    [app.id, releaseId]
+  );
+  if (existingRel) {
+    throw new Error(
+      `Version v${release.version.trim()} already exists for ${app.title}. Enter a newer version number.`
+    );
   }
+
+  db.run('BEGIN TRANSACTION');
+  try {
+    db.run(
+      `INSERT INTO releases (
+        id, app_id, version, release_date, notes, file_name,
+        file_size, download_url, sha256, owner_id, created_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      [
+        releaseId,
+        app.id,
+        sanitizeString(release.version, FIELD_LIMITS.versionMax),
+        release.releaseDate.trim(),
+        sanitizeString(release.notes, FIELD_LIMITS.changelogMax),
+        sanitizeString(release.fileName, FIELD_LIMITS.fileNameMax),
+        sanitizeString(release.fileSize, FIELD_LIMITS.fileSizeMax),
+        sanitizeString(release.downloadUrl, FIELD_LIMITS.urlMax),
+        sanitizeString(release.sha256, FIELD_LIMITS.sha256Max),
+        user.uid,
+        now,
+      ]
+    );
+    db.run(
+      `UPDATE apps SET
+        current_version = ?, release_date = ?, file_name = ?, file_size = ?,
+        file_size_bytes = ?, download_url = ?, sha256 = ?, changelog = ?, updated_at = ?
+      WHERE id = ?`,
+      [
+        sanitizeString(release.version, FIELD_LIMITS.versionMax),
+        release.releaseDate.trim(),
+        sanitizeString(release.fileName, FIELD_LIMITS.fileNameMax),
+        sanitizeString(release.fileSize, FIELD_LIMITS.fileSizeMax),
+        Math.max(0, Math.floor(release.fileSizeBytes || 0)),
+        sanitizeString(release.downloadUrl, FIELD_LIMITS.urlMax),
+        sanitizeString(release.sha256, FIELD_LIMITS.sha256Max),
+        sanitizeString(release.notes, FIELD_LIMITS.changelogMax),
+        now,
+        app.id,
+      ]
+    );
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+  await persistSqliteDb();
 }
 
 export async function setAppStatus(
@@ -586,19 +954,17 @@ export async function setAppStatus(
   status: AppStatus,
   reviewNote?: string
 ): Promise<void> {
-  const path = `apps/${appId}`;
-  try {
-    const patch: Record<string, unknown> = {
-      status,
-      updatedAt: serverTimestamp(),
-    };
-    if (typeof reviewNote === 'string') {
-      patch.reviewNote = sanitizeString(reviewNote, FIELD_LIMITS.noteMax);
-    }
-    await updateDoc(doc(db, 'apps', appId), patch);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const db = await getSqliteDb();
+  const now = new Date().toISOString();
+  if (typeof reviewNote === 'string') {
+    db.run(
+      'UPDATE apps SET status = ?, review_note = ?, updated_at = ? WHERE id = ?',
+      [status, sanitizeString(reviewNote, FIELD_LIMITS.noteMax), now, appId]
+    );
+  } else {
+    db.run('UPDATE apps SET status = ?, updated_at = ? WHERE id = ?', [status, now, appId]);
   }
+  await persistSqliteDb();
 }
 
 export async function toggleAppStatus(app: StoreApp): Promise<void> {
@@ -611,115 +977,96 @@ export async function updateAppFeatured(
   featuredOrder: number,
   featuredGradient?: string
 ): Promise<void> {
-  const path = `apps/${appId}`;
-  try {
-    const patch: Record<string, unknown> = {
-      featured,
-      featuredOrder: Math.max(0, Math.min(999, Math.floor(featuredOrder))),
-      updatedAt: serverTimestamp(),
-    };
-    if (typeof featuredGradient === 'string') {
-      patch.featuredGradient = sanitizeString(
-        featuredGradient,
-        FIELD_LIMITS.featuredGradientMax
-      );
-    }
-    await updateDoc(doc(db, 'apps', appId), patch);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const db = await getSqliteDb();
+  const now = new Date().toISOString();
+  const orderVal = Math.max(0, Math.min(999, Math.floor(featuredOrder)));
+  if (typeof featuredGradient === 'string') {
+    db.run(
+      'UPDATE apps SET featured = ?, featured_order = ?, featured_gradient = ?, updated_at = ? WHERE id = ?',
+      [
+        featured ? 1 : 0,
+        orderVal,
+        sanitizeString(featuredGradient, FIELD_LIMITS.featuredGradientMax),
+        now,
+        appId,
+      ]
+    );
+  } else {
+    db.run(
+      'UPDATE apps SET featured = ?, featured_order = ?, updated_at = ? WHERE id = ?',
+      [featured ? 1 : 0, orderVal, now, appId]
+    );
   }
+  await persistSqliteDb();
 }
 
 export async function deleteStoreApp(appId: string): Promise<void> {
-  const path = `apps/${appId}`;
+  const db = await getSqliteDb();
+  db.run('BEGIN TRANSACTION');
   try {
-    while (true) {
-      const releasesSnap = await getDocs(
-        query(collection(db, 'apps', appId, 'releases'), limit(400))
-      );
-      if (releasesSnap.empty) break;
-      const batch = writeBatch(db);
-      releasesSnap.docs.forEach((d) => batch.delete(d.ref));
-      await batch.commit();
-      if (releasesSnap.size < 400) break;
-    }
-    await deleteDoc(doc(db, 'apps', appId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+    db.run('DELETE FROM releases WHERE app_id = ?', [appId]);
+    db.run('DELETE FROM reviews WHERE app_id = ?', [appId]);
+    db.run('DELETE FROM apps WHERE id = ?', [appId]);
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
   }
+  await persistSqliteDb();
 }
 
 // ---------------------------------------------------------
 // Reviews & Ratings
 // ---------------------------------------------------------
-function reviewMillis(r: AppReview): number {
-  const ts = r.updatedAt as { toMillis?: () => number; seconds?: number } | undefined;
-  if (ts && typeof ts.toMillis === 'function') return ts.toMillis();
-  if (ts && typeof ts.seconds === 'number') return ts.seconds * 1000;
-  return 0;
-}
-
 export async function fetchAppReviews(appId: string): Promise<AppReview[]> {
-  const path = `apps/${appId}/reviews`;
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(100)));
-    return snap.docs
-      .map((d) => d.data() as AppReview)
-      .sort((a, b) => reviewMillis(b) - reviewMillis(a));
-  } catch (error) {
-    console.error('Could not load reviews:', path, error);
-    throw error;
-  }
+  const db = await getSqliteDb();
+  const rows = queryRows<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM reviews WHERE app_id = ? ORDER BY updated_at DESC',
+    [appId]
+  );
+  return rows.map(rowToReview);
 }
 
 export async function saveAppReview(
   appId: string,
-  user: User,
+  user: StoreUser,
   rating: number,
   comment: string
 ): Promise<void> {
   const clamped = Math.max(1, Math.min(5, Math.round(rating)));
-  const path = `apps/${appId}/reviews/${user.uid}`;
-  const ref = doc(db, 'apps', appId, 'reviews', user.uid);
-  const rawPhoto = user.photoURL || '';
-  const userPhoto = FIELD_PATTERNS.httpOrEmpty.test(rawPhoto)
-    ? rawPhoto.slice(0, FIELD_LIMITS.urlMax)
+  const cleanComment = sanitizeString(comment, FIELD_LIMITS.reviewCommentMax);
+  const cleanName = sanitizeString(user.displayName || 'Store Member', FIELD_LIMITS.displayNameMax);
+  const cleanPhoto = FIELD_PATTERNS.httpOrEmpty.test(user.photoURL || '')
+    ? (user.photoURL || '').slice(0, FIELD_LIMITS.urlMax)
     : '';
-  try {
-    const existing = await getDoc(ref);
-    if (existing.exists()) {
-      await updateDoc(ref, {
-        rating: clamped,
-        comment: sanitizeString(comment, FIELD_LIMITS.reviewCommentMax),
-        userName: sanitizeString(user.displayName || 'Store Member', FIELD_LIMITS.displayNameMax),
-        userPhoto,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
-        id: user.uid,
-        appId,
-        userId: user.uid,
-        userName: sanitizeString(user.displayName || 'Store Member', FIELD_LIMITS.displayNameMax),
-        userPhoto,
-        rating: clamped,
-        comment: sanitizeString(comment, FIELD_LIMITS.reviewCommentMax),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  const now = new Date().toISOString();
+  const db = await getSqliteDb();
+  const existing = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT id FROM reviews WHERE app_id = ? AND user_id = ?',
+    [appId, user.uid]
+  );
+  if (existing) {
+    db.run(
+      'UPDATE reviews SET rating = ?, comment = ?, user_name = ?, user_photo = ?, updated_at = ? WHERE app_id = ? AND user_id = ?',
+      [clamped, cleanComment, cleanName, cleanPhoto, now, appId, user.uid]
+    );
+  } else {
+    db.run(
+      `INSERT INTO reviews (
+        id, app_id, user_id, user_name, user_photo, rating, comment, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?)`,
+      [user.uid, appId, user.uid, cleanName, cleanPhoto, clamped, cleanComment, now, now]
+    );
   }
+  await persistSqliteDb();
 }
 
 export async function deleteAppReview(appId: string, reviewUserId: string): Promise<void> {
-  const path = `apps/${appId}/reviews/${reviewUserId}`;
-  try {
-    await deleteDoc(doc(db, 'apps', appId, 'reviews', reviewUserId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  const db = await getSqliteDb();
+  db.run('DELETE FROM reviews WHERE app_id = ? AND user_id = ?', [appId, reviewUserId]);
+  await persistSqliteDb();
 }
 
 // ---------------------------------------------------------
@@ -727,37 +1074,41 @@ export async function deleteAppReview(appId: string, reviewUserId: string): Prom
 // ---------------------------------------------------------
 export async function submitAppReport(
   app: StoreApp,
-  user: User,
+  user: StoreUser,
   reason: ReportReason,
   details: string
 ): Promise<void> {
   const reportId = `rep-${app.id}-${Date.now()}`;
-  const path = `reports/${reportId}`;
-  try {
-    await setDoc(doc(db, 'reports', reportId), {
-      id: reportId,
-      appId: app.id,
-      appTitle: sanitizeString(app.title, FIELD_LIMITS.titleMax),
-      appOwnerId: sanitizeString(app.ownerId || 'showcase', 128),
-      reporterId: user.uid,
-      reporterEmail: sanitizeString(user.email || '', FIELD_LIMITS.emailMax),
+  const now = new Date().toISOString();
+  const db = await getSqliteDb();
+  db.run(
+    `INSERT INTO reports (
+      id, app_id, app_title, app_owner_id, reporter_id, reporter_email,
+      reason, details, status, resolution_note, reviewed_by, created_at, updated_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [
+      reportId,
+      app.id,
+      sanitizeString(app.title, FIELD_LIMITS.titleMax),
+      sanitizeString(app.ownerId || 'studio-store-seed', 128),
+      user.uid,
+      sanitizeString(user.email || '', FIELD_LIMITS.emailMax),
       reason,
-      details: sanitizeString(details, FIELD_LIMITS.reportDetailsMax),
-      status: 'open',
-      resolutionNote: '',
-      reviewedBy: '',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+      sanitizeString(details, FIELD_LIMITS.reportDetailsMax),
+      'open',
+      '',
+      '',
+      now,
+      now,
+    ]
+  );
+  await persistSqliteDb();
 }
 
 export async function submitReviewReport(
   app: StoreApp,
   review: AppReview,
-  user: User,
+  user: StoreUser,
   details: string
 ): Promise<void> {
   const snippet = review.comment ? ` — "${review.comment.slice(0, 220)}"` : '';
@@ -768,23 +1119,22 @@ export async function submitReviewReport(
 }
 
 export async function fetchAllReports(): Promise<AppReport[]> {
-  try {
-    const snap = await getDocs(query(collection(db, 'reports'), limit(100)));
-    return snap.docs.map((d) => d.data() as AppReport);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'reports');
-  }
+  const db = await getSqliteDb();
+  const rows = queryRows<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM reports ORDER BY created_at DESC LIMIT 100'
+  );
+  return rows.map(rowToReport);
 }
 
 export async function fetchDeveloperReports(uid: string): Promise<AppReport[]> {
-  try {
-    const q = query(collection(db, 'reports'), where('appOwnerId', '==', uid), limit(60));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as AppReport);
-  } catch (error) {
-    console.warn('Could not load developer reports:', error);
-    return [];
-  }
+  const db = await getSqliteDb();
+  const rows = queryRows<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM reports WHERE app_owner_id = ? ORDER BY created_at DESC LIMIT 60',
+    [uid]
+  );
+  return rows.map(rowToReport);
 }
 
 export async function resolveReport(
@@ -793,42 +1143,44 @@ export async function resolveReport(
   resolutionNote: string,
   reviewerUid: string
 ): Promise<void> {
-  const path = `reports/${reportId}`;
-  try {
-    await updateDoc(doc(db, 'reports', reportId), {
+  const db = await getSqliteDb();
+  db.run(
+    'UPDATE reports SET status = ?, resolution_note = ?, reviewed_by = ?, updated_at = ? WHERE id = ?',
+    [
       status,
-      resolutionNote: sanitizeString(resolutionNote, FIELD_LIMITS.noteMax),
-      reviewedBy: reviewerUid,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+      sanitizeString(resolutionNote, FIELD_LIMITS.noteMax),
+      reviewerUid,
+      new Date().toISOString(),
+      reportId,
+    ]
+  );
+  await persistSqliteDb();
 }
 
 // ---------------------------------------------------------
 // Developer Profiles & Approval
 // ---------------------------------------------------------
 export async function fetchMyDeveloperProfile(uid: string): Promise<DeveloperProfile | null> {
-  try {
-    const snap = await getDoc(doc(db, 'developerProfiles', uid));
-    return snap.exists() ? (snap.data() as DeveloperProfile) : null;
-  } catch {
-    return null;
-  }
+  const db = await getSqliteDb();
+  const row = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM developer_profiles WHERE uid = ?',
+    [uid]
+  );
+  return row ? rowToDevProfile(row) : null;
 }
 
 export async function fetchAllDeveloperProfiles(): Promise<DeveloperProfile[]> {
-  try {
-    const snap = await getDocs(query(collection(db, 'developerProfiles'), limit(100)));
-    return snap.docs.map((d) => d.data() as DeveloperProfile);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'developerProfiles');
-  }
+  const db = await getSqliteDb();
+  const rows = queryRows<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM developer_profiles ORDER BY updated_at DESC LIMIT 100'
+  );
+  return rows.map(rowToDevProfile);
 }
 
 export async function submitDeveloperProfile(
-  user: User,
+  user: StoreUser,
   input: {
     displayName: string;
     studioName: string;
@@ -837,8 +1189,6 @@ export async function submitDeveloperProfile(
     bio: string;
   }
 ): Promise<void> {
-  const path = `developerProfiles/${user.uid}`;
-  const ref = doc(db, 'developerProfiles', user.uid);
   const websiteTrimmed = input.website.trim();
   if (websiteTrimmed && !FIELD_PATTERNS.httpOrEmpty.test(websiteTrimmed)) {
     throw new Error('Website must start with https:// or http:// (or stay empty).');
@@ -850,51 +1200,53 @@ export async function submitDeveloperProfile(
     throw new Error('Enter a valid contact email.');
   }
 
-  try {
-    const existing = await getDoc(ref);
-    if (!existing.exists()) {
-      await setDoc(ref, {
-        uid: user.uid,
-        email: sanitizeString(user.email || input.contactEmail, FIELD_LIMITS.emailMax),
-        displayName: sanitizeString(
-          input.displayName || user.displayName || 'Developer',
-          FIELD_LIMITS.displayNameMax
-        ),
-        studioName: sanitizeString(input.studioName, FIELD_LIMITS.studioNameMax),
-        contactEmail: sanitizeString(input.contactEmail, FIELD_LIMITS.emailMax),
-        website: sanitizeString(websiteTrimmed, FIELD_LIMITS.urlMax),
-        bio: sanitizeString(input.bio, FIELD_LIMITS.bioMax),
-        status: 'pending',
-        adminNote: '',
-        reviewedBy: '',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      const prev = existing.data() as DeveloperProfile;
-      if (prev.status === 'revoked') {
-        throw new Error('Developer access has been revoked by an administrator.');
-      }
-      const patch: Record<string, unknown> = {
-        displayName: sanitizeString(
-          input.displayName || prev.displayName,
-          FIELD_LIMITS.displayNameMax
-        ),
-        studioName: sanitizeString(input.studioName, FIELD_LIMITS.studioNameMax),
-        contactEmail: sanitizeString(input.contactEmail, FIELD_LIMITS.emailMax),
-        website: sanitizeString(websiteTrimmed, FIELD_LIMITS.urlMax),
-        bio: sanitizeString(input.bio, FIELD_LIMITS.bioMax),
-        updatedAt: serverTimestamp(),
-      };
-      if (prev.status === 'rejected') {
-        patch.status = 'pending';
-      }
-      await updateDoc(ref, patch);
+  const now = new Date().toISOString();
+  const db = await getSqliteDb();
+  const existing = await fetchMyDeveloperProfile(user.uid);
+  if (!existing) {
+    db.run(
+      `INSERT INTO developer_profiles (
+        uid, email, display_name, studio_name, contact_email, website, bio,
+        status, admin_note, reviewed_by, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [
+        user.uid,
+        sanitizeString(user.email || input.contactEmail, FIELD_LIMITS.emailMax),
+        sanitizeString(input.displayName || user.displayName || 'Developer', FIELD_LIMITS.displayNameMax),
+        sanitizeString(input.studioName, FIELD_LIMITS.studioNameMax),
+        sanitizeString(input.contactEmail, FIELD_LIMITS.emailMax),
+        sanitizeString(websiteTrimmed, FIELD_LIMITS.urlMax),
+        sanitizeString(input.bio, FIELD_LIMITS.bioMax),
+        'pending',
+        '',
+        '',
+        now,
+        now,
+      ]
+    );
+  } else {
+    if (existing.status === 'revoked') {
+      throw new Error('Developer access has been revoked by an administrator.');
     }
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('revoked')) throw error;
-    handleFirestoreError(error, OperationType.WRITE, path);
+    const nextStatus: DeveloperStatus = existing.status === 'rejected' ? 'pending' : existing.status;
+    db.run(
+      `UPDATE developer_profiles SET
+        display_name = ?, studio_name = ?, contact_email = ?, website = ?,
+        bio = ?, status = ?, updated_at = ?
+      WHERE uid = ?`,
+      [
+        sanitizeString(input.displayName || existing.displayName, FIELD_LIMITS.displayNameMax),
+        sanitizeString(input.studioName, FIELD_LIMITS.studioNameMax),
+        sanitizeString(input.contactEmail, FIELD_LIMITS.emailMax),
+        sanitizeString(websiteTrimmed, FIELD_LIMITS.urlMax),
+        sanitizeString(input.bio, FIELD_LIMITS.bioMax),
+        nextStatus,
+        now,
+        user.uid,
+      ]
+    );
   }
+  await persistSqliteDb();
 }
 
 export async function reviewDeveloperProfile(
@@ -903,293 +1255,355 @@ export async function reviewDeveloperProfile(
   adminNote: string,
   reviewerUid: string
 ): Promise<void> {
-  const path = `developerProfiles/${uid}`;
-  try {
-    await updateDoc(doc(db, 'developerProfiles', uid), {
+  const db = await getSqliteDb();
+  db.run(
+    'UPDATE developer_profiles SET status = ?, admin_note = ?, reviewed_by = ?, updated_at = ? WHERE uid = ?',
+    [
       status,
-      adminNote: sanitizeString(adminNote, FIELD_LIMITS.noteMax),
-      reviewedBy: reviewerUid,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+      sanitizeString(adminNote, FIELD_LIMITS.noteMax),
+      reviewerUid,
+      new Date().toISOString(),
+      uid,
+    ]
+  );
+  await persistSqliteDb();
 }
 
 // ---------------------------------------------------------
 // User Downloads, Bookmarks & Diamonds
 // ---------------------------------------------------------
-export async function recordUserDownload(app: StoreApp, user: User): Promise<boolean> {
-  if (app.isSamplePreview || !user.emailVerified) return false;
-  const appPath = `apps/${app.id}`;
+export async function recordUserDownload(app: StoreApp, user: StoreUser): Promise<boolean> {
+  if (app.isSamplePreview) return false;
+  const db = await getSqliteDb();
   const dlId = `${app.id}-${Date.now()}`;
-  const dlPath = `users/${user.uid}/downloads/${dlId}`;
+  const now = new Date().toISOString();
+  db.run('BEGIN TRANSACTION');
   try {
-    await updateDoc(doc(db, 'apps', app.id), {
-      downloadCount: increment(1),
-      updatedAt: serverTimestamp(),
-    });
-    await setDoc(doc(db, 'users', user.uid, 'downloads', dlId), {
-      id: dlId,
-      appId: app.id,
-      appTitle: sanitizeString(app.title, FIELD_LIMITS.titleMax),
-      version: sanitizeString(app.currentVersion, FIELD_LIMITS.versionMax),
-      category: app.category,
-      userId: user.uid,
-      downloadedAt: serverTimestamp(),
-    });
-    return true;
-  } catch (error) {
-    console.warn('Download log skipped:', appPath, dlPath, error);
+    db.run(
+      'UPDATE apps SET download_count = download_count + 1, updated_at = ? WHERE id = ?',
+      [now, app.id]
+    );
+    db.run(
+      `INSERT INTO user_downloads (id, app_id, app_title, version, category, user_id, downloaded_at)
+       VALUES (?,?,?,?,?,?,?)`,
+      [
+        dlId,
+        app.id,
+        sanitizeString(app.title, FIELD_LIMITS.titleMax),
+        sanitizeString(app.currentVersion, FIELD_LIMITS.versionMax),
+        app.category,
+        user.uid,
+        now,
+      ]
+    );
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    console.warn('Download log skipped:', err);
     return false;
   }
-}
-
-function downloadSortMillis(entry: UserDownload): number {
-  const ts = entry.downloadedAt as { toMillis?: () => number; seconds?: number } | undefined;
-  if (ts && typeof ts.toMillis === 'function') return ts.toMillis();
-  if (ts && typeof ts.seconds === 'number') return ts.seconds * 1000;
-  const m = entry.id.match(/-(\d{10,})$/);
-  return m ? Number(m[1]) : 0;
+  await persistSqliteDb();
+  return true;
 }
 
 export async function fetchUserLibrary(uid: string): Promise<{
   downloads: UserDownload[];
   bookmarks: UserBookmark[];
 }> {
-  try {
-    const [dlSnap, bmSnap] = await Promise.all([
-      getDocs(
-        query(collection(db, 'users', uid, 'downloads'), where('userId', '==', uid), limit(50))
-      ),
-      getDocs(
-        query(collection(db, 'users', uid, 'bookmarks'), where('userId', '==', uid), limit(50))
-      ),
-    ]);
-    const downloads = dlSnap.docs
-      .map((d) => d.data() as UserDownload)
-      .sort((a, b) => downloadSortMillis(b) - downloadSortMillis(a));
-    return {
-      downloads,
-      bookmarks: bmSnap.docs.map((d) => d.data() as UserBookmark),
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `users/${uid}`);
-  }
-}
-
-function claimSortMillis(entry: DiamondClaim): number {
-  const ts = entry.claimedAt as { toMillis?: () => number; seconds?: number } | string | undefined;
-  if (typeof ts === 'string') return Date.parse(ts) || 0;
-  if (ts && typeof ts.toMillis === 'function') return ts.toMillis();
-  if (ts && typeof ts.seconds === 'number') return ts.seconds * 1000;
-  return 0;
+  const db = await getSqliteDb();
+  const dlRows = queryRows<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM user_downloads WHERE user_id = ? ORDER BY downloaded_at DESC LIMIT 80',
+    [uid]
+  );
+  const bmRows = queryRows<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM user_bookmarks WHERE user_id = ? ORDER BY created_at DESC LIMIT 80',
+    [uid]
+  );
+  return {
+    downloads: dlRows.map((r) => ({
+      id: String(r.id || ''),
+      appId: String(r.app_id || ''),
+      appTitle: String(r.app_title || ''),
+      version: String(r.version || ''),
+      category: (r.category === 'tools' || r.category === 'games' ? r.category : 'apps') as AppCategory,
+      userId: String(r.user_id || uid),
+      downloadedAt: String(r.downloaded_at || ''),
+    })),
+    bookmarks: bmRows.map((r) => ({
+      appId: String(r.app_id || ''),
+      appTitle: String(r.app_title || ''),
+      category: (r.category === 'tools' || r.category === 'games' ? r.category : 'apps') as AppCategory,
+      version: String(r.version || ''),
+      userId: String(r.user_id || uid),
+      createdAt: String(r.created_at || ''),
+    })),
+  };
 }
 
 export async function fetchUserDiamonds(uid: string): Promise<{
   summary: DiamondSummary | null;
   claims: DiamondClaim[];
 }> {
-  try {
-    const [sumSnap, claimsSnap] = await Promise.all([
-      getDoc(doc(db, 'users', uid, 'rewards', 'summary')),
-      getDocs(
-        query(collection(db, 'users', uid, 'diamondClaims'), where('userId', '==', uid), limit(60))
-      ),
-    ]);
-    const claims = claimsSnap.docs
-      .map((d) => d.data() as DiamondClaim)
-      .sort((a, b) => claimSortMillis(b) - claimSortMillis(a));
-    return {
-      summary: sumSnap.exists() ? (sumSnap.data() as DiamondSummary) : null,
-      claims,
-    };
-  } catch (error) {
-    console.warn('Could not load diamond balance:', error);
-    return { summary: null, claims: [] };
-  }
+  const db = await getSqliteDb();
+  const sumRow = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM reward_summaries WHERE user_id = ?',
+    [uid]
+  );
+  const claimRows = queryRows<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM diamond_claims WHERE user_id = ? ORDER BY claimed_at DESC LIMIT 80',
+    [uid]
+  );
+  return {
+    summary: sumRow
+      ? {
+          userId: String(sumRow.user_id || uid),
+          diamonds: Number(sumRow.diamonds || 0),
+          totalEarned: Number(sumRow.total_earned || 0),
+          downloadsRewarded: Number(sumRow.downloads_rewarded || 0),
+          lastClaimId: String(sumRow.last_claim_id || ''),
+          createdAt: String(sumRow.created_at || ''),
+          updatedAt: String(sumRow.updated_at || ''),
+        }
+      : null,
+    claims: claimRows.map((r) => ({
+      id: String(r.id || ''),
+      userId: String(r.user_id || uid),
+      appId: String(r.app_id || ''),
+      appTitle: String(r.app_title || ''),
+      version: String(r.version || ''),
+      amount: Number(r.amount || 0),
+      claimedAt: String(r.claimed_at || ''),
+    })),
+  };
 }
 
 export async function awardDownloadDiamonds(
   app: StoreApp,
   version: string,
-  user: User
+  user: StoreUser
 ): Promise<{ awarded: boolean; diamonds: number; claimId: string }> {
   const claimId = buildDiamondClaimId(app.id, version);
-  const summaryRef = doc(db, 'users', user.uid, 'rewards', 'summary');
-  const claimRef = doc(db, 'users', user.uid, 'diamondClaims', claimId);
-  try {
-    const [claimSnap, sumSnap] = await Promise.all([getDoc(claimRef), getDoc(summaryRef)]);
-    const currentBalance = sumSnap.exists()
-      ? (sumSnap.data() as DiamondSummary).diamonds || 0
-      : 0;
-    if (claimSnap.exists()) {
-      return { awarded: false, diamonds: currentBalance, claimId };
-    }
-
-    const batch = writeBatch(db);
-    batch.set(claimRef, {
-      id: claimId,
-      userId: user.uid,
-      appId: sanitizeString(app.id, FIELD_LIMITS.appIdMax),
-      appTitle: sanitizeString(app.title, FIELD_LIMITS.titleMax),
-      version: sanitizeString(version, FIELD_LIMITS.versionMax),
-      amount: DIAMONDS_PER_DOWNLOAD,
-      claimedAt: serverTimestamp(),
-    });
-
-    if (sumSnap.exists()) {
-      batch.update(summaryRef, {
-        diamonds: increment(DIAMONDS_PER_DOWNLOAD),
-        totalEarned: increment(DIAMONDS_PER_DOWNLOAD),
-        downloadsRewarded: increment(1),
-        lastClaimId: claimId,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      batch.set(summaryRef, {
-        userId: user.uid,
-        diamonds: DIAMONDS_PER_DOWNLOAD,
-        totalEarned: DIAMONDS_PER_DOWNLOAD,
-        downloadsRewarded: 1,
-        lastClaimId: claimId,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    await batch.commit();
-    return {
-      awarded: true,
-      diamonds: currentBalance + DIAMONDS_PER_DOWNLOAD,
-      claimId,
-    };
-  } catch (error) {
-    console.warn('Diamond reward claim skipped:', claimId, error);
-    return { awarded: false, diamonds: 0, claimId };
+  const db = await getSqliteDb();
+  const existingSum = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT diamonds FROM reward_summaries WHERE user_id = ?',
+    [user.uid]
+  );
+  const currentBalance = Number(existingSum?.diamonds || 0);
+  const existingClaim = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT id FROM diamond_claims WHERE user_id = ? AND id = ?',
+    [user.uid, claimId]
+  );
+  if (existingClaim) {
+    return { awarded: false, diamonds: currentBalance, claimId };
   }
+
+  const now = new Date().toISOString();
+  db.run('BEGIN TRANSACTION');
+  try {
+    db.run(
+      `INSERT INTO diamond_claims (id, user_id, app_id, app_title, version, amount, claimed_at)
+       VALUES (?,?,?,?,?,?,?)`,
+      [
+        claimId,
+        user.uid,
+        sanitizeString(app.id, FIELD_LIMITS.appIdMax),
+        sanitizeString(app.title, FIELD_LIMITS.titleMax),
+        sanitizeString(version, FIELD_LIMITS.versionMax),
+        DIAMONDS_PER_DOWNLOAD,
+        now,
+      ]
+    );
+    if (existingSum) {
+      db.run(
+        `UPDATE reward_summaries SET
+          diamonds = diamonds + ?,
+          total_earned = total_earned + ?,
+          downloads_rewarded = downloads_rewarded + 1,
+          last_claim_id = ?,
+          updated_at = ?
+        WHERE user_id = ?`,
+        [DIAMONDS_PER_DOWNLOAD, DIAMONDS_PER_DOWNLOAD, claimId, now, user.uid]
+      );
+    } else {
+      db.run(
+        `INSERT INTO reward_summaries (
+          user_id, diamonds, total_earned, downloads_rewarded, last_claim_id, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?)`,
+        [user.uid, DIAMONDS_PER_DOWNLOAD, DIAMONDS_PER_DOWNLOAD, 1, claimId, now, now]
+      );
+    }
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    console.warn('Diamond claim skipped:', err);
+    return { awarded: false, diamonds: currentBalance, claimId };
+  }
+  await persistSqliteDb();
+  return {
+    awarded: true,
+    diamonds: currentBalance + DIAMONDS_PER_DOWNLOAD,
+    claimId,
+  };
 }
 
 export async function toggleBookmark(
   app: StoreApp,
-  user: User,
+  user: StoreUser,
   currentlySaved: boolean
 ): Promise<void> {
   if (app.isSamplePreview) return;
-  const path = `users/${user.uid}/bookmarks/${app.id}`;
-  const ref = doc(db, 'users', user.uid, 'bookmarks', app.id);
-  try {
-    if (currentlySaved) {
-      await deleteDoc(ref);
-    } else {
-      await setDoc(ref, {
-        appId: app.id,
-        appTitle: sanitizeString(app.title, FIELD_LIMITS.titleMax),
-        category: app.category,
-        version: sanitizeString(app.currentVersion, FIELD_LIMITS.versionMax),
-        userId: user.uid,
-        createdAt: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, currentlySaved ? OperationType.DELETE : OperationType.CREATE, path);
+  const db = await getSqliteDb();
+  if (currentlySaved) {
+    db.run('DELETE FROM user_bookmarks WHERE user_id = ? AND app_id = ?', [user.uid, app.id]);
+  } else {
+    db.run(
+      `INSERT OR REPLACE INTO user_bookmarks (user_id, app_id, app_title, category, version, created_at)
+       VALUES (?,?,?,?,?,?)`,
+      [
+        user.uid,
+        app.id,
+        sanitizeString(app.title, FIELD_LIMITS.titleMax),
+        app.category,
+        sanitizeString(app.currentVersion, FIELD_LIMITS.versionMax),
+        new Date().toISOString(),
+      ]
+    );
   }
+  await persistSqliteDb();
 }
 
-export async function importSampleCatalog(user: User): Promise<void> {
+export async function importSampleCatalog(user: StoreUser): Promise<void> {
+  const db = await getSqliteDb();
+  const now = new Date().toISOString();
+  db.run('BEGIN TRANSACTION');
   try {
-    const batch = writeBatch(db);
     for (const app of SHOWCASE_APPS.slice(0, 6)) {
-      batch.set(doc(db, 'apps', app.id), {
-        id: app.id,
-        title: app.title,
-        tagline: app.tagline,
-        description: app.description,
-        category: app.category,
-        authorName: app.authorName,
-        ownerId: user.uid,
-        currentVersion: app.currentVersion,
-        releaseDate: app.releaseDate,
-        fileName: app.fileName,
-        fileSize: app.fileSize,
-        fileSizeBytes: Math.floor(app.fileSizeBytes),
-        license: app.license,
-        platforms: app.platforms,
-        downloadUrl: app.downloadUrl,
-        githubRepoUrl: app.githubRepoUrl,
-        coverUrl: app.coverUrl,
-        coverPreset: app.coverPreset,
-        featuredGradient: app.featuredGradient || '',
-        featuredOrder: app.featuredOrder || 0,
-        sha256: app.sha256,
-        featured: app.featured,
-        status: 'published',
-        downloadCount: 0,
-        changelog: app.changelog,
-        packageName: app.packageName || '',
-        minAndroid: app.minAndroid || 'Android 8.0+',
-        apkArch: app.apkArch || 'universal',
-        ageRatingSystem: app.ageRatingSystem || 'PEGI',
-        ageRatingValue: app.ageRatingValue || '3',
-        screenshots: [],
-        tags: sanitizeTags(app.tags || []),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      const rels = SHOWCASE_RELEASES[app.id] || [
-        {
-          id: `v-${app.currentVersion.replace(/[^a-zA-Z0-9]+/g, '-')}`,
-          appId: app.id,
-          version: app.currentVersion,
-          releaseDate: app.releaseDate,
-          notes: app.changelog,
-          fileName: app.fileName,
-          fileSize: app.fileSize,
-          downloadUrl: app.downloadUrl,
-          sha256: app.sha256,
-          ownerId: user.uid,
-        },
-      ];
+      db.run(
+        `INSERT OR REPLACE INTO apps (
+          id, title, tagline, description, category, listing_category,
+          release_availability, country_mode, countries_json,
+          author_name, owner_id, current_version, release_date,
+          file_name, file_size, file_size_bytes, license, platforms_json,
+          download_url, github_repo_url, cover_url, cover_preset,
+          featured_bg_url, featured_gradient, featured_order, sha256,
+          featured, status, download_count, changelog, package_name,
+          min_android, apk_arch, age_rating_system, age_rating_value,
+          screenshots_json, tags_json, review_note, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [
+          app.id,
+          app.title,
+          app.tagline,
+          app.description,
+          app.category,
+          app.listingCategory || app.category,
+          app.releaseAvailability || 'available',
+          app.countryMode || 'all',
+          JSON.stringify(app.countries || []),
+          app.authorName === 'BuildShelf Studio' ? 'Studio Store' : app.authorName,
+          user.uid,
+          app.currentVersion,
+          app.releaseDate,
+          app.fileName,
+          app.fileSize,
+          Math.floor(app.fileSizeBytes),
+          app.license,
+          JSON.stringify(app.platforms),
+          app.downloadUrl,
+          app.githubRepoUrl,
+          app.coverUrl,
+          app.coverPreset,
+          app.featuredBgUrl || '',
+          app.featuredGradient || '',
+          app.featuredOrder || 0,
+          app.sha256,
+          app.featured ? 1 : 0,
+          'published',
+          Math.max(0, Math.floor(app.downloadCount || 0)),
+          app.changelog,
+          (app.packageName || '').replace(/^com\.buildshelf\./, 'com.studiostore.'),
+          app.minAndroid || 'Android 8.0+',
+          app.apkArch || 'universal',
+          app.ageRatingSystem || 'PEGI',
+          app.ageRatingValue || '3',
+          JSON.stringify(app.screenshots || []),
+          JSON.stringify(sanitizeTags(app.tags || [])),
+          '',
+          now,
+          now,
+        ]
+      );
+      const rels = SHOWCASE_RELEASES[app.id] || [];
       for (const rel of rels) {
-        batch.set(doc(db, 'apps', app.id, 'releases', rel.id), {
-          ...rel,
-          ownerId: user.uid,
-          createdAt: serverTimestamp(),
-        });
+        db.run(
+          `INSERT OR REPLACE INTO releases (
+            id, app_id, version, release_date, notes, file_name,
+            file_size, download_url, sha256, owner_id, created_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+          [
+            rel.id,
+            app.id,
+            rel.version,
+            rel.releaseDate,
+            rel.notes,
+            rel.fileName,
+            rel.fileSize,
+            rel.downloadUrl,
+            rel.sha256,
+            user.uid,
+            now,
+          ]
+        );
       }
     }
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'apps');
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
   }
+  await persistSqliteDb();
 }
 
 // ---------------------------------------------------------
 // Team & Roles
 // ---------------------------------------------------------
 export async function fetchAdmins(): Promise<AdminRecord[]> {
-  try {
-    const snap = await getDocs(query(collection(db, 'admins'), limit(50)));
-    return snap.docs.map((d) => d.data() as AdminRecord);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'admins');
-  }
+  const db = await getSqliteDb();
+  const rows = queryRows<Record<string, SqlValue>>(db, 'SELECT * FROM admins ORDER BY created_at DESC');
+  return rows.map((r) => ({
+    uid: String(r.uid || ''),
+    email: String(r.email || ''),
+    role: r.role === 'moderator' ? 'moderator' : 'admin',
+    addedBy: String(r.added_by || ''),
+    createdAt: String(r.created_at || ''),
+  }));
 }
 
 export async function fetchAdminEmails(): Promise<AdminEmailRecord[]> {
-  try {
-    const snap = await getDocs(query(collection(db, 'adminEmails'), limit(100)));
-    return snap.docs.map((d) => d.data() as AdminEmailRecord);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'adminEmails');
-  }
+  const db = await getSqliteDb();
+  const rows = queryRows<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM staff_emails ORDER BY created_at DESC'
+  );
+  return rows.map((r) => ({
+    email: String(r.email || ''),
+    role: r.role === 'moderator' ? 'moderator' : 'admin',
+    addedBy: String(r.added_by || ''),
+    addedByEmail: String(r.added_by_email || ''),
+    createdAt: String(r.created_at || ''),
+  }));
 }
 
 export async function addAdminEmailRecord(
   email: string,
   role: StaffRole,
-  currentUser: User
+  currentUser: StoreUser
 ): Promise<void> {
   const cleanEmail = email.trim().toLowerCase();
   if (!FIELD_PATTERNS.emailId.test(cleanEmail) || cleanEmail.length > FIELD_LIMITS.emailMax) {
@@ -1198,42 +1612,38 @@ export async function addAdminEmailRecord(
   if (cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
     throw new Error('That email is already the primary store owner.');
   }
-  try {
-    await setDoc(doc(db, 'adminEmails', cleanEmail), {
-      email: cleanEmail,
+  const db = await getSqliteDb();
+  db.run(
+    `INSERT OR REPLACE INTO staff_emails (email, role, added_by, added_by_email, created_at)
+     VALUES (?,?,?,?,?)`,
+    [
+      cleanEmail,
       role,
-      addedBy: currentUser.uid,
-      addedByEmail: (currentUser.email || '').slice(0, FIELD_LIMITS.emailMax),
-      createdAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `adminEmails/${cleanEmail}`);
-  }
+      currentUser.uid,
+      (currentUser.email || '').slice(0, FIELD_LIMITS.emailMax),
+      new Date().toISOString(),
+    ]
+  );
+  await persistSqliteDb();
 }
 
 export async function updateAdminEmailRole(email: string, role: StaffRole): Promise<void> {
-  const cleanEmail = email.trim().toLowerCase();
-  try {
-    await updateDoc(doc(db, 'adminEmails', cleanEmail), { role });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `adminEmails/${cleanEmail}`);
-  }
+  const db = await getSqliteDb();
+  db.run('UPDATE staff_emails SET role = ? WHERE email = ?', [role, email.trim().toLowerCase()]);
+  await persistSqliteDb();
 }
 
 export async function removeAdminEmailRecord(email: string): Promise<void> {
-  const cleanEmail = email.trim().toLowerCase();
-  try {
-    await deleteDoc(doc(db, 'adminEmails', cleanEmail));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `adminEmails/${cleanEmail}`);
-  }
+  const db = await getSqliteDb();
+  db.run('DELETE FROM staff_emails WHERE email = ?', [email.trim().toLowerCase()]);
+  await persistSqliteDb();
 }
 
 export async function addAdminRecord(
   uid: string,
   email: string,
   role: StaffRole,
-  currentUser: User
+  currentUser: StoreUser
 ): Promise<void> {
   const cleanUid = uid.trim();
   const cleanEmail = email.trim().toLowerCase();
@@ -1243,31 +1653,22 @@ export async function addAdminRecord(
   if (!cleanEmail.includes('@') || cleanEmail.length > FIELD_LIMITS.emailMax) {
     throw new Error('Enter a valid email address.');
   }
-  try {
-    await setDoc(doc(db, 'admins', cleanUid), {
-      uid: cleanUid,
-      email: cleanEmail,
-      role,
-      addedBy: currentUser.uid,
-      createdAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `admins/${cleanUid}`);
-  }
+  const db = await getSqliteDb();
+  db.run(
+    'INSERT OR REPLACE INTO admins (uid, email, role, added_by, created_at) VALUES (?,?,?,?,?)',
+    [cleanUid, cleanEmail, role, currentUser.uid, new Date().toISOString()]
+  );
+  await persistSqliteDb();
 }
 
 export async function updateAdminRole(uid: string, role: StaffRole): Promise<void> {
-  try {
-    await updateDoc(doc(db, 'admins', uid), { role });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `admins/${uid}`);
-  }
+  const db = await getSqliteDb();
+  db.run('UPDATE admins SET role = ? WHERE uid = ?', [role, uid]);
+  await persistSqliteDb();
 }
 
 export async function removeAdminRecord(uid: string): Promise<void> {
-  try {
-    await deleteDoc(doc(db, 'admins', uid));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `admins/${uid}`);
-  }
+  const db = await getSqliteDb();
+  db.run('DELETE FROM admins WHERE uid = ?', [uid]);
+  await persistSqliteDb();
 }

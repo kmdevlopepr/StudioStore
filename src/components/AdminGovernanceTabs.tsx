@@ -5,16 +5,20 @@ import {
   CheckCircle2,
   Code2,
   Flag,
+  ImagePlus,
   Megaphone,
+  Plus,
   Save,
   Star,
   Trash2,
+  TrendingUp,
   XCircle,
 } from 'lucide-react';
 import {
   APP_STATUS_LABELS,
   DEFAULT_STORE_CONFIG,
   FEATURED_GRADIENT_PRESETS,
+  FIELD_LIMITS,
   REPORT_REASON_LABELS,
   type AppReport,
   type AppReview,
@@ -23,6 +27,7 @@ import {
   type StoreApp,
   type StoreConfig,
   type StoreSectionId,
+  type TrendingItem,
 } from '../types.ts';
 import {
   deleteAppReview,
@@ -35,10 +40,13 @@ import {
   setAppStatus,
   updateAppFeatured,
 } from '../services/storeService.ts';
+import { compressUploadedFeaturedBackground } from '../utils/apkValidator.ts';
 import { AppIconTile } from './AppIconTile.tsx';
+import { TrendingItemPreview } from './TrendingSection.tsx';
 
 const SECTION_LABELS: Record<StoreSectionId, string> = {
   featured: 'Featured carousel banner',
+  trending: 'Trending this week spotlight',
   suggested: 'Suggested for you',
   apps: 'Everyday apps',
   tools: 'Tools & utilities',
@@ -63,15 +71,79 @@ export function StorefrontCustomizerTab({
     storeConfig.announcementEnabled
   );
   const [announcementText, setAnnouncementText] = useState(storeConfig.announcementText);
-  const [sectionOrder, setSectionOrder] = useState<StoreSectionId[]>(
-    storeConfig.sectionOrder.length > 0
-      ? storeConfig.sectionOrder
-      : DEFAULT_STORE_CONFIG.sectionOrder
-  );
+  const [sectionOrder, setSectionOrder] = useState<StoreSectionId[]>(() => {
+    const base =
+      storeConfig.sectionOrder.length > 0
+        ? [...storeConfig.sectionOrder]
+        : [...DEFAULT_STORE_CONFIG.sectionOrder];
+    if (!base.includes('trending')) {
+      const fIdx = base.indexOf('featured');
+      if (fIdx >= 0) base.splice(fIdx + 1, 0, 'trending');
+      else base.unshift('trending');
+    }
+    return base;
+  });
   const [tagsDraft, setTagsDraft] = useState(storeConfig.defaultTags.join(', '));
+  const [trendingItems, setTrendingItems] = useState<TrendingItem[]>(
+    () => (Array.isArray(storeConfig.trendingItems) ? storeConfig.trendingItems : [])
+  );
+  const [uploadingTrendId, setUploadingTrendId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const liveApps = apps.filter((a) => !a.isSamplePreview);
+
+  const addTrendingItem = () => {
+    if (trendingItems.length >= FIELD_LIMITS.trendingItemsMax) {
+      onNotify(`You can add up to ${FIELD_LIMITS.trendingItemsMax} trending cards.`);
+      return;
+    }
+    const newItem: TrendingItem = {
+      id: `trend-${Date.now()}`,
+      eyebrow: 'Trending this week',
+      title: 'Fresh breakout pick',
+      subtitle: 'Highlight a standout release, update, or collection with a custom banner.',
+      imageUrl: '',
+      appId: liveApps[0]?.id || '',
+      ctaLabel: 'Explore now',
+      enabled: true,
+    };
+    setTrendingItems((prev) => [...prev, newItem]);
+  };
+
+  const updateTrendingItem = (id: string, patch: Partial<TrendingItem>) => {
+    setTrendingItems((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+    );
+  };
+
+  const moveTrendingItem = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= trendingItems.length) return;
+    setTrendingItems((prev) => {
+      const copy = [...prev];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(target, 0, moved);
+      return copy;
+    });
+  };
+
+  const deleteTrendingItem = (id: string) => {
+    setTrendingItems((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleUploadTrendingImage = async (id: string, file?: File | null) => {
+    if (!file) return;
+    setUploadingTrendId(id);
+    try {
+      const res = await compressUploadedFeaturedBackground(file);
+      updateTrendingItem(id, { imageUrl: res.dataUrl });
+      onNotify('Trending image uploaded and compressed. Click Save storefront to publish.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not process image.');
+    } finally {
+      setUploadingTrendId(null);
+    }
+  };
 
   const moveSection = (idx: number, dir: -1 | 1) => {
     const target = idx + dir;
@@ -94,6 +166,7 @@ export function StorefrontCustomizerTab({
           .split(',')
           .map((t) => t.trim().toLowerCase())
           .filter(Boolean),
+        trendingItems: trendingItems.filter((item) => item.title.trim().length > 0),
       };
       await saveStoreConfig(next);
       onSaveConfig(next);
@@ -210,6 +283,217 @@ export function StorefrontCustomizerTab({
             </div>
           ))}
         </div>
+      </section>
+
+      {/* Trending this week Manager */}
+      <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#15181F]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]">
+              <TrendingUp className="h-4 w-4" />
+            </span>
+            <div>
+              <h3 className="text-sm font-bold text-[#111318] dark:text-white">
+                Trending this week spotlight ({trendingItems.length}/{FIELD_LIMITS.trendingItemsMax})
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">
+                Add, edit, upload a big hero image, reorder, or remove spotlight cards shown on Home.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={trendingItems.length >= FIELD_LIMITS.trendingItemsMax}
+            onClick={addTrendingItem}
+            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--md-primary-container)] px-4 text-xs font-semibold text-[var(--md-on-primary-container)] hover:brightness-95 disabled:opacity-45"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add trending card
+          </button>
+        </div>
+
+        {trendingItems.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center dark:border-zinc-700 dark:bg-[#0F1115]">
+            <p className="text-sm font-semibold text-slate-700 dark:text-zinc-200">
+              Using default Trending this week banner
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
+              Click “Add trending card” to customize the headline, image, copy, and linked app, then click Save storefront.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {trendingItems.map((item, idx) => {
+              const linked = item.appId
+                ? apps.find((a) => a.id === item.appId)
+                : undefined;
+              return (
+                <div
+                  key={item.id}
+                  className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-zinc-800 dark:bg-[#0F1115]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-zinc-400">
+                      Card #{idx + 1}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 pe-2 text-xs font-semibold text-slate-700 dark:text-zinc-300">
+                        <input
+                          type="checkbox"
+                          checked={item.enabled}
+                          onChange={(e) =>
+                            updateTrendingItem(item.id, { enabled: e.target.checked })
+                          }
+                          className="h-4 w-4 rounded text-[#D91E18]"
+                        />
+                        Visible
+                      </label>
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => moveTrendingItem(idx, -1)}
+                        aria-label="Move trending card up"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-full hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-zinc-800"
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === trendingItems.length - 1}
+                        onClick={() => moveTrendingItem(idx, 1)}
+                        aria-label="Move trending card down"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-full hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-zinc-800"
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteTrendingItem(item.id)}
+                        aria-label="Delete trending card"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-full text-rose-600 hover:bg-rose-100 dark:text-rose-400 dark:hover:bg-rose-950/50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <TrendingItemPreview item={item} linkedApp={linked} />
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                        Eyebrow label
+                      </label>
+                      <input
+                        value={item.eyebrow}
+                        maxLength={FIELD_LIMITS.trendingEyebrowMax}
+                        onChange={(e) =>
+                          updateTrendingItem(item.id, { eyebrow: e.target.value })
+                        }
+                        placeholder="Trending this week"
+                        className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                        Button text
+                      </label>
+                      <input
+                        value={item.ctaLabel}
+                        maxLength={FIELD_LIMITS.trendingCtaMax}
+                        onChange={(e) =>
+                          updateTrendingItem(item.id, { ctaLabel: e.target.value })
+                        }
+                        placeholder="Explore now"
+                        className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                      />
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                        Headline
+                      </label>
+                      <input
+                        value={item.title}
+                        maxLength={FIELD_LIMITS.trendingTitleMax}
+                        onChange={(e) =>
+                          updateTrendingItem(item.id, { title: e.target.value })
+                        }
+                        placeholder="Breakout apps everyone is installing right now"
+                        className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                      />
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                        Description text
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={item.subtitle}
+                        maxLength={FIELD_LIMITS.trendingSubtitleMax}
+                        onChange={(e) =>
+                          updateTrendingItem(item.id, { subtitle: e.target.value })
+                        }
+                        placeholder="Short promotional text shown over the banner image."
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                        Linked app (optional)
+                      </label>
+                      <select
+                        value={item.appId}
+                        onChange={(e) =>
+                          updateTrendingItem(item.id, { appId: e.target.value })
+                        }
+                        className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                      >
+                        <option value="">No linked app (opens Top charts)</option>
+                        {apps.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                        Big section image
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          value={item.imageUrl.startsWith('data:') ? '' : item.imageUrl}
+                          onChange={(e) =>
+                            updateTrendingItem(item.id, { imageUrl: e.target.value.trim() })
+                          }
+                          placeholder={
+                            item.imageUrl.startsWith('data:')
+                              ? 'Uploaded image active (paste URL to replace)'
+                              : 'Paste HTTPS image URL…'
+                          }
+                          className="h-10 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                        />
+                        <label className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--md-secondary-container)] px-3 text-xs font-semibold text-[var(--md-on-secondary-container)] hover:brightness-95">
+                          <ImagePlus className="h-3.5 w-3.5" />
+                          {uploadingTrendId === item.id ? '…' : 'Upload'}
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            className="sr-only"
+                            onChange={(e) => {
+                              handleUploadTrendingImage(item.id, e.target.files?.[0]);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Featured Carousel Apps & Order */}

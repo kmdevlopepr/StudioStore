@@ -94,6 +94,7 @@ export const REPORT_REASON_LABELS: Record<ReportReason, string> = {
 
 export const STORE_SECTIONS = [
   'featured',
+  'trending',
   'suggested',
   'apps',
   'tools',
@@ -141,7 +142,7 @@ export const APP_STATUS_LABELS: Record<AppStatus, string> = {
 };
 
 export const FEATURED_GRADIENT_PRESETS: { id: string; label: string; css: string }[] = [
-  { id: 'crimson', label: 'BuildShelf Crimson', css: 'from-[#9E1410] via-[#C62828] to-[#4A1111]' },
+  { id: 'crimson', label: 'Studio Store Crimson', css: 'from-[#9E1410] via-[#C62828] to-[#4A1111]' },
   { id: 'midnight', label: 'Midnight Slate', css: 'from-[#0F172A] via-[#1E293B] to-[#334155]' },
   { id: 'emerald', label: 'Emerald Grove', css: 'from-[#064E3B] via-[#047857] to-[#0F766E]' },
   { id: 'ocean', label: 'Ocean Cobalt', css: 'from-[#1E3A8A] via-[#1D4ED8] to-[#0369A1]' },
@@ -149,7 +150,7 @@ export const FEATURED_GRADIENT_PRESETS: { id: string; label: string; css: string
   { id: 'violet', label: 'Plum Dusk', css: 'from-[#3B0764] via-[#6B21A8] to-[#4C1D95]' },
 ];
 
-// Synchronized verbatim with firebase-blueprint.json & firestore.rules
+// Field validation limits synchronized with the SQLite schema
 export const FIELD_LIMITS = {
   appIdMax: 80,
   titleMax: 80,
@@ -187,6 +188,11 @@ export const FIELD_LIMITS = {
   defaultTagsMax: 24,
   listingCategoryMax: 40,
   countriesMax: 60,
+  trendingItemsMax: 6,
+  trendingEyebrowMax: 40,
+  trendingTitleMax: 100,
+  trendingSubtitleMax: 220,
+  trendingCtaMax: 32,
 } as const;
 
 export const FIELD_PATTERNS = {
@@ -206,6 +212,15 @@ export const STORE_RELEASE_DATE = '2026-12-27';
 export const DIAMONDS_PER_DOWNLOAD = 25;
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'khaleddzbessnes1@gmail.com';
+
+export interface StoreUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL: string;
+  emailVerified: boolean;
+  isOwner?: boolean;
+}
 
 export interface StoreApp {
   id: string;
@@ -308,6 +323,17 @@ export interface DeveloperProfile {
   updatedAt?: unknown;
 }
 
+export interface TrendingItem {
+  id: string;
+  eyebrow: string;
+  title: string;
+  subtitle: string;
+  imageUrl: string;
+  appId: string;
+  ctaLabel: string;
+  enabled: boolean;
+}
+
 export interface StoreConfig {
   announcementEnabled: boolean;
   announcementText: string;
@@ -315,6 +341,7 @@ export interface StoreConfig {
   sectionOrder: StoreSectionId[];
   categories: AppCategory[];
   defaultTags: string[];
+  trendingItems?: TrendingItem[];
   updatedAt?: unknown;
 }
 
@@ -322,9 +349,10 @@ export const DEFAULT_STORE_CONFIG: StoreConfig = {
   announcementEnabled: false,
   announcementText: '',
   featuredIds: [],
-  sectionOrder: ['featured', 'suggested', 'apps', 'tools', 'games', 'recent'],
+  sectionOrder: ['featured', 'trending', 'suggested', 'apps', 'tools', 'games', 'recent'],
   categories: ['apps', 'tools', 'games'],
   defaultTags: ['offline', 'open-source', 'privacy', 'material-you', 'productivity', 'arcade', 'utilities', 'backup'],
+  trendingItems: [],
 };
 
 export type StaffRole = 'admin' | 'moderator';
@@ -481,7 +509,7 @@ export interface UserSettings {
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
   theme: 'system',
-  downloadFolderLabel: 'Downloads/BuildShelf',
+  downloadFolderLabel: 'Downloads/StudioStore',
   askFolderPerDownload: false,
   downloadNotifications: true,
   updateNotifications: true,

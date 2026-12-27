@@ -138,6 +138,12 @@ interface Translations {
   installStoreApp: string;
   installOnIos: string;
   noAppsInCategory: string;
+  trendingThisWeek: string;
+  trendingHeadlineDefault: string;
+  trendingSubtitleDefault: string;
+  exploreNow: string;
+  installedBadge: string;
+  downloadedBadge: string;
 }
 
 const EN: Translations = {
@@ -162,7 +168,7 @@ const EN: Translations = {
   lightMode: 'Light',
   darkMode: 'Dark',
   systemTheme: 'System',
-  signInGoogle: 'Sign in with Google',
+  signInGoogle: 'Sign in',
   signOut: 'Sign out',
   myLibrary: 'My library & diamonds',
   storeVersion: 'Store version',
@@ -203,7 +209,7 @@ const EN: Translations = {
   diamondsClaimed: 'Diamonds earned for this version',
   diamondsHistory: 'Recent rewards',
   diamondsEmpty: 'Download any app, tool, or game to earn your first 25 diamonds.',
-  diamondsSignInHint: 'Sign in with Google to save your diamonds across devices.',
+  diamondsSignInHint: 'Sign in to your local account to track diamonds.',
   totalEarned: 'Total earned',
   downloadsRewarded: 'Apps rewarded',
   nextTier: 'Next rank',
@@ -211,7 +217,7 @@ const EN: Translations = {
   activeDownloads: 'Active downloads',
   completedDownloads: 'Completed files',
   noDownloadsTitle: 'No downloads yet',
-  noDownloadsBody: 'Files and APKs you download through BuildShelf will appear here.',
+  noDownloadsBody: 'Files and APKs you download through Studio Store will appear here.',
   justNow: 'Just now',
   today: 'Today',
   yesterday: 'Yesterday',
@@ -234,8 +240,8 @@ const EN: Translations = {
   ageRating: 'Age rating',
   completedCount: 'completed downloads',
   noReviewsYet: 'No reviews yet. Be the first to rate this app.',
-  signInToReview: 'Sign in with Google to rate and review apps.',
-  signInToReport: 'Sign in with Google to submit a report.',
+  signInToReview: 'Sign in to rate and review apps.',
+  signInToReport: 'Sign in to submit a report.',
   storeSettings: 'Settings',
   appearance: 'Appearance',
   languageSection: 'Language',
@@ -249,7 +255,7 @@ const EN: Translations = {
   appsCount: 'apps',
   detectionUnavailableTitle: 'Automatic detection unavailable in browser',
   detectionUnavailableBody:
-    'Open BuildShelf in the Android app to automatically detect installed apps and compare their versions against the latest releases.',
+    'Open Studio Store in the Android app to automatically detect installed apps and compare their versions against the latest releases.',
   reviewsLoadError: 'Could not load reviews right now. Check your connection and try again.',
   refreshStatus: 'Refresh status',
   installedOnDevice: 'Installed on this device',
@@ -265,9 +271,15 @@ const EN: Translations = {
   autoDetectCountry: 'Auto-detect',
   backgroundAccess: 'Keep running in background',
   backgroundAccessDesc: 'Keep downloads and store state alive when switching apps or minimizing.',
-  installStoreApp: 'Install BuildShelf app',
+  installStoreApp: 'Install Studio Store app',
   installOnIos: 'Install on iPhone / iPad',
   noAppsInCategory: 'No apps listed in this category yet.',
+  trendingThisWeek: 'Trending this week',
+  trendingHeadlineDefault: 'Breakout apps everyone is installing right now',
+  trendingSubtitleDefault: 'Hand-picked releases, fast utilities, and top community favorites updated weekly.',
+  exploreNow: 'Explore now',
+  installedBadge: 'Installed',
+  downloadedBadge: 'Downloaded',
 };
 
 const AR: Translations = {
@@ -292,7 +304,7 @@ const AR: Translations = {
   lightMode: 'فاتح',
   darkMode: 'داكن',
   systemTheme: 'النظام',
-  signInGoogle: 'تسجيل الدخول عبر Google',
+  signInGoogle: 'تسجيل الدخول',
   signOut: 'تسجيل الخروج',
   myLibrary: 'مكتبتي والألماس',
   storeVersion: 'إصدار المتجر',
@@ -333,7 +345,7 @@ const AR: Translations = {
   diamondsClaimed: 'تم كسب الألماس لهذا الإصدار',
   diamondsHistory: 'أحدث المكافآت',
   diamondsEmpty: 'نزّل أي تطبيق أو أداة أو لعبة لكسب أول 25 ماسة.',
-  diamondsSignInHint: 'سجّل الدخول عبر Google لحفظ الألماس عبر أجهزتك.',
+  diamondsSignInHint: 'سجّل الدخول إلى حسابك المحلي لحفظ الألماس.',
   totalEarned: 'إجمالي المكتسب',
   downloadsRewarded: 'تطبيقات مُكافأة',
   nextTier: 'المرتبة التالية',
@@ -341,7 +353,7 @@ const AR: Translations = {
   activeDownloads: 'التنزيلات النشطة',
   completedDownloads: 'الملفات المكتملة',
   noDownloadsTitle: 'لا توجد تنزيلات بعد',
-  noDownloadsBody: 'ستظهر الملفات وملفات APK التي تنزلها عبر BuildShelf هنا.',
+  noDownloadsBody: 'ستظهر الملفات وملفات APK التي تنزلها عبر ستوديو ستور هنا.',
   justNow: 'الآن',
   today: 'اليوم',
   yesterday: 'أمس',
@@ -364,8 +376,8 @@ const AR: Translations = {
   ageRating: 'التقييم العمري',
   completedCount: 'تنزيل مكتمل',
   noReviewsYet: 'لا توجد مراجعات بعد. كن أول من يقيّم هذا التطبيق.',
-  signInToReview: 'سجّل الدخول عبر Google لتقييم التطبيقات.',
-  signInToReport: 'سجّل الدخول عبر Google لإرسال بلاغ.',
+  signInToReview: 'سجّل الدخول لتقييم التطبيقات.',
+  signInToReport: 'سجّل الدخول لإرسال بلاغ.',
   storeSettings: 'الإعدادات',
   appearance: 'المظهر',
   languageSection: 'اللغة',
@@ -379,7 +391,7 @@ const AR: Translations = {
   appsCount: 'تطبيقات',
   detectionUnavailableTitle: 'الكشف التلقائي غير متوفر في المتصفح',
   detectionUnavailableBody:
-    'افتح BuildShelf داخل تطبيق أندرويد للكشف التلقائي عن التطبيقات المثبتة ومقارنة إصداراتها بأحدث الإصدارات المنشورة.',
+    'افتح ستوديو ستور داخل تطبيق أندرويد للكشف التلقائي عن التطبيقات المثبتة ومقارنة إصداراتها بأحدث الإصدارات المنشورة.',
   reviewsLoadError: 'تعذّر تحميل المراجعات الآن. تحقق من اتصالك بالإنترنت وحاول مرة أخرى.',
   refreshStatus: 'تحديث الحالة',
   installedOnDevice: 'مثبّت على هذا الجهاز',
@@ -395,9 +407,15 @@ const AR: Translations = {
   autoDetectCountry: 'كشف تلقائي',
   backgroundAccess: 'العمل في الخلفية',
   backgroundAccessDesc: 'الحفاظ على استمرار التنزيلات وحالة المتجر عند التنقل بين التطبيقات.',
-  installStoreApp: 'تثبيت تطبيق BuildShelf',
+  installStoreApp: 'تثبيت تطبيق ستوديو ستور',
   installOnIos: 'التثبيت على iPhone / iPad',
   noAppsInCategory: 'لا توجد تطبيقات منشورة في هذه الفئة بعد.',
+  trendingThisWeek: 'الرائج هذا الأسبوع',
+  trendingHeadlineDefault: 'تطبيقات مميزة يثبتها الجميع الآن',
+  trendingSubtitleDefault: 'إصدارات مختارة بعناية وأدوات سريعة وأفضل التطبيقات المفضلة تتجدد أسبوعيًا.',
+  exploreNow: 'استكشف الآن',
+  installedBadge: 'مثبّت',
+  downloadedBadge: 'تم التنزيل',
 };
 
 interface LanguageContextValue {

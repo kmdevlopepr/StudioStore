@@ -49,7 +49,9 @@ export const COMMON_COUNTRIES: CountryOption[] = [
 ];
 
 const COUNTRY_CACHE_KEY = 'buildshelf-detected-country-v1';
+const COUNTRY_FAIL_KEY = 'buildshelf-detected-country-fail-v1';
 const COUNTRY_CACHE_TTL_MS = 1000 * 60 * 60 * 24;
+const COUNTRY_FAIL_COOLDOWN_MS = 1000 * 60 * 60;
 
 const TIMEZONE_TO_COUNTRY: Record<string, string> = {
   'Africa/Algiers': 'DZ',
@@ -189,6 +191,31 @@ export async function detectCountryAsync(preferredCountry?: string): Promise<str
     // Ignore
   }
 
+  try {
+    const failedAtRaw =
+      sessionStorage.getItem(COUNTRY_FAIL_KEY) || localStorage.getItem(COUNTRY_FAIL_KEY);
+    const failedAt = failedAtRaw ? Number(failedAtRaw) : 0;
+    if (failedAt && Date.now() - failedAt < COUNTRY_FAIL_COOLDOWN_MS) {
+      return fallback;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+
+  const recordFailure = () => {
+    const now = String(Date.now());
+    try {
+      sessionStorage.setItem(COUNTRY_FAIL_KEY, now);
+    } catch {
+      // Ignore
+    }
+    try {
+      localStorage.setItem(COUNTRY_FAIL_KEY, now);
+    } catch {
+      // Ignore
+    }
+  };
+
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 3500);
   try {
@@ -207,8 +234,10 @@ export async function detectCountryAsync(preferredCountry?: string): Promise<str
         return code;
       }
     }
+    // Back off on 429/403/5xx so repeated visits do not get rate-limited
+    recordFailure();
   } catch {
-    // Silent fallback to timezone/locale detection
+    recordFailure();
   } finally {
     window.clearTimeout(timer);
   }

@@ -118,7 +118,7 @@ export function UpdatesPanel({
                   ? `${updateCount} newer release${updateCount === 1 ? '' : 's'} ready to install${formattedLastCheck ? ` · ${formattedLastCheck}` : ''}.`
                   : installedCount > 0
                   ? `${installedCount} ${t.installedOnDevice.toLowerCase()}${formattedLastCheck ? ` · ${formattedLastCheck}` : ''}.`
-                  : 'Installed apps are detected automatically inside the BuildShelf Android app and refreshed when you return.'}
+                  : 'Installed apps are detected automatically inside the Studio Store Android app and refreshed when you return.'}
               </p>
             </div>
           </div>

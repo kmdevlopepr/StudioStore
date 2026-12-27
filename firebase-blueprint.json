@@ -160,6 +160,9 @@
         "defaultTags": {
           "type": "array"
         },
+        "trendingItems": {
+          "type": "array"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"

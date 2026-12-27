@@ -220,6 +220,26 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidTrendingItem(item) {
+      return item is map &&
+        item.keys().hasAll(['id', 'eyebrow', 'title', 'subtitle', 'imageUrl', 'appId', 'ctaLabel', 'enabled']) &&
+        item.keys().hasOnly(['id', 'eyebrow', 'title', 'subtitle', 'imageUrl', 'appId', 'ctaLabel', 'enabled']) &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 64 && item.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        item.eyebrow is string && item.eyebrow.size() <= 40 &&
+        item.title is string && item.title.size() >= 1 && item.title.size() <= 100 &&
+        item.subtitle is string && item.subtitle.size() <= 220 &&
+        isValidCoverUrl(item.imageUrl) &&
+        item.appId is string && item.appId.size() <= 80 &&
+        item.ctaLabel is string && item.ctaLabel.size() <= 32 &&
+        item.enabled is bool;
+    }
+
+    function isValidTrendingItems(items) {
+      return items is list &&
+        items.size() <= 6 &&
+        (items.size() == 0 || isValidTrendingItem(items[0]));
+    }
+
     function isValidStoreConfig(data) {
       return data.keys().hasAll([
           'announcementEnabled', 'announcementText', 'featuredIds',
@@ -227,16 +247,17 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'announcementEnabled', 'announcementText', 'featuredIds',
-          'sectionOrder', 'categories', 'defaultTags', 'updatedAt'
+          'sectionOrder', 'categories', 'defaultTags', 'trendingItems', 'updatedAt'
         ]) &&
         data.announcementEnabled is bool &&
         data.announcementText is string && data.announcementText.size() <= 240 &&
         data.featuredIds is list && data.featuredIds.size() <= 12 &&
         data.sectionOrder is list && data.sectionOrder.size() >= 1 && data.sectionOrder.size() <= 10 &&
-        data.sectionOrder.hasOnly(['featured', 'suggested', 'apps', 'tools', 'games', 'recent']) &&
+        data.sectionOrder.hasOnly(['featured', 'trending', 'suggested', 'apps', 'tools', 'games', 'recent']) &&
         data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 10 &&
         data.categories.hasOnly(['apps', 'tools', 'games']) &&
         data.defaultTags is list && data.defaultTags.size() <= 24 &&
+        (!('trendingItems' in data) || isValidTrendingItems(data.trendingItems)) &&
         data.updatedAt is timestamp;
     }
 
@@ -545,7 +566,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'announcementEnabled', 'announcementText', 'featuredIds',
-          'sectionOrder', 'categories', 'defaultTags', 'updatedAt'
+          'sectionOrder', 'categories', 'defaultTags', 'trendingItems', 'updatedAt'
         ]);
       allow delete: if false;
     }

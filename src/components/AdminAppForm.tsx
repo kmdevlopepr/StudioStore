@@ -42,7 +42,7 @@ import {
   validateAndScanApkFile,
   type ApkScanReport,
 } from '../utils/apkValidator.ts';
-import { getReadableErrorMessage } from '../firebase.ts';
+import { getReadableErrorMessage } from '../utils/errors.ts';
 import { AppBannerCard, FeaturedBannerPreview } from './AppCard.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
 import { CategoryIconBadge } from './StoreIcons.tsx';
@@ -94,7 +94,7 @@ export function AdminAppForm({
   const [countries, setCountries] = useState<string[]>(initialApp?.countries || []);
   const [countryDraft, setCountryDraft] = useState('');
   const [authorName, setAuthorName] = useState(
-    initialApp?.authorName || defaultAuthor || 'BuildShelf Studio'
+    initialApp?.authorName || defaultAuthor || 'Studio Store'
   );
   const [currentVersion, setCurrentVersion] = useState(initialApp?.currentVersion || '1.0.0');
   const [releaseDate, setReleaseDate] = useState(initialApp?.releaseDate || todayIso());
@@ -152,7 +152,7 @@ export function AdminAppForm({
       setId(slug);
     }
     if (!isEditing && !packageTouched && slug) {
-      setPackageName(`com.buildshelf.${slug.replace(/[^a-z0-9]/g, '')}`);
+      setPackageName(`com.studiostore.${slug.replace(/[^a-z0-9]/g, '')}`);
     }
   };
 

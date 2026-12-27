@@ -19,8 +19,7 @@ import {
   UserCircle2,
   Wrench,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
-import { STORE_VERSION, type StaffAccess } from '../types.ts';
+import { STORE_VERSION, type StaffAccess, type StoreUser } from '../types.ts';
 import { useLanguage } from '../i18n.tsx';
 import { HEADER_LOGO_SRC } from './SplashScreen.tsx';
 
@@ -37,7 +36,7 @@ export type NavSection =
 interface HeaderProps {
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
-  user: User | null;
+  user: StoreUser | null;
   staffAccess: StaffAccess;
   onSignIn: () => void;
   onSignOut: () => void;
@@ -154,7 +153,7 @@ export function Header({
         <button
           type="button"
           onClick={() => onSelectSection('apps')}
-          aria-label="BuildShelf Home"
+          aria-label="Studio Store Home"
           className="flex items-center justify-center lg:justify-start px-2 mb-6 group focus-visible:outline-2 rounded-2xl min-h-[48px]"
         >
           {logoFailed ? (
@@ -164,7 +163,7 @@ export function Header({
           ) : (
             <img
               src={HEADER_LOGO_SRC}
-              alt="BuildShelf"
+              alt="Studio Store"
               onError={() => setLogoFailed(true)}
               className="h-12 w-auto max-w-[140px] object-contain shrink-0 transition-transform duration-200 group-hover:scale-105 dark:drop-shadow-[0_2px_10px_rgba(255,255,255,0.14)]"
             />
@@ -284,7 +283,7 @@ export function Header({
             <button
               type="button"
               onClick={() => onSelectSection('apps')}
-              aria-label="BuildShelf Home"
+              aria-label="Studio Store Home"
               className="md:hidden inline-flex items-center justify-center min-h-[44px] py-1 shrink-0 active:scale-95 transition-transform"
             >
               {logoFailed ? (
@@ -294,7 +293,7 @@ export function Header({
               ) : (
                 <img
                   src={HEADER_LOGO_SRC}
-                  alt="BuildShelf"
+                  alt="Studio Store"
                   onError={() => setLogoFailed(true)}
                   className="h-10 w-auto max-w-[96px] object-contain dark:drop-shadow-[0_2px_8px_rgba(255,255,255,0.14)]"
                 />

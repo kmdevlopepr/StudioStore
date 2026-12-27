@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Clock,
   Code2,
@@ -19,7 +18,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { auth, getReadableErrorMessage, signInWithGoogle, signOutUser } from './firebase.ts';
+import { getReadableErrorMessage } from './utils/errors.ts';
 import {
   DEFAULT_STORE_CONFIG,
   DIAMONDS_PER_DOWNLOAD,
@@ -29,6 +28,7 @@ import {
   type StaffAccess,
   type StoreApp,
   type StoreConfig,
+  type StoreUser,
   type UserBookmark,
   type UserDownload,
   type UserSettings,
@@ -42,7 +42,10 @@ import {
   fetchStoreConfig,
   fetchUserDiamonds,
   fetchUserLibrary,
+  getCurrentSessionUser,
+  readCachedPublicApps,
   recordUserDownload,
+  signOutLocalAccount,
   syncUserProfile,
   toggleBookmark,
 } from './services/storeService.ts';
@@ -77,6 +80,8 @@ import {
   AppShelf,
 } from './components/AppCard.tsx';
 import { CategoriesView } from './components/CategoriesView.tsx';
+import { TrendingSection } from './components/TrendingSection.tsx';
+import type { M3Tone } from './components/StoreIcons.tsx';
 import { AppDetailModal } from './components/AppDetailModal.tsx';
 import { LibraryDrawer } from './components/LibraryDrawer.tsx';
 import { SearchOverlay } from './components/SearchOverlay.tsx';
@@ -86,6 +91,7 @@ import { StoreVersionModal } from './components/StoreVersionModal.tsx';
 import { DownloadsPage } from './components/DownloadsPage.tsx';
 import { SettingsPage } from './components/SettingsPage.tsx';
 import { DeveloperPortal } from './components/DeveloperPortal.tsx';
+import { AuthModal } from './components/AuthModal.tsx';
 import { useLanguage } from './i18n.tsx';
 import {
   evaluateDeviceUpdates,
@@ -121,14 +127,15 @@ const NO_STAFF_ACCESS: StaffAccess = {
   role: null,
 };
 
-function BuildShelfApp() {
+function StudioStoreApp() {
   const { t } = useLanguage();
   const [showSplash, setShowSplash] = useState(true);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [versionOpen, setVersionOpen] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [user, setUser] = useState<StoreUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [staffAccess, setStaffAccess] = useState<StaffAccess>(NO_STAFF_ACCESS);
 
@@ -139,8 +146,8 @@ function BuildShelfApp() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
-  const [cloudApps, setCloudApps] = useState<StoreApp[]>([]);
-  const [loadingApps, setLoadingApps] = useState(true);
+  const [cloudApps, setCloudApps] = useState<StoreApp[]>(() => readCachedPublicApps());
+  const [loadingApps, setLoadingApps] = useState(() => readCachedPublicApps().length === 0);
   const [loadError, setLoadError] = useState('');
 
   const [bookmarks, setBookmarks] = useState<UserBookmark[]>([]);
@@ -252,10 +259,10 @@ function BuildShelfApp() {
     const goOnline = () => setIsOnline(true);
     const goOffline = () => setIsOnline(false);
     const onGlobalError = (event: ErrorEvent) => {
-      console.error('BuildShelf runtime error:', event.error || event.message);
+      console.error('Studio Store runtime error:', event.error || event.message);
     };
     const onUnhandledRejection = (event: PromiseRejectionEvent) => {
-      console.error('BuildShelf unhandled promise rejection:', event.reason);
+      console.error('Studio Store unhandled promise rejection:', event.reason);
     };
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
@@ -270,7 +277,7 @@ function BuildShelfApp() {
   }, []);
 
   const refreshDeveloperProfile = useCallback(async (uid?: string) => {
-    const targetUid = uid || auth.currentUser?.uid;
+    const targetUid = uid || user?.uid;
     if (!targetUid) {
       setDeveloperProfile(null);
       return;
@@ -281,69 +288,89 @@ function BuildShelfApp() {
     } catch {
       setDeveloperProfile(null);
     }
+  }, [user?.uid]);
+
+  const applyAuthenticatedUser = useCallback(async (currentUser: StoreUser | null) => {
+    const gen = ++authGenRef.current;
+    setUser(currentUser);
+    if (currentUser) {
+      let access: StaffAccess = NO_STAFF_ACCESS;
+      try {
+        access = await checkStaffAccess(currentUser);
+      } catch {
+        access = NO_STAFF_ACCESS;
+      }
+      if (gen !== authGenRef.current) return;
+      setStaffAccess(access);
+      if (!access.isStaff) {
+        setActiveSection((prev) => (prev === 'admin' ? 'apps' : prev));
+      }
+      syncUserProfile(currentUser).catch((err) => console.warn('Profile sync skipped:', err));
+      fetchMyDeveloperProfile(currentUser.uid)
+        .then((prof) => {
+          if (gen === authGenRef.current) setDeveloperProfile(prof);
+        })
+        .catch(() => {});
+      fetchUserLibrary(currentUser.uid)
+        .then((lib) => {
+          if (gen !== authGenRef.current) return;
+          setBookmarks(lib.bookmarks);
+          setDownloads(lib.downloads);
+        })
+        .catch((err) => console.warn('Library fetch skipped:', err));
+      fetchUserDiamonds(currentUser.uid)
+        .then((rewards) => {
+          if (gen !== authGenRef.current) return;
+          setDiamonds(rewards.summary?.diamonds ?? 0);
+          setTotalEarned(rewards.summary?.totalEarned ?? 0);
+          setDownloadsRewarded(rewards.summary?.downloadsRewarded ?? 0);
+          setDiamondClaims(rewards.claims);
+        })
+        .catch((err) => console.warn('Diamonds fetch skipped:', err));
+    } else {
+      setStaffAccess(NO_STAFF_ACCESS);
+      setDeveloperProfile(null);
+      setActiveSection((prev) => (prev === 'admin' ? 'apps' : prev));
+      setBookmarks([]);
+      setDownloads([]);
+      const guest = loadGuestDiamonds();
+      setDiamonds(guest.diamonds);
+      setTotalEarned(guest.totalEarned);
+      setDownloadsRewarded(guest.downloadsRewarded);
+      setDiamondClaims(guest.claims);
+    }
+    if (gen === authGenRef.current) setAuthReady(true);
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (currentUser) => {
-      const gen = ++authGenRef.current;
-      setUser(currentUser);
-      if (currentUser) {
-        const access = await checkStaffAccess(currentUser);
-        if (gen !== authGenRef.current) return;
-        setStaffAccess(access);
-        if (!access.isStaff) {
-          setActiveSection((prev) => (prev === 'admin' ? 'apps' : prev));
-        }
-        syncUserProfile(currentUser).catch((err) => console.warn('Profile sync skipped:', err));
-        fetchMyDeveloperProfile(currentUser.uid)
-          .then((prof) => {
-            if (gen === authGenRef.current) setDeveloperProfile(prof);
-          })
-          .catch(() => {});
-        fetchUserLibrary(currentUser.uid)
-          .then((lib) => {
-            if (gen !== authGenRef.current) return;
-            setBookmarks(lib.bookmarks);
-            setDownloads(lib.downloads);
-          })
-          .catch((err) => console.warn('Library fetch skipped:', err));
-        fetchUserDiamonds(currentUser.uid)
-          .then((rewards) => {
-            if (gen !== authGenRef.current) return;
-            setDiamonds(rewards.summary?.diamonds ?? 0);
-            setTotalEarned(rewards.summary?.totalEarned ?? 0);
-            setDownloadsRewarded(rewards.summary?.downloadsRewarded ?? 0);
-            setDiamondClaims(rewards.claims);
-          })
-          .catch((err) => console.warn('Diamonds fetch skipped:', err));
-      } else {
-        setStaffAccess(NO_STAFF_ACCESS);
-        setDeveloperProfile(null);
-        setActiveSection((prev) => (prev === 'admin' ? 'apps' : prev));
-        setBookmarks([]);
-        setDownloads([]);
-        const guest = loadGuestDiamonds();
-        setDiamonds(guest.diamonds);
-        setTotalEarned(guest.totalEarned);
-        setDownloadsRewarded(guest.downloadsRewarded);
-        setDiamondClaims(guest.claims);
-      }
-      if (gen === authGenRef.current) setAuthReady(true);
-    });
-    return unsub;
-  }, []);
+    let active = true;
+    getCurrentSessionUser()
+      .then((sessionUser) => {
+        if (active) return applyAuthenticatedUser(sessionUser);
+      })
+      .catch(() => {
+        if (active) setAuthReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [applyAuthenticatedUser]);
 
-  const refreshApps = useCallback(async (): Promise<StoreApp[]> => {
+  const refreshApps = useCallback(async (forceRefresh = false): Promise<StoreApp[]> => {
     setLoadingApps(true);
     setLoadError('');
     try {
-      const list = await fetchStoreApps(staffAccess.isStaff);
+      const [list, cfg] = await Promise.all([
+        fetchStoreApps(staffAccess.isStaff, forceRefresh),
+        fetchStoreConfig(forceRefresh),
+      ]);
       setCloudApps(list);
+      setStoreConfig(cfg);
       return list;
     } catch (err) {
-      console.warn('Failed to fetch cloud catalog:', err);
-      setLoadError('Unable to reach the store right now. Please try again shortly.');
-      return [];
+      console.warn('Failed to load SQLite catalog:', err);
+      setLoadError('Could not initialize the local SQLite database. Try reloading.');
+      return readCachedPublicApps();
     } finally {
       setLoadingApps(false);
     }
@@ -418,7 +445,7 @@ function BuildShelfApp() {
     showToast,
   ]);
 
-  // Sync installed-app map and versions from Android WebView bridge (`window.BuildShelfNative`)
+  // Sync installed-app map and versions from Android WebView bridge (`window.StudioStoreNative` / legacy `window.BuildShelfNative`)
   useEffect(() => {
     const packageNames = publicApps.map(getAppPackageName);
     const runScan = () => {
@@ -491,18 +518,19 @@ function BuildShelfApp() {
     [staffAccess.isStaff]
   );
 
-  const handleSignIn = async () => {
-    try {
-      await signInWithGoogle();
-      showToast('Signed in successfully.');
-    } catch (err) {
-      showToast(getReadableErrorMessage(err, 'Sign-in was not completed.'));
-    }
+  const handleSignIn = () => {
+    setAuthModalOpen(true);
+  };
+
+  const handleAuthenticated = async (signedInUser: StoreUser) => {
+    await applyAuthenticatedUser(signedInUser);
+    showToast(`Welcome, ${signedInUser.displayName}.`);
   };
 
   const handleSignOut = async () => {
     try {
-      await signOutUser();
+      await signOutLocalAccount();
+      await applyAuthenticatedUser(null);
       setActiveSection('apps');
       showToast('Signed out.');
     } catch (err) {
@@ -623,7 +651,7 @@ function BuildShelfApp() {
       return;
     }
 
-    let targetFolder = settings.downloadFolderLabel || 'Downloads/BuildShelf';
+    let targetFolder = settings.downloadFolderLabel || 'Downloads/StudioStore';
     let targetHandle = folderHandleRef.current;
 
     if (settings.askFolderPerDownload && supportsDirectoryPicker()) {
@@ -911,7 +939,7 @@ function BuildShelfApp() {
 
   const handleCheckUpdates = async () => {
     setCheckingUpdates(true);
-    const freshList = await refreshApps();
+    const freshList = await refreshApps(true);
     const freshPublic = (freshList.length > 0 ? freshList : SHOWCASE_APPS).filter(
       (a) => a.status === 'published'
     );
@@ -957,21 +985,21 @@ function BuildShelfApp() {
     );
   };
 
-  const shelves: { title: string; icon: LucideIcon; gradient: string; apps: StoreApp[]; onSeeAll?: () => void }[] = useMemo(() => {
+  const shelves: { title: string; icon: LucideIcon; tone: M3Tone; apps: StoreApp[]; onSeeAll?: () => void }[] = useMemo(() => {
     if (activeSection === 'games') {
       const games = publicApps.filter((a) => a.category === 'games');
       return [
-        { title: t.editorsChoice, icon: Sparkles, gradient: 'from-[#FF6B6B] via-[#E11D48] to-[#BE123C]', apps: games },
-        { title: t.mostPlayed, icon: Flame, gradient: 'from-[#FFA043] via-[#F97316] to-[#C2410C]', apps: [...games].sort((a, b) => b.downloadCount - a.downloadCount) },
-        { title: t.recentlyUpdated, icon: Clock, gradient: 'from-[#34D399] via-[#059669] to-[#047857]', apps: [...games].sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)) },
+        { title: t.editorsChoice, icon: Sparkles, tone: 'primary', apps: games },
+        { title: t.mostPlayed, icon: Flame, tone: 'secondary', apps: [...games].sort((a, b) => b.downloadCount - a.downloadCount) },
+        { title: t.recentlyUpdated, icon: Clock, tone: 'tertiary', apps: [...games].sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)) },
       ];
     }
     if (activeSection === 'tools') {
       const tools = publicApps.filter((a) => a.category === 'tools');
       return [
-        { title: t.essentialTools, icon: Wrench, gradient: 'from-[#60A5FA] via-[#2563EB] to-[#1D4ED8]', apps: tools },
-        { title: t.popularUtilities, icon: Flame, gradient: 'from-[#FFA043] via-[#F97316] to-[#C2410C]', apps: [...tools].sort((a, b) => b.downloadCount - a.downloadCount) },
-        { title: t.recentlyUpdated, icon: Clock, gradient: 'from-[#34D399] via-[#059669] to-[#047857]', apps: [...tools].sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)) },
+        { title: t.essentialTools, icon: Wrench, tone: 'primary', apps: tools },
+        { title: t.popularUtilities, icon: Flame, tone: 'secondary', apps: [...tools].sort((a, b) => b.downloadCount - a.downloadCount) },
+        { title: t.recentlyUpdated, icon: Clock, tone: 'tertiary', apps: [...tools].sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)) },
       ];
     }
 
@@ -981,11 +1009,11 @@ function BuildShelfApp() {
     const gamesShelf = publicApps.filter((a) => a.category === 'games');
     const recentShelf = [...publicApps].sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)).slice(0, 7);
 
-    const map: Record<string, { title: string; icon: LucideIcon; gradient: string; apps: StoreApp[]; onSeeAll?: () => void }> = {
-      apps: { title: t.everydayApps, icon: Grid2x2, gradient: 'from-[#FF5A4E] via-[#EA2B24] to-[#B91C1C]', apps: commApps, onSeeAll: () => setBrowseTab('top-charts') },
-      tools: { title: t.toolsAndUtilities, icon: Wrench, gradient: 'from-[#60A5FA] via-[#2563EB] to-[#1D4ED8]', apps: toolsShelf, onSeeAll: () => handleSelectSection('tools') },
-      games: { title: t.games, icon: Gamepad2, gradient: 'from-[#FFA043] via-[#F97316] to-[#C2410C]', apps: gamesShelf, onSeeAll: () => handleSelectSection('games') },
-      recent: { title: t.recentlyUpdated, icon: History, gradient: 'from-[#34D399] via-[#059669] to-[#047857]', apps: recentShelf, onSeeAll: () => handleSelectSection('updates') },
+    const map: Record<string, { title: string; icon: LucideIcon; tone: M3Tone; apps: StoreApp[]; onSeeAll?: () => void }> = {
+      apps: { title: t.everydayApps, icon: Grid2x2, tone: 'primary', apps: commApps, onSeeAll: () => setBrowseTab('top-charts') },
+      tools: { title: t.toolsAndUtilities, icon: Wrench, tone: 'tertiary', apps: toolsShelf, onSeeAll: () => handleSelectSection('tools') },
+      games: { title: t.games, icon: Gamepad2, tone: 'secondary', apps: gamesShelf, onSeeAll: () => handleSelectSection('games') },
+      recent: { title: t.recentlyUpdated, icon: History, tone: 'neutral', apps: recentShelf, onSeeAll: () => handleSelectSection('updates') },
     };
 
     const shelfIds =
@@ -994,7 +1022,7 @@ function BuildShelfApp() {
         : ['apps', 'tools', 'games', 'recent'];
     const remaining = Object.keys(map).filter((id) => !shelfIds.includes(id));
     return [
-      { title: t.editorsChoice, icon: Sparkles, gradient: 'from-[#FF6B6B] via-[#E11D48] to-[#BE123C]', apps: editors },
+      { title: t.editorsChoice, icon: Sparkles, tone: 'primary', apps: editors },
       ...[...shelfIds, ...remaining].map((id) => map[id]),
     ];
   }, [activeSection, publicApps, handleSelectSection, t, storeConfig.sectionOrder]);
@@ -1045,7 +1073,7 @@ function BuildShelfApp() {
             </div>
             <button
               type="button"
-              onClick={() => refreshApps()}
+              onClick={() => refreshApps(true)}
               className="shrink-0 px-3 py-1.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors"
             >
               {t.retry}
@@ -1061,7 +1089,7 @@ function BuildShelfApp() {
             storeConfig={storeConfig}
             onSaveStoreConfig={(cfg) => setStoreConfig(cfg)}
             onRefresh={async () => {
-              await refreshApps();
+              await refreshApps(true);
             }}
             onNotify={showToast}
             initialEditApp={adminEditApp}
@@ -1108,7 +1136,7 @@ function BuildShelfApp() {
                 profile={developerProfile}
                 onRefreshProfile={() => refreshDeveloperProfile(user.uid)}
                 onRefreshStore={async () => {
-                  await refreshApps();
+                  await refreshApps(true);
                 }}
                 onNotify={showToast}
               />
@@ -1122,7 +1150,7 @@ function BuildShelfApp() {
                 {t.developerPortal}
               </h2>
               <p className="text-sm text-[var(--md-on-surface-variant)]">
-                Sign in with your Google account to apply for developer access, publish your own APKs, and track releases and reviews.
+                Sign in to your local account to apply for developer access, publish your own APKs, and track releases and reviews.
               </p>
               <button
                 type="button"
@@ -1194,7 +1222,7 @@ function BuildShelfApp() {
                 <span className="min-w-0">{loadError}</span>
                 <button
                   type="button"
-                  onClick={() => refreshApps()}
+                  onClick={() => refreshApps(true)}
                   className="shrink-0 px-3.5 py-1.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors"
                 >
                   {t.retry}
@@ -1251,10 +1279,18 @@ function BuildShelfApp() {
                     </div>
                   )}
                 {(() => {
-                  const defaultOrder = ['featured', 'suggested', 'apps', 'tools', 'games', 'recent'];
+                  const defaultOrder = ['featured', 'trending', 'suggested', 'apps', 'tools', 'games', 'recent'];
                   const effectiveOrder =
                     activeSection === 'apps' && storeConfig.sectionOrder.length > 0
-                      ? storeConfig.sectionOrder
+                      ? storeConfig.sectionOrder.includes('trending')
+                        ? storeConfig.sectionOrder
+                        : (() => {
+                            const copy = [...storeConfig.sectionOrder];
+                            const fi = copy.indexOf('featured');
+                            if (fi >= 0) copy.splice(fi + 1, 0, 'trending');
+                            else copy.unshift('trending');
+                            return copy;
+                          })()
                       : defaultOrder;
                   const shortcutBar = activeSection === 'apps' && (
                     <div
@@ -1310,7 +1346,7 @@ function BuildShelfApp() {
                         <AppGroupedShelf
                           title={activeSection === 'games' ? t.recommendedGames : t.topUtilities}
                           icon={Trophy}
-                          accentGradient="from-[#FBBF24] via-[#F59E0B] to-[#D97706]"
+                          tone="primary"
                           apps={suggestedForYou}
                           onOpenApp={(item) => setSelectedApp(item)}
                           onQuickDownload={handleQuickDownload}
@@ -1322,7 +1358,7 @@ function BuildShelfApp() {
                             key={shelf.title}
                             title={shelf.title}
                             icon={shelf.icon}
-                            accentGradient={shelf.gradient}
+                            tone={shelf.tone}
                             apps={shelf.apps}
                             onOpenApp={(item) => setSelectedApp(item)}
                             onSeeAll={shelf.onSeeAll || (() => setBrowseTab('top-charts'))}
@@ -1360,6 +1396,18 @@ function BuildShelfApp() {
                           renderedShortcuts = true;
                           return node;
                         }
+                        if (secId === 'trending') {
+                          return (
+                            <TrendingSection
+                              key="trending"
+                              items={storeConfig.trendingItems || []}
+                              apps={publicApps}
+                              installedMap={nativeInstalledMap}
+                              onOpenApp={(item) => setSelectedApp(item)}
+                              onSeeAll={() => setBrowseTab('top-charts')}
+                            />
+                          );
+                        }
                         if (secId === 'suggested') {
                           const node = (
                             <div key="suggested" className="space-y-7 sm:space-y-9">
@@ -1367,7 +1415,7 @@ function BuildShelfApp() {
                               <AppGroupedShelf
                                 title={t.suggestedForYou}
                                 icon={Trophy}
-                                accentGradient="from-[#FBBF24] via-[#F59E0B] to-[#D97706]"
+                                tone="primary"
                                 apps={suggestedForYou}
                                 onOpenApp={(item) => setSelectedApp(item)}
                                 onQuickDownload={handleQuickDownload}
@@ -1378,7 +1426,7 @@ function BuildShelfApp() {
                                 <AppShelf
                                   title={editorsShelf.title}
                                   icon={editorsShelf.icon}
-                                  accentGradient={editorsShelf.gradient}
+                                  tone={editorsShelf.tone}
                                   apps={editorsShelf.apps}
                                   onOpenApp={(item) => setSelectedApp(item)}
                                   onSeeAll={editorsShelf.onSeeAll || (() => setBrowseTab('top-charts'))}
@@ -1396,7 +1444,7 @@ function BuildShelfApp() {
                             key={secId}
                             title={s.title}
                             icon={s.icon}
-                            accentGradient={s.gradient}
+                            tone={s.tone}
                             apps={s.apps}
                             onOpenApp={(item) => setSelectedApp(item)}
                             onSeeAll={s.onSeeAll || (() => setBrowseTab('top-charts'))}
@@ -1546,6 +1594,12 @@ function BuildShelfApp() {
         onNotify={showToast}
       />
 
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={handleAuthenticated}
+      />
+
       {toast && (
         <div
           role="status"
@@ -1565,7 +1619,7 @@ function BuildShelfApp() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <BuildShelfApp />
+      <StudioStoreApp />
     </ErrorBoundary>
   );
 }

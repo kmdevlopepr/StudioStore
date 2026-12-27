@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>BuildShelf — Android APK Store</title>
+    <title>Studio Store — Android APK Store</title>
     <meta
       name="description"
       content="Discover and download Android APKs for apps, tools, and games with version histories and SHA-256 verification."
@@ -12,7 +12,7 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="BuildShelf" />
+    <meta name="apple-mobile-web-app-title" content="Studio Store" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link
       rel="icon"
@@ -23,7 +23,7 @@
       rel="apple-touch-icon"
       href="./assets/aistudio/file_00000000543091f4be1f8ba78135b8b9_4a550a3b.png"
     />
-    <meta property="og:title" content="BuildShelf — Android APK Store" />
+    <meta property="og:title" content="Studio Store — Android APK Store" />
     <meta
       property="og:description"
       content="Discover and download Android APKs for apps, tools, and games with version histories and SHA-256 verification."
@@ -43,6 +43,56 @@
   </head>
   <body class="bg-white text-[#111318] dark:bg-[#0F1115] dark:text-[#F1F3F6] antialiased selection:bg-[#D91E18]/18 selection:text-[#991B1B] dark:selection:text-[#FCA5A5]">
     <div id="root"></div>
+    <script>
+      (function () {
+        function showBootFallback() {
+          if (window.__buildshelfMounted) return;
+          var root = document.getElementById('root');
+          if (!root || root.childNodes.length > 0) return;
+          var wrap = document.createElement('div');
+          wrap.setAttribute('role', 'alert');
+          wrap.style.cssText = 'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;background:#161211;color:#EDE0DE;font-family:system-ui,-apple-system,sans-serif;';
+          var card = document.createElement('div');
+          card.style.cssText = 'max-width:380px;width:100%;background:#231F1E;border-radius:28px;padding:32px 24px;text-align:center;';
+          var h = document.createElement('h1');
+          h.textContent = 'Unable to load Studio Store';
+          h.style.cssText = 'margin:0 0 10px;font-size:20px;font-weight:700;';
+          var p = document.createElement('p');
+          p.textContent = 'The request was interrupted or cached data is out of date. Tap reload to try again.';
+          p.style.cssText = 'margin:0 0 24px;font-size:14px;line-height:1.5;color:#D8C2BF;';
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = 'Reload fresh';
+          btn.style.cssText = 'border:0;border-radius:999px;background:#FFB4AB;color:#690005;font-size:14px;font-weight:600;padding:12px 24px;cursor:pointer;';
+          btn.onclick = function () {
+            var finish = function () { location.reload(); };
+            try { sessionStorage.removeItem('buildshelf-chunk-reload-v1'); } catch (e) {}
+            if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+              navigator.serviceWorker.getRegistrations()
+                .then(function (regs) { return Promise.all(regs.map(function (r) { return r.unregister(); })); })
+                .then(function () {
+                  return window.caches ? caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }) : null;
+                })
+                .then(finish, finish);
+            } else {
+              finish();
+            }
+          };
+          card.appendChild(h);
+          card.appendChild(p);
+          card.appendChild(btn);
+          wrap.appendChild(card);
+          root.appendChild(wrap);
+        }
+        window.addEventListener('error', function (ev) {
+          var target = ev && ev.target;
+          if (target && target.tagName === 'SCRIPT') {
+            window.setTimeout(showBootFallback, 400);
+          }
+        }, true);
+        window.setTimeout(showBootFallback, 9000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

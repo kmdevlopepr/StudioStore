@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
   Bell,
   Code2,
@@ -21,6 +20,7 @@ import {
   STORE_RELEASE_DATE,
   STORE_VERSION,
   type DeveloperProfile,
+  type StoreUser,
   type ThemePreference,
   type UserSettings,
 } from '../types.ts';
@@ -31,7 +31,7 @@ import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 
 interface SettingsPageProps {
   settings: UserSettings;
-  user: User | null;
+  user: StoreUser | null;
   diamonds: number;
   developerProfile: DeveloperProfile | null;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
@@ -152,7 +152,7 @@ export function SettingsPage({
               )}
               <div className="min-w-0">
                 <p className="truncate text-sm font-bold text-slate-900 dark:text-white">
-                  {user.displayName || 'BuildShelf Member'}
+                  {user.displayName || 'Studio Store Member'}
                 </p>
                 <p className="truncate text-xs text-slate-500 dark:text-slate-400">{user.email}</p>
                 <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-[#FCE8E6] px-2.5 py-0.5 text-[11px] font-semibold text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A80]">
@@ -314,12 +314,12 @@ export function SettingsPage({
                     value={folderDraft}
                     onChange={(e) => setFolderDraft(e.target.value)}
                     className="h-9 flex-1 rounded-xl border border-slate-300 bg-transparent px-3 font-mono text-xs text-slate-900 dark:border-white/20 dark:text-white"
-                    placeholder="Downloads/BuildShelf"
+                    placeholder="Downloads/StudioStore"
                   />
                   <button
                     type="button"
                     onClick={() => {
-                      const clean = folderDraft.trim() || 'Downloads/BuildShelf';
+                      const clean = folderDraft.trim() || 'Downloads/StudioStore';
                       onUpdateSettings({ downloadFolderLabel: clean });
                       setEditingFolder(false);
                     }}
@@ -429,7 +429,7 @@ export function SettingsPage({
                 Clear download history
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Removes local BuildShelf download records only.
+                Removes local Studio Store download records only.
               </p>
             </div>
             <button
@@ -453,10 +453,10 @@ export function SettingsPage({
             </div>
             <div>
               <p className="text-sm font-bold text-slate-900 dark:text-white">
-                BuildShelf v{STORE_VERSION}
+                Studio Store v{STORE_VERSION}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Released {STORE_RELEASE_DATE}
+                Released {STORE_RELEASE_DATE} · Independent SQLite Edition
               </p>
             </div>
           </div>

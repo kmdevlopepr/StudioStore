@@ -27,7 +27,7 @@ export function SplashScreen({ onDone }: SplashScreenProps) {
   return (
     <div
       role="status"
-      aria-label="Loading BuildShelf"
+      aria-label="Loading Studio Store"
       className={`fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[var(--md-surface)] transition-opacity duration-300 ${
         exiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
@@ -46,7 +46,7 @@ export function SplashScreen({ onDone }: SplashScreenProps) {
           ) : (
             <img
               src={BRAND_SPLASH_SRC}
-              alt="BuildShelf Android Store"
+              alt="Studio Store"
               onError={() => setLogoFailed(true)}
               className="w-full h-full object-contain drop-shadow-[0_18px_36px_rgba(184,29,24,0.18)]"
             />
@@ -54,7 +54,7 @@ export function SplashScreen({ onDone }: SplashScreenProps) {
         </div>
 
         <h1 className="mt-4 font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-[var(--md-on-surface)]">
-          Build<span className="text-[var(--md-primary)]">Shelf</span>
+          Studio <span className="text-[var(--md-primary)]">Store</span>
         </h1>
         <p className="mt-1.5 text-sm font-medium text-[var(--md-on-surface-variant)]">
           Apps, Tools &amp; Games for Android

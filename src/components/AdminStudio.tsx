@@ -22,8 +22,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
-import { getReadableErrorMessage } from '../firebase.ts';
+import { getReadableErrorMessage } from '../utils/errors.ts';
 import {
   APP_STATUS_LABELS,
   BOOTSTRAP_ADMIN_EMAIL,
@@ -36,6 +35,7 @@ import {
   type StaffRole,
   type StoreApp,
   type StoreConfig,
+  type StoreUser,
 } from '../types.ts';
 import {
   addAdminEmailRecord,
@@ -75,7 +75,7 @@ export type AdminTab =
   | 'admins';
 
 interface AdminStudioProps {
-  user: User;
+  user: StoreUser;
   staffAccess: StaffAccess;
   apps: StoreApp[];
   hasCloudApps: boolean;
@@ -740,7 +740,7 @@ export function AdminStudio({
                 setEditingApp(null);
                 setTab('catalog');
               }}
-              defaultAuthor={user.displayName || 'BuildShelf Studio'}
+              defaultAuthor={user.displayName || 'Studio Store'}
             />
           )}
 
@@ -775,7 +775,13 @@ export function AdminStudio({
           )}
 
           {tab === 'sql' && (
-            <GitHubSqlExportPanel apps={apps} onNotify={onNotify} />
+            <GitHubSqlExportPanel
+              apps={apps}
+              onNotify={onNotify}
+              onDatabaseChanged={() => {
+                void onRefresh();
+              }}
+            />
           )}
 
           {tab === 'admins' && staffAccess.isFullAdmin && (
@@ -785,7 +791,7 @@ export function AdminStudio({
                   Administrators &amp; Moderators
                 </h2>
                 <p className="mt-1 text-sm text-slate-600 dark:text-zinc-400">
-                  Add people by Google email. <strong>Moderators</strong> can upload, edit, and release apps. <strong>Administrators</strong> can also delete apps and manage the team.
+                  Add people by email. <strong>Moderators</strong> can upload, edit, and release apps. <strong>Administrators</strong> can also delete apps, export SQLite, and manage the team.
                 </p>
               </div>
 
@@ -852,7 +858,7 @@ export function AdminStudio({
                   className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#15181F] p-5 space-y-4"
                 >
                   <h3 className="text-sm font-semibold text-[#111318] dark:text-white">
-                    Add by Firebase UID
+                    Add by Account UID
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <input

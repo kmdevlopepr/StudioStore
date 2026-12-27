@@ -13,7 +13,7 @@ type WakeLockNavigator = {
 
 /**
  * Keeps the store session and active downloads resilient when the user switches apps
- * or keeps BuildShelf running in the background. Uses the Screen Wake Lock API when
+ * or keeps Studio Store running in the background. Uses the Screen Wake Lock API when
  * enabled and available, and notifies the optional Android WebView wrapper if present.
  */
 export function useBackgroundKeepAlive(enabled: boolean, hasActiveTask: boolean): void {

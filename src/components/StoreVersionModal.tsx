@@ -28,7 +28,7 @@ const STORE_RELEASES = [
     date: STORE_RELEASE_DATE,
     current: true,
     notes:
-      'Redesigned with Material Design 3 (Material You) tonal surfaces, added the Diamonds rewards system (+25 diamonds per downloaded app version with anti-cheat tracking), and updated the top-left brand logo.',
+      'Renamed to Studio Store and upgraded to an independent SQLite WebAssembly database (IndexedDB + GitHub Pages store.sqlite import/export), added local PBKDF2 accounts, fixed Trending banner text overlap, and kept Material Design 3 styling and Diamonds rewards.',
   },
   {
     version: '2.4.0',
@@ -98,10 +98,10 @@ export function StoreVersionModal({
       } else {
         setCheckedStatus(
           lang === 'ar'
-            ? `أنت تستخدم أحدث إصدار من المتجر (v${STORE_VERSION}).`
-            : `BuildShelf is up to date (v${STORE_VERSION}).`
+            ? `أنت تستخدم أحدث إصدار من ستوديو ستور (v${STORE_VERSION}).`
+            : `Studio Store is up to date (v${STORE_VERSION}).`
         );
-        onNotify(`BuildShelf v${STORE_VERSION} is up to date.`);
+        onNotify(`Studio Store v${STORE_VERSION} is up to date.`);
       }
     }, 550);
   };
@@ -145,14 +145,14 @@ export function StoreVersionModal({
             ) : (
               <img
                 src={BRAND_ICON_SRC}
-                alt="BuildShelf"
+                alt="Studio Store"
                 onError={() => setLogoFailed(true)}
                 className="w-16 h-16 rounded-[24%] object-cover shadow-md shrink-0"
               />
             )}
             <div className="min-w-0 flex-1">
               <h3 className="font-display text-xl font-extrabold text-[#111318] dark:text-white leading-none">
-                Build<span className="text-[#D91E18]">Shelf</span>
+                Studio <span className="text-[#D91E18]">Store</span>
               </h3>
               <p className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[11.5px] font-mono font-semibold text-[#B31410] dark:text-[#FF8A85]">
                 v{STORE_VERSION}
@@ -235,8 +235,8 @@ export function StoreVersionModal({
             <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
             <p className="leading-relaxed">
               {lang === 'ar'
-                ? 'جميع صلاحيات النشر والمشرفين محمية عبر قواعد الخادم. لا يتم تخزين أي مفاتيح خاصة أو بيانات اعتماد داخل المتصفح.'
-                : 'Owner and moderator permissions are enforced strictly by server-side database rules. No storage credentials or private keys are stored in the browser.'}
+                ? 'يعمل ستوديو ستور بشكل مستقل تماماً باستخدام قاعدة بيانات SQLite داخل المتصفح مع إمكانية التصدير والاستيراد عبر GitHub. كلمات المرور مشفرة محلياً عبر PBKDF2-SHA-256.'
+                : 'Studio Store runs independently using an embedded SQLite WebAssembly database persisted in your browser, with .sqlite import/export for GitHub Pages. Passwords are salted and hashed locally with PBKDF2-SHA-256.'}
             </p>
           </div>
 

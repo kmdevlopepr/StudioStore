@@ -217,133 +217,213 @@ export function CategoryIconBadge({
   );
 }
 
+export type M3Tone = 'primary' | 'secondary' | 'tertiary' | 'neutral';
+
 export function SectionIconBadge({
   icon: Icon,
-  gradient = 'from-[#FF5A4E] via-[#EA2B24] to-[#B91C1C]',
+  tone = 'primary',
 }: {
   icon: LucideIcon;
-  gradient?: string;
+  tone?: M3Tone;
 }) {
+  const toneClasses =
+    tone === 'secondary'
+      ? 'bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)]'
+      : tone === 'tertiary'
+      ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)]'
+      : tone === 'neutral'
+      ? 'bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface)]'
+      : 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]';
+
   return (
     <span
-      className={`relative shrink-0 inline-flex items-center justify-center w-8 h-8 rounded-[11px] bg-gradient-to-br ${gradient} text-white shadow-[0_5px_14px_-4px_rgba(15,23,42,0.45)] ring-1 ring-inset ring-white/25`}
+      className={`shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-[12px] ring-1 ring-inset ring-[var(--md-outline-variant)]/35 transition-colors ${toneClasses}`}
     >
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 rounded-[inherit] bg-[radial-gradient(circle_at_30%_18%,rgba(255,255,255,0.34),transparent_58%)]"
-      />
-      <Icon
-        className="w-[17px] h-[17px] relative drop-shadow-[0_1px_1.5px_rgba(0,0,0,0.2)]"
-        strokeWidth={2.2}
-      />
+      <Icon className="w-[18px] h-[18px]" strokeWidth={2.1} />
     </span>
   );
 }
 
-function MiniSizeIcon({ className = '' }: { className?: string }) {
+/** Crisp Material 3 UI/UX mini icon glyphs (single optical weight, geometric, legible at 13-15px) */
+function UiSizeIcon({ className = '' }: { className?: string }) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={`shrink-0 ${className}`}
-    >
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`shrink-0 ${className}`}>
+      <rect x="4" y="4" width="16" height="16" rx="4.5" stroke="currentColor" strokeWidth="2" />
+      <path d="M4 13.5h16" stroke="currentColor" strokeWidth="1.9" />
+      <circle cx="8.5" cy="16.75" r="1.2" fill="currentColor" />
+      <path d="M12.5 16.75h3.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function UiVersionIcon({ className = '' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`shrink-0 ${className}`}>
+      <rect x="3.5" y="4" width="17" height="16" rx="5" fill="currentColor" opacity="0.16" />
       <path
-        d="M12 2.5 3.75 7.1 12 11.7l8.25-4.6L12 2.5Z"
-        fill="currentColor"
-        opacity="0.95"
-      />
-      <path
-        d="M3.75 7.1v9.8L12 21.5v-9.8L3.75 7.1Z"
-        fill="currentColor"
-        opacity="0.30"
-      />
-      <path
-        d="M20.25 7.1v9.8L12 21.5v-9.8l8.25-4.6Z"
-        fill="currentColor"
-        opacity="0.58"
+        d="M12 8.2v7.6M8.5 11.7 12 8.2l3.5 3.5"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
     </svg>
   );
 }
 
-function MiniVersionIcon({ className = '' }: { className?: string }) {
+function UiDownloadIcon({ className = '' }: { className?: string }) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={`shrink-0 ${className}`}
-    >
-      <circle cx="12" cy="12" r="9.5" fill="currentColor" opacity="0.22" />
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`shrink-0 ${className}`}>
       <path
-        d="M12 6.8a1.1 1.1 0 0 1 .78.32l3.8 3.8a1.1 1.1 0 0 1-1.56 1.56L13.1 10.56V16a1.1 1.1 0 1 1-2.2 0v-5.44l-1.92 1.92a1.1 1.1 0 1 1-1.56-1.56l3.8-3.8A1.1 1.1 0 0 1 12 6.8Z"
-        fill="currentColor"
+        d="M12 4.5v10.2m0 0 4-3.9m-4 3.9-4-3.9M5 18.5h14"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
     </svg>
   );
 }
 
-function MiniDownloadIcon({ className = '' }: { className?: string }) {
+function UiDateIcon({ className = '' }: { className?: string }) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={`shrink-0 ${className}`}
-    >
-      <circle cx="12" cy="12" r="9.5" fill="currentColor" opacity="0.22" />
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`shrink-0 ${className}`}>
+      <rect x="3.5" y="5" width="17" height="15.5" rx="4" stroke="currentColor" strokeWidth="2" />
+      <path d="M3.5 10h17M8 3.2v3.3M16 3.2v3.3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <circle cx="9" cy="14.75" r="1.25" fill="currentColor" />
+      <circle cx="14.5" cy="14.75" r="1.25" fill="currentColor" opacity="0.55" />
+    </svg>
+  );
+}
+
+function UiAndroidIcon({ className = '' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`shrink-0 ${className}`}>
       <path
-        d="M12 6.75a1.1 1.1 0 0 1 1.1 1.1v5.6l2.05-2.05a1.1 1.1 0 1 1 1.55 1.56l-3.92 3.92a1.1 1.1 0 0 1-1.56 0l-3.92-3.92a1.1 1.1 0 1 1 1.56-1.56l2.04 2.05v-5.6a1.1 1.1 0 0 1 1.1-1.1Z"
+        d="M7.6 7.5 5.9 5m10.5 2.5L18.1 5"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <path
+        d="M4.5 14.2a7.5 7.5 0 0 1 15 0v2.1a1.7 1.7 0 0 1-1.7 1.7H6.2a1.7 1.7 0 0 1-1.7-1.7v-2.1Z"
         fill="currentColor"
+        opacity="0.2"
+        stroke="currentColor"
+        strokeWidth="1.9"
+      />
+      <circle cx="9.4" cy="13.2" r="1.15" fill="currentColor" />
+      <circle cx="14.6" cy="13.2" r="1.15" fill="currentColor" />
+    </svg>
+  );
+}
+
+function UiInstalledIcon({ className = '' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`shrink-0 ${className}`}>
+      <circle cx="12" cy="12" r="9.2" fill="currentColor" opacity="0.18" />
+      <path
+        d="m8.3 12.2 2.4 2.4 5-5.1"
+        stroke="currentColor"
+        strokeWidth="2.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
     </svg>
   );
 }
 
-function MiniDateIcon({ className = '' }: { className?: string }) {
+function UiShieldIcon({ className = '' }: { className?: string }) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={`shrink-0 ${className}`}
-    >
-      <rect x="3" y="4.5" width="18" height="16.5" rx="4" fill="currentColor" opacity="0.22" />
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`shrink-0 ${className}`}>
       <path
-        d="M3 8.5a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4V10H3V8.5Z"
+        d="M12 3.2 5 6.2v5.4c0 4.4 2.9 8.1 7 9.2 4.1-1.1 7-4.8 7-9.2V6.2l-7-3Z"
         fill="currentColor"
-        opacity="0.92"
+        opacity="0.15"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinejoin="round"
       />
-      <rect x="7.4" y="2.2" width="2.2" height="4" rx="1.1" fill="currentColor" />
-      <rect x="14.4" y="2.2" width="2.2" height="4" rx="1.1" fill="currentColor" />
-      <circle cx="8" cy="15" r="1.45" fill="currentColor" />
-      <circle cx="12" cy="15" r="1.45" fill="currentColor" />
-      <circle cx="16" cy="15" r="1.45" fill="currentColor" opacity="0.6" />
+      <path
+        d="m9.1 12.1 2 2 3.8-3.9"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
 
-function MiniAndroidIcon({ className = '' }: { className?: string }) {
+export type M3BadgeKind =
+  | 'installed'
+  | 'update'
+  | 'age'
+  | 'version'
+  | 'size'
+  | 'downloads'
+  | 'downloaded'
+  | 'date'
+  | 'android'
+  | 'unavailable'
+  | 'neutral';
+
+/** Material Design 3 tonal assistive badge (Installed, PEGI 3, Version, Downloaded, Size, etc.) */
+export function M3Badge({
+  kind,
+  label,
+  className = '',
+}: {
+  kind: M3BadgeKind;
+  label: string;
+  className?: string;
+}) {
+  const styles: Record<M3BadgeKind, string> = {
+    installed:
+      'bg-emerald-500/14 text-emerald-700 dark:bg-emerald-400/18 dark:text-emerald-300 ring-1 ring-inset ring-emerald-600/20 dark:ring-emerald-400/25',
+    downloaded:
+      'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300',
+    update:
+      'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]',
+    age:
+      'bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface)] ring-1 ring-inset ring-[var(--md-outline-variant)]/70',
+    version:
+      'bg-[var(--md-tertiary-container)]/75 text-[var(--md-on-tertiary-container)]',
+    size:
+      'bg-[var(--md-secondary-container)]/85 text-[var(--md-on-secondary-container)]',
+    downloads:
+      'bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)]',
+    date:
+      'bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)]',
+    android:
+      'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/16 dark:text-emerald-300',
+    unavailable:
+      'bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] ring-1 ring-inset ring-[var(--md-outline-variant)]/50',
+    neutral:
+      'bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)]',
+  };
+
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={`shrink-0 ${className}`}
+    <span
+      className={`inline-flex items-center gap-1 rounded-[8px] px-1.5 py-[2px] text-[10.5px] leading-[1.35] font-sans font-semibold tracking-[0.01em] whitespace-nowrap tabular-nums ${styles[kind]} ${className}`}
     >
-      <path
-        d="M7.8 6.4 6.1 4.1a.9.9 0 1 1 1.44-1.08l1.94 2.58a8.9 8.9 0 0 1 5.04 0l1.94-2.58a.9.9 0 1 1 1.44 1.08l-1.7 2.3A8.2 8.2 0 0 1 20.5 13.8V16a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-2.2a8.2 8.2 0 0 1 4.3-7.4Z"
-        fill="currentColor"
-        opacity="0.28"
-      />
-      <path
-        d="M12 6.8c-3.87 0-7 2.95-7 6.6v1.1h14v-1.1c0-3.65-3.13-6.6-7-6.6Z"
-        fill="currentColor"
-      />
-      <circle cx="9.2" cy="11.6" r="1.15" fill="white" />
-      <circle cx="14.8" cy="11.6" r="1.15" fill="white" />
-    </svg>
+      {kind === 'installed' || kind === 'downloaded' ? (
+        <UiInstalledIcon className="w-[12px] h-[12px]" />
+      ) : kind === 'version' || kind === 'update' ? (
+        <UiVersionIcon className="w-[12px] h-[12px]" />
+      ) : kind === 'size' ? (
+        <UiSizeIcon className="w-[12px] h-[12px]" />
+      ) : kind === 'downloads' ? (
+        <UiDownloadIcon className="w-[12px] h-[12px]" />
+      ) : kind === 'age' ? (
+        <UiShieldIcon className="w-[12px] h-[12px]" />
+      ) : kind === 'android' ? (
+        <UiAndroidIcon className="w-[12px] h-[12px]" />
+      ) : kind === 'date' ? (
+        <UiDateIcon className="w-[12px] h-[12px]" />
+      ) : null}
+      <span>{label}</span>
+    </span>
   );
 }
 
@@ -358,34 +438,25 @@ export function MetaItem({
   className?: string;
   iconClassName?: string;
 }) {
-  const defaultTint =
-    kind === 'version'
-      ? 'text-violet-600 dark:text-violet-400'
-      : kind === 'size'
-      ? 'text-sky-600 dark:text-sky-400'
-      : kind === 'downloads'
-      ? 'text-emerald-600 dark:text-emerald-400'
-      : kind === 'android'
-      ? 'text-emerald-600 dark:text-emerald-400'
-      : 'text-amber-600 dark:text-amber-400';
-
   const hasSizeOverride = /\bw-/.test(iconClassName);
-  const iconCls = `${hasSizeOverride ? '' : 'w-[15px] h-[15px] '}${iconClassName || defaultTint}`;
+  const iconCls = `${hasSizeOverride ? '' : 'w-[13.5px] h-[13.5px] '}${
+    iconClassName || 'text-[var(--md-on-surface-variant)]/85'
+  }`;
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 whitespace-nowrap font-sans font-medium tracking-[-0.005em] ${className}`}
+      className={`inline-flex items-center gap-1 whitespace-nowrap font-sans font-medium tracking-[-0.005em] ${className}`}
     >
       {kind === 'version' ? (
-        <MiniVersionIcon className={iconCls} />
+        <UiVersionIcon className={iconCls} />
       ) : kind === 'size' ? (
-        <MiniSizeIcon className={iconCls} />
+        <UiSizeIcon className={iconCls} />
       ) : kind === 'downloads' ? (
-        <MiniDownloadIcon className={iconCls} />
+        <UiDownloadIcon className={iconCls} />
       ) : kind === 'android' ? (
-        <MiniAndroidIcon className={iconCls} />
+        <UiAndroidIcon className={iconCls} />
       ) : (
-        <MiniDateIcon className={iconCls} />
+        <UiDateIcon className={iconCls} />
       )}
       <span className="tabular-nums">{value}</span>
     </span>

@@ -9,11 +9,17 @@ export interface BuildShelfNativeBridge {
 
 declare global {
   interface Window {
+    StudioStoreNative?: BuildShelfNativeBridge;
     BuildShelfNative?: BuildShelfNativeBridge;
   }
 }
 
 export const NATIVE_INSTALLED_APPS_EVENT = 'buildshelf:installed-apps';
+
+function getNativeBridge(): BuildShelfNativeBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return window.StudioStoreNative || window.BuildShelfNative;
+}
 
 export type InstalledAppsMap = Record<string, boolean>;
 export type InstalledVersionsMap = Record<string, string>;
@@ -80,8 +86,7 @@ export function normalizeInstalledVersionsMap(raw: unknown): InstalledVersionsMa
 
 /** True when running inside the Android WebView wrapper exposing `window.BuildShelfNative`. */
 export function hasNativeAppDetector(): boolean {
-  if (typeof window === 'undefined') return false;
-  const bridge = window.BuildShelfNative;
+  const bridge = getNativeBridge();
   return Boolean(
     bridge &&
       (typeof bridge.scanInstalledPackages === 'function' ||
@@ -94,8 +99,7 @@ export function hasNativeAppDetector(): boolean {
 
 /** Ask the Android WebView bridge to open an installed package directly. */
 export function launchNativeApp(packageName: string): boolean {
-  if (typeof window === 'undefined') return false;
-  const bridge = window.BuildShelfNative;
+  const bridge = getNativeBridge();
   if (!bridge || typeof bridge.openApp !== 'function') return false;
   const pkg = packageName.trim().toLowerCase();
   if (!SAFE_PKG_REGEX.test(pkg)) return false;
@@ -118,7 +122,7 @@ export interface NativeScanResult {
 export function requestNativeInstalledScan(packageNames: string[]): NativeScanResult {
   const empty: NativeScanResult = { installed: {}, versions: {} };
   if (typeof window === 'undefined') return empty;
-  const bridge = window.BuildShelfNative;
+  const bridge = getNativeBridge();
   if (!bridge) return empty;
 
   const cleaned = Array.from(

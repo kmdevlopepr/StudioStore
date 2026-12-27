@@ -503,7 +503,7 @@ export function DownloadsPage({
               Remove download record?
             </h3>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-              This removes <strong>{confirmDelete.fileName}</strong> from your BuildShelf download
+              This removes <strong>{confirmDelete.fileName}</strong> from your Studio Store download
               history. If your device saved a local copy in Downloads, delete that file separately
               from your Files app.
             </p>
@@ -544,7 +544,7 @@ export function DownloadsPage({
               Clear completed history?
             </h3>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-              All {completedItems.length} completed entries will be cleared from BuildShelf. Files
+              All {completedItems.length} completed entries will be cleared from Studio Store. Files
               already saved to your device storage remain untouched.
             </p>
             <div className="mt-5 flex justify-end gap-2">

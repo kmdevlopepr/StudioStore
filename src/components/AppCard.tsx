@@ -15,9 +15,11 @@ import { getAppListingCategory } from '../utils/countryAvailability.ts';
 import { AppIconTile } from './AppIconTile.tsx';
 import {
   LISTING_CATEGORY_VISUALS,
+  M3Badge,
   SectionIconBadge,
   formatDownloads,
   MetaItem,
+  type M3Tone,
 } from './StoreIcons.tsx';
 import { useLanguage } from '../i18n.tsx';
 
@@ -53,7 +55,7 @@ export function AppCard({ app, onOpen }: AppCardProps) {
         kind="size"
         value={app.fileSize}
         className="mt-0.5 text-[11px] text-[var(--md-on-surface-variant)] truncate w-full"
-        iconClassName="w-[13px] h-[13px] text-sky-600 dark:text-sky-400"
+        iconClassName="w-[12.5px] h-[12.5px] text-[var(--md-on-surface-variant)]/80"
       />
     </button>
   );
@@ -395,7 +397,7 @@ export function AppCarouselBanner({
 export function AppGroupedShelf({
   title,
   icon: Icon,
-  accentGradient,
+  tone = 'primary',
   apps,
   onOpenApp,
   onQuickDownload,
@@ -404,7 +406,7 @@ export function AppGroupedShelf({
 }: {
   title: string;
   icon?: LucideIcon;
-  accentGradient?: string;
+  tone?: M3Tone;
   apps: StoreApp[];
   onOpenApp: (app: StoreApp) => void;
   onQuickDownload: (app: StoreApp) => void;
@@ -423,7 +425,7 @@ export function AppGroupedShelf({
     <section className="space-y-3.5">
       <div className="flex items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
         <div className="flex items-center gap-2.5 min-w-0">
-          {Icon && <SectionIconBadge icon={Icon} gradient={accentGradient} />}
+          {Icon && <SectionIconBadge icon={Icon} tone={tone} />}
           <h2 className="font-display text-[17.5px] sm:text-[18.5px] font-bold tracking-[-0.015em] text-[var(--md-on-surface)] truncate">
             {title}
           </h2>
@@ -444,13 +446,14 @@ export function AppGroupedShelf({
         {columns.map((col, colIdx) => (
           <div
             key={colIdx}
-            className="w-[85vw] max-w-[360px] xl:w-auto xl:max-w-none shrink-0 snap-start rounded-[28px] bg-[var(--md-surface-container)] divide-y divide-[var(--md-outline-variant)]/25 overflow-hidden"
+            className="w-[86vw] max-w-[380px] xl:w-auto xl:max-w-none shrink-0 snap-start rounded-[28px] bg-[var(--md-surface-container)] divide-y divide-[var(--md-outline-variant)]/25 overflow-hidden"
           >
             {col.map((app) => {
               const listingCat = getAppListingCategory(app);
               const catVisual = LISTING_CATEGORY_VISUALS[listingCat] || LISTING_CATEGORY_VISUALS.apps;
-              const CatIcon = catVisual.icon;
               const catLabel = isRtl ? catVisual.labelAr : catVisual.label;
+              const isInstalled = Boolean(installedMap?.[getAppPackageName(app)]);
+              const ageBadge = `${app.ageRatingSystem || 'PEGI'} ${app.ageRatingValue || '3'}`;
               return (
                 <div
                   key={app.id}
@@ -472,24 +475,19 @@ export function AppGroupedShelf({
                     coverPreset={app.coverPreset}
                     sizeClass="w-[54px] h-[54px]"
                   />
-                  <div className="min-w-0 flex-1">
-                    <p className="font-display text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--md-on-surface)] truncate">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="font-display text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--md-on-surface)] truncate leading-snug">
                       {app.title}
                     </p>
-                    <div className="mt-1 flex items-center gap-3 text-[11.5px] font-sans font-medium text-[var(--md-on-surface-variant)]">
-                      <span className="inline-flex items-center gap-1.5 truncate">
-                        <span
-                          className={`inline-flex w-[17px] h-[17px] rounded-[5px] items-center justify-center shrink-0 ${catVisual.softBg} ${catVisual.accentText}`}
-                        >
-                          <CatIcon className="w-[11px] h-[11px]" strokeWidth={2.4} />
-                        </span>
-                        <span className="truncate">{catLabel}</span>
-                      </span>
-                      <MetaItem kind="size" value={app.fileSize} />
-                    </div>
-                    <div className="mt-1 flex items-center gap-3 text-[11.5px] font-sans font-medium text-[var(--md-on-surface-variant)]/90">
-                      <MetaItem kind="version" value={`v${app.currentVersion}`} />
-                      <MetaItem kind="downloads" value={formatDownloads(app.downloadCount)} />
+                    <p className="text-[11px] font-medium text-[var(--md-on-surface-variant)] truncate">
+                      {catLabel}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {isInstalled && <M3Badge kind="installed" label={t.installedBadge} />}
+                      <M3Badge kind="version" label={`v${app.currentVersion}`} />
+                      <M3Badge kind="size" label={app.fileSize} />
+                      <M3Badge kind="age" label={ageBadge} />
+                      <M3Badge kind="downloads" label={formatDownloads(app.downloadCount)} />
                     </div>
                   </div>
                   <button
@@ -520,14 +518,14 @@ export function AppGroupedShelf({
 export function AppShelf({
   title,
   icon: Icon,
-  accentGradient,
+  tone = 'primary',
   apps,
   onOpenApp,
   onSeeAll,
 }: {
   title: string;
   icon?: LucideIcon;
-  accentGradient?: string;
+  tone?: M3Tone;
   apps: StoreApp[];
   onOpenApp: (app: StoreApp) => void;
   onSeeAll?: () => void;
@@ -538,7 +536,7 @@ export function AppShelf({
     <section className="space-y-3.5">
       <div className="flex items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
         <div className="flex items-center gap-2.5 min-w-0">
-          {Icon && <SectionIconBadge icon={Icon} gradient={accentGradient} />}
+          {Icon && <SectionIconBadge icon={Icon} tone={tone} />}
           <h2 className="font-display text-[17.5px] sm:text-[18.5px] font-bold tracking-[-0.015em] text-[var(--md-on-surface)] truncate">
             {title}
           </h2>
@@ -581,7 +579,6 @@ export function AppChartRow({
   const { isRtl, t } = useLanguage();
   const listingCat = getAppListingCategory(app);
   const catVisual = LISTING_CATEGORY_VISUALS[listingCat] || LISTING_CATEGORY_VISUALS.apps;
-  const CatIcon = catVisual.icon;
   const catLabel = isRtl ? catVisual.labelAr : catVisual.label;
 
   const rankBadge =
@@ -620,22 +617,19 @@ export function AppChartRow({
         sizeClass="w-14 h-14"
       />
 
-      <div className="min-w-0 flex-1">
-        <h3 className="font-display text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--md-on-surface)] truncate">
+      <div className="min-w-0 flex-1 space-y-1">
+        <h3 className="font-display text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--md-on-surface)] truncate leading-snug">
           {app.title}
         </h3>
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] font-sans font-medium text-[var(--md-on-surface-variant)]">
-          <span className="inline-flex items-center gap-1.5">
-            <span
-              className={`inline-flex w-[17px] h-[17px] rounded-[5px] items-center justify-center shrink-0 ${catVisual.softBg} ${catVisual.accentText}`}
-            >
-              <CatIcon className="w-[11px] h-[11px]" strokeWidth={2.4} />
-            </span>
-            {catLabel}
-          </span>
-          <MetaItem kind="version" value={`v${app.currentVersion}`} />
-          <MetaItem kind="size" value={app.fileSize} />
-          <MetaItem kind="downloads" value={formatDownloads(app.downloadCount)} className="hidden sm:inline-flex" />
+        <p className="text-[11px] font-medium text-[var(--md-on-surface-variant)] truncate">
+          {catLabel}
+        </p>
+        <div className="flex flex-wrap items-center gap-1">
+          {isInstalled && <M3Badge kind="installed" label={t.installedBadge} />}
+          <M3Badge kind="version" label={`v${app.currentVersion}`} />
+          <M3Badge kind="size" label={app.fileSize} />
+          <M3Badge kind="age" label={`${app.ageRatingSystem || 'PEGI'} ${app.ageRatingValue || '3'}`} />
+          <M3Badge kind="downloads" label={formatDownloads(app.downloadCount)} className="hidden sm:inline-flex" />
         </div>
       </div>
 
@@ -728,10 +722,12 @@ export function AppUpdateRow({
                 </span>
               )}
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] font-sans font-medium text-[var(--md-on-surface-variant)]">
-              <MetaItem kind="version" value={`v${app.currentVersion}`} iconClassName="text-[var(--md-primary)]" />
-              <MetaItem kind="size" value={app.fileSize} />
-              <MetaItem kind="date" value={app.releaseDate} />
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              {hasUpdate && <M3Badge kind="update" label={t.updateAvailable} />}
+              {!hasUpdate && isUpToDate && <M3Badge kind="installed" label={t.installedBadge} />}
+              <M3Badge kind="version" label={`v${app.currentVersion}`} />
+              <M3Badge kind="size" label={app.fileSize} />
+              <M3Badge kind="date" label={app.releaseDate} />
             </div>
           </div>
           <button
@@ -863,9 +859,10 @@ export function AppBannerCard({ app, onOpen, onQuickDownload }: AppCardProps) {
         <p className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
           {app.title}
         </p>
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] text-[var(--md-on-surface-variant)]">
-          <MetaItem kind="version" value={`v${app.currentVersion}`} />
-          <MetaItem kind="size" value={app.fileSize} />
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          <M3Badge kind="version" label={`v${app.currentVersion}`} />
+          <M3Badge kind="size" label={app.fileSize} />
+          <M3Badge kind="age" label={`${app.ageRatingSystem || 'PEGI'} ${app.ageRatingValue || '3'}`} />
         </div>
       </div>
       <button

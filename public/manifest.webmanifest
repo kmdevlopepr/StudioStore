@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "BuildShelf — Android APK Store",
-  "short_name": "BuildShelf",
+  "name": "Studio Store — Android APK Store",
+  "short_name": "Studio Store",
   "description": "Discover and download Android APKs for apps, tools, and games with version histories and SHA-256 verification.",
   "start_url": "./",
   "scope": "./",

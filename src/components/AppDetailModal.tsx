@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
   ArrowLeft,
   Bookmark,
@@ -29,6 +28,7 @@ import {
   type Release,
   type ReportReason,
   type StoreApp,
+  type StoreUser,
 } from '../types.ts';
 import {
   deleteAppReview,
@@ -38,9 +38,9 @@ import {
   submitAppReport,
   submitReviewReport,
 } from '../services/storeService.ts';
-import { getReadableErrorMessage } from '../firebase.ts';
+import { getReadableErrorMessage } from '../utils/errors.ts';
 import { SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
-import { formatDownloads } from './StoreIcons.tsx';
+import { formatDownloads, M3Badge } from './StoreIcons.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
 import { isSafeGithubUrl } from '../utils/sqlExport.ts';
 import { getAppPackageName, type DeviceUpdateMatch } from '../utils/deviceUpdates.ts';
@@ -58,7 +58,7 @@ interface AppDetailModalProps {
   deviceMatch?: DeviceUpdateMatch;
   isNativeInstalled?: boolean;
   onOpenNativeApp?: (app: StoreApp) => void;
-  user: User | null;
+  user: StoreUser | null;
   onSignIn: () => void;
   hasEarnedDiamonds?: boolean;
   onSearchTag?: (tag: string) => void;
@@ -415,6 +415,23 @@ export function AppDetailModal({
               {app.tagline}
             </p>
 
+            {/* Material Design 3 Tonal Badges */}
+            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+              {!availability.available && (
+                <M3Badge kind="unavailable" label={availability.badge} />
+              )}
+              {availability.available && hasUpdate && (
+                <M3Badge kind="update" label={t.updateAvailable} />
+              )}
+              {availability.available && !hasUpdate && isUpToDate && (
+                <M3Badge kind="installed" label={t.installedBadge} />
+              )}
+              <M3Badge kind="age" label={ageLabel} />
+              <M3Badge kind="version" label={`v${app.currentVersion}`} />
+              <M3Badge kind="size" label={app.fileSize} />
+              <M3Badge kind="downloads" label={formatDownloads(app.downloadCount)} />
+            </div>
+
             {/* Primary Actions */}
             <div className="mt-4 flex flex-wrap items-center gap-2.5">
               {!availability.available ? (
@@ -560,9 +577,7 @@ export function AppDetailModal({
             </span>
           </div>
           <div className="flex flex-col items-center justify-center border-t border-[var(--md-outline-variant)]/30 px-3 py-4 text-center sm:border-t-0">
-            <span className="inline-flex h-6 items-center rounded-md border border-[var(--md-on-surface-variant)]/40 px-2 text-xs font-bold text-[var(--md-on-surface)]">
-              {ageLabel}
-            </span>
+            <M3Badge kind="age" label={ageLabel} className="px-2.5 py-1 text-xs" />
             <span className="mt-1 text-[11px] text-[var(--md-on-surface-variant)]">
               {t.ageRating}
             </span>

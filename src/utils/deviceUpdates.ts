@@ -429,9 +429,9 @@ export function buildDetectAppsShellScript(
   const pkgList = packageNames.slice(0, 120).join(' ');
 
   return `#!/usr/bin/env sh
-# BuildShelf Android App Version Detector
+# Studio Store Android App Version Detector
 # Scans installed packages on your phone and generates a sync link
-# or JSON file you can import inside the BuildShelf Updates tab.
+# or JSON file you can import inside the Studio Store Updates tab.
 #
 # Works with:
 #   - ADB shell (from computer or wireless debugging): sh detect-apps.sh
@@ -439,7 +439,7 @@ export function buildDetectAppsShellScript(
 
 STORE_URL="${cleanUrl}"
 FILTER_PKGS="${pkgList}"
-OUT_FILE="buildshelf-scan.json"
+OUT_FILE="studiostore-scan.json"
 
 detect_pkgs() {
   if [ -n "$FILTER_PKGS" ]; then
@@ -462,7 +462,7 @@ detect_pkgs() {
 RESULTS=$(detect_pkgs)
 
 if [ -z "$RESULTS" ]; then
-  echo "No matching BuildShelf apps detected on this device."
+  echo "No matching Studio Store apps detected on this device."
   exit 0
 fi
 
