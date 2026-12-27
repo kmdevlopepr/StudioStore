@@ -5,8 +5,10 @@ import {
   getHasOwnerAccount,
   registerLocalAccount,
   signInLocalAccount,
+  signInWithGoogleAccount,
 } from '../services/storeService.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
+import { useLanguage } from '../i18n.tsx';
 
 interface AuthModalProps {
   open: boolean;
@@ -15,12 +17,14 @@ interface AuthModalProps {
 }
 
 export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
+  const { lang } = useLanguage();
   const [mode, setMode] = useState<'signin' | 'register'>('signin');
   const [hasOwner, setHasOwner] = useState(true);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -37,6 +41,23 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
   }, [open]);
 
   if (!open) return null;
+
+  const isBusy = submitting || googleSubmitting;
+
+  const handleGoogleSignIn = async () => {
+    setError('');
+    setGoogleSubmitting(true);
+    try {
+      const user = await signInWithGoogleAccount();
+      onAuthenticated(user);
+      setPassword('');
+      onClose();
+    } catch (err) {
+      setError(getReadableErrorMessage(err, 'Unable to sign in with Google.'));
+    } finally {
+      setGoogleSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,11 +96,11 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
               id="auth-modal-title"
               className="font-display text-lg font-bold text-[var(--md-on-surface)]"
             >
-              {mode === 'signin' ? 'Sign in to Studio Store' : 'Create local account'}
+              {mode === 'signin' ? 'Sign in to Studio Store' : 'Create account'}
             </h2>
             <p className="text-xs text-[var(--md-on-surface-variant)] mt-0.5 inline-flex items-center gap-1.5">
               <Database className="w-3.5 h-3.5 text-[var(--md-primary)]" />
-              Stored privately in your SQLite database
+              Google Sign-In or local SQLite account
             </p>
           </div>
           <button
@@ -92,14 +113,14 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <div className="p-6 space-y-4">
           {!hasOwner && (
             <div className="p-3.5 rounded-2xl bg-[var(--md-primary-container)]/50 text-[var(--md-on-primary-container)] text-xs leading-relaxed flex items-start gap-2.5">
               <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
               <div>
                 <p className="font-semibold">First-time store owner setup</p>
                 <p className="mt-0.5 opacity-90">
-                  No owner account exists in this SQLite database yet. The first account you create will receive full admin rights (default owner email:{' '}
+                  No owner account exists in this SQLite database yet. The first account you sign in with will receive full admin rights (default owner email:{' '}
                   <button
                     type="button"
                     onClick={() => setEmail(BOOTSTRAP_ADMIN_EMAIL)}
@@ -113,111 +134,159 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
             </div>
           )}
 
-          <div className="grid grid-cols-2 p-1 rounded-full bg-[var(--md-surface-container)]">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('signin');
-                setError('');
-              }}
-              className={`min-h-[36px] rounded-full text-xs font-semibold transition-colors ${
-                mode === 'signin'
-                  ? 'bg-[var(--md-primary)] text-[var(--md-on-primary)]'
-                  : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
-              }`}
-            >
-              Sign in
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('register');
-                setError('');
-              }}
-              className={`min-h-[36px] rounded-full text-xs font-semibold transition-colors ${
-                mode === 'register'
-                  ? 'bg-[var(--md-primary)] text-[var(--md-on-primary)]'
-                  : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
-              }`}
-            >
-              Create account
-            </button>
+          <button
+            type="button"
+            onClick={handleGoogleSignIn}
+            disabled={isBusy}
+            className="w-full min-h-[46px] px-4 rounded-full bg-[var(--md-surface-container-high)] hover:bg-[var(--md-surface-container-highest)] border border-[var(--md-outline-variant)]/45 text-[var(--md-on-surface)] text-sm font-semibold flex items-center justify-center gap-3 transition-colors disabled:opacity-60"
+          >
+            <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="#4285F4"
+                d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+              />
+              <path
+                fill="#34A853"
+                d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+              />
+            </svg>
+            <span>
+              {googleSubmitting
+                ? lang === 'ar'
+                  ? 'جارٍ الاتصال بـ Google...'
+                  : 'Connecting to Google...'
+                : lang === 'ar'
+                ? 'المتابعة باستخدام Google'
+                : 'Continue with Google'}
+            </span>
+          </button>
+
+          <div className="flex items-center gap-3 text-[11px] font-medium text-[var(--md-on-surface-variant)]">
+            <span className="h-px flex-1 bg-[var(--md-outline-variant)]/35" />
+            <span>or continue with email</span>
+            <span className="h-px flex-1 bg-[var(--md-outline-variant)]/35" />
           </div>
 
-          {mode === 'register' && (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="grid grid-cols-2 p-1 rounded-full bg-[var(--md-surface-container)]">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => {
+                  setMode('signin');
+                  setError('');
+                }}
+                className={`min-h-[36px] rounded-full text-xs font-semibold transition-colors ${
+                  mode === 'signin'
+                    ? 'bg-[var(--md-primary)] text-[var(--md-on-primary)]'
+                    : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
+                }`}
+              >
+                Sign in
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => {
+                  setMode('register');
+                  setError('');
+                }}
+                className={`min-h-[36px] rounded-full text-xs font-semibold transition-colors ${
+                  mode === 'register'
+                    ? 'bg-[var(--md-primary)] text-[var(--md-on-primary)]'
+                    : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
+                }`}
+              >
+                Create account
+              </button>
+            </div>
+
+            {mode === 'register' && (
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-[var(--md-on-surface)]">Display name</span>
+                <div className="relative">
+                  <User className="w-4 h-4 text-[var(--md-on-surface-variant)] absolute start-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder="Your name or studio"
+                    disabled={isBusy}
+                    required
+                    className="w-full min-h-[44px] ps-10 pe-4 rounded-2xl bg-[var(--md-surface-container)] text-sm text-[var(--md-on-surface)] placeholder:text-[var(--md-on-surface-variant)]/60 outline-none focus:ring-2 focus:ring-[var(--md-primary)]"
+                  />
+                </div>
+              </label>
+            )}
+
             <label className="block space-y-1.5">
-              <span className="text-xs font-semibold text-[var(--md-on-surface)]">Display name</span>
+              <span className="text-xs font-semibold text-[var(--md-on-surface)]">Email address</span>
               <div className="relative">
-                <User className="w-4 h-4 text-[var(--md-on-surface-variant)] absolute start-3.5 top-1/2 -translate-y-1/2" />
+                <Mail className="w-4 h-4 text-[var(--md-on-surface-variant)] absolute start-3.5 top-1/2 -translate-y-1/2" />
                 <input
-                  type="text"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="Your name or studio"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  autoComplete="email"
+                  disabled={isBusy}
                   required
                   className="w-full min-h-[44px] ps-10 pe-4 rounded-2xl bg-[var(--md-surface-container)] text-sm text-[var(--md-on-surface)] placeholder:text-[var(--md-on-surface-variant)]/60 outline-none focus:ring-2 focus:ring-[var(--md-primary)]"
                 />
               </div>
             </label>
-          )}
 
-          <label className="block space-y-1.5">
-            <span className="text-xs font-semibold text-[var(--md-on-surface)]">Email address</span>
-            <div className="relative">
-              <Mail className="w-4 h-4 text-[var(--md-on-surface-variant)] absolute start-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                autoComplete="email"
-                required
-                className="w-full min-h-[44px] ps-10 pe-4 rounded-2xl bg-[var(--md-surface-container)] text-sm text-[var(--md-on-surface)] placeholder:text-[var(--md-on-surface-variant)]/60 outline-none focus:ring-2 focus:ring-[var(--md-primary)]"
-              />
-            </div>
-          </label>
+            <label className="block space-y-1.5">
+              <span className="text-xs font-semibold text-[var(--md-on-surface)]">Password</span>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-[var(--md-on-surface-variant)] absolute start-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={mode === 'register' ? 'Minimum 6 characters' : 'Enter your password'}
+                  autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                  minLength={mode === 'register' ? 6 : 1}
+                  disabled={isBusy}
+                  required
+                  className="w-full min-h-[44px] ps-10 pe-4 rounded-2xl bg-[var(--md-surface-container)] text-sm text-[var(--md-on-surface)] placeholder:text-[var(--md-on-surface-variant)]/60 outline-none focus:ring-2 focus:ring-[var(--md-primary)]"
+                />
+              </div>
+            </label>
 
-          <label className="block space-y-1.5">
-            <span className="text-xs font-semibold text-[var(--md-on-surface)]">Password</span>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-[var(--md-on-surface-variant)] absolute start-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={mode === 'register' ? 'Minimum 6 characters' : 'Enter your password'}
-                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-                minLength={mode === 'register' ? 6 : 1}
-                required
-                className="w-full min-h-[44px] ps-10 pe-4 rounded-2xl bg-[var(--md-surface-container)] text-sm text-[var(--md-on-surface)] placeholder:text-[var(--md-on-surface-variant)]/60 outline-none focus:ring-2 focus:ring-[var(--md-primary)]"
-              />
-            </div>
-          </label>
+            {error && (
+              <p className="px-3.5 py-2.5 rounded-2xl bg-red-500/12 text-red-700 dark:text-red-300 text-xs font-medium">
+                {error}
+              </p>
+            )}
 
-          {error && (
-            <p className="px-3.5 py-2.5 rounded-2xl bg-red-500/12 text-red-700 dark:text-red-300 text-xs font-medium">
-              {error}
+            <button
+              type="submit"
+              disabled={isBusy}
+              className="w-full min-h-[46px] rounded-full bg-[var(--md-primary)] hover:opacity-92 text-[var(--md-on-primary)] text-sm font-semibold transition-all disabled:opacity-60"
+            >
+              {submitting
+                ? 'Please wait...'
+                : mode === 'signin'
+                ? 'Sign in'
+                : hasOwner
+                ? 'Create account'
+                : 'Create owner account'}
+            </button>
+
+            <p className="text-[11px] text-center text-[var(--md-on-surface-variant)] leading-relaxed">
+              Google Sign-In uses Firebase Authentication; local passwords are salted and hashed with PBKDF2-SHA-256 directly in SQLite.
             </p>
-          )}
-
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full min-h-[46px] rounded-full bg-[var(--md-primary)] hover:opacity-92 text-[var(--md-on-primary)] text-sm font-semibold transition-all disabled:opacity-60"
-          >
-            {submitting
-              ? 'Please wait...'
-              : mode === 'signin'
-              ? 'Sign in'
-              : hasOwner
-              ? 'Create account'
-              : 'Create owner account'}
-          </button>
-
-          <p className="text-[11px] text-center text-[var(--md-on-surface-variant)] leading-relaxed">
-            Passwords are salted and hashed with PBKDF2-SHA-256 directly in your browser. Zero external servers or API keys required.
-          </p>
-        </form>
+          </form>
+        </div>
       </div>
     </div>
   );

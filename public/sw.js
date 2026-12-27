@@ -1,9 +1,10 @@
-const CACHE_NAME = 'studiostore-shell-v3';
+const CACHE_NAME = 'studiostore-shell-v4';
 const SHELL_KEY = './index.html';
 const SHELL_ASSETS = [
   SHELL_KEY,
   './manifest.webmanifest',
   './sql-wasm.wasm',
+  './sql-wasm-browser.wasm',
   './assets/aistudio/file_00000000543091f4be1f8ba78135b8b9_4a550a3b.png',
   './assets/aistudio/file_00000000407891f48a57169dc739bd7a_302ecd4b.png',
 ];

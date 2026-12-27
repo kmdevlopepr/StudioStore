@@ -46,8 +46,12 @@ import { SHOWCASE_APPS, SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
 import { compareVersions } from '../utils/deviceUpdates.ts';
 import { buildDiamondClaimId } from '../utils/diamonds.ts';
 import { normalizeCountriesList } from '../utils/countryAvailability.ts';
+import { signInWithGoogle, signOutUser } from '../firebase.ts';
 
 const SESSION_STORAGE_KEY = 'studiostore-session-v1';
+const SESSION_PROVIDER_KEY = 'studiostore-session-provider-v1';
+
+export type SessionProvider = 'local' | 'google';
 
 function sanitizeString(value: string, maxLen: number): string {
   return value.trim().slice(0, maxLen);
@@ -67,15 +71,24 @@ function sanitizeTags(tags: string[]): string[] {
   return clean;
 }
 
+function isAllowedImageUrl(raw: string, allowEmpty: boolean): boolean {
+  const s = raw.trim();
+  if (!s) return allowEmpty;
+  if (s.length <= FIELD_LIMITS.coverDataUrlMax && FIELD_PATTERNS.safeCoverDataUrl.test(s)) {
+    return true;
+  }
+  if (s.length <= FIELD_LIMITS.urlMax && !s.includes('..') && FIELD_PATTERNS.httpOrEmpty.test(s)) {
+    return true;
+  }
+  return false;
+}
+
 function sanitizeScreenshots(shots: string[]): string[] {
   const clean: string[] = [];
   for (const raw of shots) {
     const s = raw.trim();
     if (!s) continue;
-    const validHttp = s.length <= FIELD_LIMITS.urlMax && FIELD_PATTERNS.httpOrEmpty.test(s);
-    const validData =
-      s.length <= FIELD_LIMITS.coverDataUrlMax && FIELD_PATTERNS.safeCoverDataUrl.test(s);
-    if (validHttp || validData) {
+    if (isAllowedImageUrl(s, false)) {
       clean.push(s);
     }
     if (clean.length >= FIELD_LIMITS.screenshotsCountMax) break;
@@ -95,12 +108,7 @@ function sanitizeTrendingItems(raw: unknown): NonNullable<StoreConfig['trendingI
     const title = sanitizeString(String(rec.title ?? ''), FIELD_LIMITS.trendingTitleMax);
     if (!title) continue;
     const rawImg = typeof rec.imageUrl === 'string' ? rec.imageUrl.trim() : '';
-    const isAllowedImg =
-      rawImg === '' ||
-      (rawImg.length <= FIELD_LIMITS.urlMax && FIELD_PATTERNS.httpOrEmpty.test(rawImg)) ||
-      (rawImg.length >= 24 &&
-        rawImg.length <= FIELD_LIMITS.coverDataUrlMax &&
-        FIELD_PATTERNS.safeCoverDataUrl.test(rawImg));
+    const isAllowedImg = isAllowedImageUrl(rawImg, true);
     out.push({
       id,
       eyebrow: sanitizeString(String(rec.eyebrow ?? ''), FIELD_LIMITS.trendingEyebrowMax),
@@ -252,7 +260,7 @@ function rowToStoreUser(row: Record<string, SqlValue>): StoreUser {
 }
 
 // ---------------------------------------------------------
-// Local SQLite Authentication (Zero external dependencies)
+// SQLite & Google Authentication
 // ---------------------------------------------------------
 function readSessionUid(): string | null {
   try {
@@ -262,12 +270,23 @@ function readSessionUid(): string | null {
   }
 }
 
-function writeSessionUid(uid: string | null): void {
+export function getSessionProvider(): SessionProvider | null {
+  try {
+    const val = localStorage.getItem(SESSION_PROVIDER_KEY);
+    return val === 'google' || val === 'local' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionUid(uid: string | null, provider: SessionProvider = 'local'): void {
   try {
     if (uid) {
       localStorage.setItem(SESSION_STORAGE_KEY, uid);
+      localStorage.setItem(SESSION_PROVIDER_KEY, provider);
     } else {
       localStorage.removeItem(SESSION_STORAGE_KEY);
+      localStorage.removeItem(SESSION_PROVIDER_KEY);
     }
   } catch {
     // Ignore storage issues
@@ -351,7 +370,7 @@ export async function registerLocalAccount(
   );
   await persistSqliteDb();
 
-  writeSessionUid(uid);
+  writeSessionUid(uid, 'local');
   return {
     uid,
     email: cleanEmail,
@@ -379,21 +398,109 @@ export async function signInLocalAccount(
   if (!row) {
     throw new Error('No account found for that email. Create an account first.');
   }
-  const ok = await verifyPassword(
-    password,
-    String(row.password_salt || ''),
-    String(row.password_hash || '')
-  );
+  const salt = String(row.password_salt || '');
+  const hash = String(row.password_hash || '');
+  if (salt === 'google' || !hash) {
+    throw new Error('This account uses Google Sign-In. Click "Continue with Google" above.');
+  }
+  const ok = await verifyPassword(password, salt, hash);
   if (!ok) {
     throw new Error('Incorrect password. Please try again.');
   }
   const user = rowToStoreUser(row);
-  writeSessionUid(user.uid);
+  writeSessionUid(user.uid, 'local');
   return user;
+}
+
+export async function syncGoogleUserToSqlite(fbUser: {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+  emailVerified?: boolean;
+}): Promise<StoreUser> {
+  const db = await getSqliteDb();
+  const cleanEmail = (fbUser.email || '').trim().toLowerCase().slice(0, FIELD_LIMITS.emailMax);
+  const fallbackName = cleanEmail ? cleanEmail.split('@')[0] : 'Google User';
+  const cleanName =
+    sanitizeString(fbUser.displayName || fallbackName, FIELD_LIMITS.displayNameMax) || 'Google User';
+  const cleanPhoto = sanitizeString(fbUser.photoURL || '', FIELD_LIMITS.urlMax);
+  const isBootstrapOwner =
+    cleanEmail !== '' && cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  const now = new Date().toISOString();
+
+  let existing = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT uid, email, display_name, photo_url, is_owner FROM users WHERE uid = ?',
+    [fbUser.uid]
+  );
+  if (!existing && cleanEmail) {
+    existing = queryOne<Record<string, SqlValue>>(
+      db,
+      'SELECT uid, email, display_name, photo_url, is_owner FROM users WHERE email = ?',
+      [cleanEmail]
+    );
+  }
+
+  if (existing) {
+    const existingUid = String(existing.uid || fbUser.uid);
+    const nextOwner = Number(existing.is_owner) === 1 || isBootstrapOwner;
+    const nextName = cleanName || String(existing.display_name || 'Google User');
+    const nextPhoto = cleanPhoto || String(existing.photo_url || '');
+    const changed =
+      String(existing.display_name || '') !== nextName ||
+      String(existing.photo_url || '') !== nextPhoto ||
+      (Number(existing.is_owner) === 1) !== nextOwner;
+
+    if (changed) {
+      db.run(
+        'UPDATE users SET display_name = ?, photo_url = ?, is_owner = ?, updated_at = ? WHERE uid = ?',
+        [nextName, nextPhoto, nextOwner ? 1 : 0, now, existingUid]
+      );
+      await persistSqliteDb();
+    }
+
+    writeSessionUid(existingUid, 'google');
+    return {
+      uid: existingUid,
+      email: String(existing.email || cleanEmail),
+      displayName: nextName,
+      photoURL: nextPhoto,
+      emailVerified: fbUser.emailVerified !== false,
+      isOwner: nextOwner,
+    };
+  }
+
+  const ownerExists = await getHasOwnerAccount();
+  const assignOwner = !ownerExists || isBootstrapOwner;
+
+  db.run(
+    `INSERT INTO users (
+      uid, email, display_name, photo_url, password_salt, password_hash, is_owner, created_at, updated_at
+    ) VALUES (?,?,?,?,?,?,?,?,?)`,
+    [fbUser.uid, cleanEmail, cleanName, cleanPhoto, 'google', '', assignOwner ? 1 : 0, now, now]
+  );
+  await persistSqliteDb();
+
+  writeSessionUid(fbUser.uid, 'google');
+  return {
+    uid: fbUser.uid,
+    email: cleanEmail,
+    displayName: cleanName,
+    photoURL: cleanPhoto,
+    emailVerified: fbUser.emailVerified !== false,
+    isOwner: assignOwner,
+  };
+}
+
+export async function signInWithGoogleAccount(): Promise<StoreUser> {
+  const fbUser = await signInWithGoogle();
+  return syncGoogleUserToSqlite(fbUser);
 }
 
 export async function signOutLocalAccount(): Promise<void> {
   writeSessionUid(null);
+  await signOutUser().catch(() => {});
 }
 
 // ---------------------------------------------------------
@@ -444,21 +551,11 @@ export function validateAppForm(input: AppFormInput): string | null {
     return 'GitHub Repo URL must start with https://github.com/ (or stay empty).';
   }
   const coverTrimmed = input.coverUrl.trim();
-  const validCoverHttp =
-    coverTrimmed.length <= FIELD_LIMITS.urlMax && FIELD_PATTERNS.httpOrEmpty.test(coverTrimmed);
-  const validCoverData =
-    coverTrimmed.length <= FIELD_LIMITS.coverDataUrlMax &&
-    FIELD_PATTERNS.safeCoverDataUrl.test(coverTrimmed);
-  if (!validCoverHttp && !validCoverData) {
+  if (!isAllowedImageUrl(coverTrimmed, true)) {
     return 'App icon must be a valid https:// URL, built-in preset, or uploaded PNG/JPEG/WebP image (under 100 KB).';
   }
   const bgTrimmed = (input.featuredBgUrl || '').trim();
-  const validBgHttp =
-    bgTrimmed.length <= FIELD_LIMITS.urlMax && FIELD_PATTERNS.httpOrEmpty.test(bgTrimmed);
-  const validBgData =
-    bgTrimmed.length <= FIELD_LIMITS.coverDataUrlMax &&
-    FIELD_PATTERNS.safeCoverDataUrl.test(bgTrimmed);
-  if (!validBgHttp && !validBgData) {
+  if (!isAllowedImageUrl(bgTrimmed, true)) {
     return 'Featured background must be a valid https:// URL or uploaded PNG/JPEG/WebP image (under 100 KB).';
   }
   if (!FIELD_PATTERNS.sha256.test(input.sha256.trim())) {
@@ -1272,7 +1369,10 @@ export async function reviewDeveloperProfile(
 // ---------------------------------------------------------
 // User Downloads, Bookmarks & Diamonds
 // ---------------------------------------------------------
-export async function recordUserDownload(app: StoreApp, user: StoreUser): Promise<boolean> {
+export async function recordUserDownload(
+  app: StoreApp,
+  user: StoreUser | null
+): Promise<boolean> {
   if (app.isSamplePreview) return false;
   const db = await getSqliteDb();
   const dlId = `${app.id}-${Date.now()}`;
@@ -1283,19 +1383,21 @@ export async function recordUserDownload(app: StoreApp, user: StoreUser): Promis
       'UPDATE apps SET download_count = download_count + 1, updated_at = ? WHERE id = ?',
       [now, app.id]
     );
-    db.run(
-      `INSERT INTO user_downloads (id, app_id, app_title, version, category, user_id, downloaded_at)
-       VALUES (?,?,?,?,?,?,?)`,
-      [
-        dlId,
-        app.id,
-        sanitizeString(app.title, FIELD_LIMITS.titleMax),
-        sanitizeString(app.currentVersion, FIELD_LIMITS.versionMax),
-        app.category,
-        user.uid,
-        now,
-      ]
-    );
+    if (user) {
+      db.run(
+        `INSERT INTO user_downloads (id, app_id, app_title, version, category, user_id, downloaded_at)
+         VALUES (?,?,?,?,?,?,?)`,
+        [
+          dlId,
+          app.id,
+          sanitizeString(app.title, FIELD_LIMITS.titleMax),
+          sanitizeString(app.currentVersion, FIELD_LIMITS.versionMax),
+          app.category,
+          user.uid,
+          now,
+        ]
+      );
+    }
     db.run('COMMIT');
   } catch (err) {
     db.run('ROLLBACK');

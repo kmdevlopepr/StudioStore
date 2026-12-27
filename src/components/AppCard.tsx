@@ -21,6 +21,7 @@ import {
   MetaItem,
   type M3Tone,
 } from './StoreIcons.tsx';
+import { resolveImageUrl } from '../utils/imageUrl.ts';
 import { useLanguage } from '../i18n.tsx';
 
 interface AppCardProps {
@@ -253,7 +254,7 @@ export function AppCarouselBanner({
               >
                 {showBgImage && (
                   <img
-                    src={app.featuredBgUrl}
+                    src={resolveImageUrl(app.featuredBgUrl || '')}
                     alt=""
                     aria-hidden="true"
                     draggable={false}
@@ -795,7 +796,7 @@ export function FeaturedBannerPreview({ app }: { app: StoreApp }) {
     >
       {showBg && (
         <img
-          src={app.featuredBgUrl}
+          src={resolveImageUrl(app.featuredBgUrl || '')}
           alt="Featured banner preview"
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}

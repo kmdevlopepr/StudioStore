@@ -1,10 +1,11 @@
 import type { Release, StoreApp } from '../types.ts';
-import heroShowcaseImg from '../assets/images/hero_showcase_1798281667486.jpg';
-import appNoteStudioImg from '../assets/images/app_note_studio_1798281666896.jpg';
-import toolGitDeckImg from '../assets/images/tool_git_deck_1798281669159.jpg';
-import toolPixelForgeImg from '../assets/images/tool_pixel_forge_1798281668108.jpg';
-import gameDriftCircuitImg from '../assets/images/game_drift_circuit_1798281670159.jpg';
-import gameCitadelTacticsImg from '../assets/images/game_citadel_tactics_1798281668966.jpg';
+
+const heroShowcaseImg = '/src/assets/images/hero_showcase_1798281667486.jpg';
+const appNoteStudioImg = '/src/assets/images/app_note_studio_1798281666896.jpg';
+const toolGitDeckImg = '/src/assets/images/tool_git_deck_1798281669159.jpg';
+const toolPixelForgeImg = '/src/assets/images/tool_pixel_forge_1798281668108.jpg';
+const gameDriftCircuitImg = '/src/assets/images/game_drift_circuit_1798281670159.jpg';
+const gameCitadelTacticsImg = '/src/assets/images/game_citadel_tactics_1798281668966.jpg';
 
 export const HERO_IMAGE_PATH = heroShowcaseImg;
 
@@ -99,7 +100,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     description:
       'Folio Notes is a lightweight Android notebook built for fast writing and offline project planning. Organize journals, code snippets, and checklists directly inside phone storage as plain Markdown with zero trackers, instant search, and clean PDF export.',
     category: 'apps',
-    authorName: 'BuildShelf Studio',
+    authorName: 'Studio Store',
     ownerId: 'showcase',
     currentVersion: '2.4.1',
     releaseDate: '2026-12-22',
@@ -120,7 +121,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     status: 'published',
     downloadCount: 4820,
     changelog: 'Material You dynamic colors, faster full-text search, and Android 15 edge-to-edge fix.',
-    packageName: 'com.buildshelf.folionotes',
+    packageName: 'com.studiostore.folionotes',
     minAndroid: 'Android 9.0+',
     apkArch: 'universal',
     ageRatingSystem: 'PEGI',
@@ -157,7 +158,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     status: 'published',
     downloadCount: 3610,
     changelog: 'One-tap APK hash check, swipe PR actions, and lighter RAM usage.',
-    packageName: 'com.buildshelf.gitdeck',
+    packageName: 'com.studiostore.gitdeck',
     minAndroid: 'Android 8.0+',
     apkArch: 'arm64-v8a',
     ageRatingSystem: 'PEGI',
@@ -194,7 +195,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     status: 'published',
     downloadCount: 9420,
     changelog: 'Added 3 new dawn mountain stages, controller rumble, and smoother gravel physics.',
-    packageName: 'com.buildshelf.alpineapex',
+    packageName: 'com.studiostore.alpineapex',
     minAndroid: 'Android 10+',
     apkArch: 'arm64-v8a',
     ageRatingSystem: 'PEGI',
@@ -230,7 +231,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     status: 'published',
     downloadCount: 6180,
     changelog: 'Smoother pinch zoom, battery saver 30fps toggle, and improved tablet scaling.',
-    packageName: 'com.buildshelf.bastiongrid',
+    packageName: 'com.studiostore.bastiongrid',
     minAndroid: 'Android 9.0+',
     apkArch: 'universal',
     ageRatingSystem: 'PEGI',
@@ -266,7 +267,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     status: 'published',
     downloadCount: 2890,
     changelog: 'Added quick-settings color picker tile and Material 3 export.',
-    packageName: 'com.buildshelf.swatchdial',
+    packageName: 'com.studiostore.swatchdial',
     minAndroid: 'Android 8.0+',
     apkArch: 'universal',
     ageRatingSystem: 'PEGI',

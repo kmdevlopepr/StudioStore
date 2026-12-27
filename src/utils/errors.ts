@@ -27,7 +27,16 @@ export function getReadableErrorMessage(
   if (raw.includes('QuotaExceededError')) {
     return 'Browser storage is full. Export a backup and clear unused downloads.';
   }
-  if (raw.includes('offline') || raw.includes('Failed to fetch')) {
+  if (raw.includes('auth/popup-closed-by-user') || raw.includes('auth/cancelled-popup-request')) {
+    return 'Google sign-in window was closed before finishing.';
+  }
+  if (raw.includes('auth/popup-blocked')) {
+    return 'Pop-up was blocked by your browser. Allow pop-ups for this site and try again.';
+  }
+  if (raw.includes('auth/unauthorized-domain')) {
+    return 'Google sign-in is not yet authorized on this domain. Add it in Firebase Console or sign in with email below.';
+  }
+  if (raw.includes('offline') || raw.includes('Failed to fetch') || raw.includes('auth/network-request-failed')) {
     return 'You appear to be offline or the resource could not be reached.';
   }
   return raw;

@@ -140,11 +140,52 @@ async function fetchRepoSqliteBytes(): Promise<Uint8Array | null> {
   return null;
 }
 
+function isValidWasmBinary(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 8 &&
+    bytes[0] === 0x00 &&
+    bytes[1] === 0x61 &&
+    bytes[2] === 0x73 &&
+    bytes[3] === 0x6d
+  );
+}
+
+async function fetchValidatedWasmBinary(): Promise<ArrayBuffer | undefined> {
+  const candidates = [
+    resolveBaseAssetUrl('sql-wasm-browser.wasm'),
+    resolveBaseAssetUrl('sql-wasm.wasm'),
+    './sql-wasm-browser.wasm',
+    './sql-wasm.wasm',
+  ];
+  for (const url of candidates) {
+    try {
+      const res = await fetch(url, { cache: 'no-cache' });
+      if (!res.ok) continue;
+      const buf = await res.arrayBuffer();
+      if (isValidWasmBinary(new Uint8Array(buf))) {
+        return buf;
+      }
+    } catch {
+      // Try next WASM candidate URL
+    }
+  }
+  return undefined;
+}
+
 async function loadSqlModule(): Promise<SqlJsStatic> {
   if (!sqlModulePromise) {
-    sqlModulePromise = initSqlJs({
-      locateFile: (file: string) => resolveBaseAssetUrl(file),
-    }).catch((err) => {
+    sqlModulePromise = (async () => {
+      const wasmBinary = await fetchValidatedWasmBinary();
+      if (!wasmBinary) {
+        throw new Error(
+          'SQLite WebAssembly runtime could not be loaded. Refresh the page or clear site cache.'
+        );
+      }
+      return initSqlJs({
+        wasmBinary,
+        locateFile: (file: string) => resolveBaseAssetUrl(file),
+      });
+    })().catch((err) => {
       sqlModulePromise = null;
       throw err;
     });

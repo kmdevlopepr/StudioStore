@@ -93,7 +93,7 @@ export function AdminAnalyticsPanel({ apps, hasCloudApps }: AdminAnalyticsPanelP
 
       {!hasCloudApps && (
         <div className="px-4 py-3 rounded-2xl bg-[#FDECEC]/50 dark:bg-[#D91E18]/10 border border-[#D91E18]/20 text-xs text-[#B31410] dark:text-[#FF8A85]">
-          Preview mode — publish your first APK to track live download counts and release history from Firestore.
+          Preview mode — publish your first APK to track live download counts and release history from SQLite.
         </div>
       )}
 

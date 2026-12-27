@@ -43,12 +43,15 @@ import {
   fetchUserDiamonds,
   fetchUserLibrary,
   getCurrentSessionUser,
+  getSessionProvider,
   readCachedPublicApps,
   recordUserDownload,
   signOutLocalAccount,
+  syncGoogleUserToSqlite,
   syncUserProfile,
   toggleBookmark,
 } from './services/storeService.ts';
+import { onFirebaseAuthChanged } from './firebase.ts';
 import {
   awardGuestDiamonds,
   buildDiamondClaimId,
@@ -169,6 +172,8 @@ function StudioStoreApp() {
   const [adminReleaseApp, setAdminReleaseApp] = useState<StoreApp | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const authGenRef = useRef(0);
+  const appliedUidRef = useRef<string | null>(null);
+  const authReadyRef = useRef(false);
   const [lastScanTime, setLastScanTime] = useState<string | null>(() => loadLastScanTime());
   const [nativeAvailable, setNativeAvailable] = useState<boolean>(() => hasNativeAppDetector());
   const [nativeInstalledMap, setNativeInstalledMap] = useState<InstalledAppsMap>({});
@@ -292,6 +297,7 @@ function StudioStoreApp() {
 
   const applyAuthenticatedUser = useCallback(async (currentUser: StoreUser | null) => {
     const gen = ++authGenRef.current;
+    appliedUidRef.current = currentUser?.uid ?? null;
     setUser(currentUser);
     if (currentUser) {
       let access: StaffAccess = NO_STAFF_ACCESS;
@@ -339,20 +345,83 @@ function StudioStoreApp() {
       setDownloadsRewarded(guest.downloadsRewarded);
       setDiamondClaims(guest.claims);
     }
-    if (gen === authGenRef.current) setAuthReady(true);
+    if (gen === authGenRef.current) {
+      authReadyRef.current = true;
+      setAuthReady(true);
+    }
   }, []);
 
   useEffect(() => {
     let active = true;
-    getCurrentSessionUser()
-      .then((sessionUser) => {
-        if (active) return applyAuthenticatedUser(sessionUser);
-      })
-      .catch(() => {
-        if (active) setAuthReady(true);
-      });
+    const provider = getSessionProvider();
+
+    if (provider !== 'google') {
+      getCurrentSessionUser()
+        .then((sessionUser) => {
+          if (active) return applyAuthenticatedUser(sessionUser);
+        })
+        .catch(() => {
+          if (active) {
+            authReadyRef.current = true;
+            setAuthReady(true);
+          }
+        });
+    }
+
+    const fallbackTimer = window.setTimeout(() => {
+      if (active && !authReadyRef.current) {
+        getCurrentSessionUser()
+          .then((sessionUser) => {
+            if (active && !authReadyRef.current) {
+              return applyAuthenticatedUser(sessionUser);
+            }
+          })
+          .catch(() => {
+            if (active) {
+              authReadyRef.current = true;
+              setAuthReady(true);
+            }
+          });
+      }
+    }, 2500);
+
+    const unsubscribe = onFirebaseAuthChanged(async (fbUser) => {
+      if (!active) return;
+      try {
+        if (fbUser) {
+          const synced = await syncGoogleUserToSqlite(fbUser);
+          if (!active) return;
+          if (!authReadyRef.current || appliedUidRef.current !== synced.uid) {
+            await applyAuthenticatedUser(synced);
+          }
+          return;
+        }
+        if (getSessionProvider() === 'google') {
+          await signOutLocalAccount();
+          if (!active) return;
+          if (!authReadyRef.current || appliedUidRef.current !== null) {
+            await applyAuthenticatedUser(null);
+          }
+          return;
+        }
+        const localUser = await getCurrentSessionUser();
+        if (!active) return;
+        const nextUid = localUser?.uid ?? null;
+        if (!authReadyRef.current || appliedUidRef.current !== nextUid) {
+          await applyAuthenticatedUser(localUser);
+        }
+      } catch {
+        if (active) {
+          authReadyRef.current = true;
+          setAuthReady(true);
+        }
+      }
+    });
+
     return () => {
       active = false;
+      window.clearTimeout(fallbackTimer);
+      unsubscribe();
     };
   }, [applyAuthenticatedUser]);
 
@@ -580,7 +649,7 @@ function StudioStoreApp() {
       }
     }
 
-    if (user && !app.isSamplePreview) {
+    if (!app.isSamplePreview) {
       const recorded = await recordUserDownload(app, user);
       if (recorded) {
         setCloudApps((prev) =>
@@ -591,12 +660,14 @@ function StudioStoreApp() {
         setSelectedApp((prev) =>
           prev && prev.id === app.id ? { ...prev, downloadCount: prev.downloadCount + 1 } : prev
         );
-        fetchUserLibrary(user.uid)
-          .then((lib) => {
-            setBookmarks(lib.bookmarks);
-            setDownloads(lib.downloads);
-          })
-          .catch(() => {});
+        if (user) {
+          fetchUserLibrary(user.uid)
+            .then((lib) => {
+              setBookmarks(lib.bookmarks);
+              setDownloads(lib.downloads);
+            })
+            .catch(() => {});
+        }
       }
     }
   };

@@ -5,7 +5,6 @@ import {
   ChevronRight,
   TrendingUp,
 } from 'lucide-react';
-import trendingDefaultBanner from '../assets/images/trending_hero_banner_1798399907160.jpg';
 import type { StoreApp, TrendingItem } from '../types.ts';
 import { getAppPackageName } from '../utils/deviceUpdates.ts';
 import { resolveImageUrl } from '../utils/imageUrl.ts';
@@ -13,7 +12,7 @@ import { useLanguage } from '../i18n.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
 import { M3Badge, SectionIconBadge } from './StoreIcons.tsx';
 
-export { trendingDefaultBanner };
+export const trendingDefaultBanner = '/src/assets/images/trending_hero_banner_1798399907160.jpg';
 
 interface TrendingSectionProps {
   items: TrendingItem[];
@@ -79,7 +78,7 @@ export function TrendingSection({
   const resolvedImg =
     current.imageUrl && !failedImages[current.id]
       ? resolveImageUrl(current.imageUrl)
-      : trendingDefaultBanner;
+      : resolveImageUrl(trendingDefaultBanner);
 
   const handleAction = () => {
     if (linkedApp) {
@@ -202,11 +201,11 @@ export function TrendingSection({
           {/* Bottom row in normal flow: headline, copy, linked app badges, and CTA */}
           <div className="relative z-10 flex flex-col lg:flex-row lg:items-end justify-between gap-5">
             <div className="max-w-2xl min-w-0 space-y-2.5">
-              <h3 className="font-display text-[22px] sm:text-[28px] lg:text-[32px] font-bold tracking-[-0.02em] leading-[1.18] text-white break-words">
+              <h3 className="font-display text-[22px] sm:text-[28px] lg:text-[32px] font-bold tracking-[-0.02em] leading-[1.26] text-white break-words">
                 {current.title}
               </h3>
               {current.subtitle && (
-                <p className="text-[13px] sm:text-sm text-white/85 leading-relaxed line-clamp-3 max-w-xl break-words">
+                <p className="text-[13px] sm:text-sm text-white/85 leading-[1.55] line-clamp-3 max-w-xl break-words">
                   {current.subtitle}
                 </p>
               )}
@@ -286,7 +285,9 @@ export function TrendingItemPreview({
   }, [item.imageUrl]);
 
   const imgSrc =
-    item.imageUrl && !failed ? resolveImageUrl(item.imageUrl) : trendingDefaultBanner;
+    item.imageUrl && !failed
+      ? resolveImageUrl(item.imageUrl)
+      : resolveImageUrl(trendingDefaultBanner);
 
   return (
     <div className="relative min-h-[200px] w-full overflow-hidden rounded-[22px] bg-[#181212] text-white p-4 flex flex-col justify-between gap-4 ring-1 ring-inset ring-black/10">

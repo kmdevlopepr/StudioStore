@@ -45,6 +45,7 @@ import { AppIconTile } from './AppIconTile.tsx';
 import { isSafeGithubUrl } from '../utils/sqlExport.ts';
 import { getAppPackageName, type DeviceUpdateMatch } from '../utils/deviceUpdates.ts';
 import { evaluateAppAvailability } from '../utils/countryAvailability.ts';
+import { resolveImageUrl } from '../utils/imageUrl.ts';
 import { useLanguage } from '../i18n.tsx';
 
 interface AppDetailModalProps {
@@ -528,7 +529,7 @@ export function AppDetailModal({
         >
           {app.featuredBgUrl && !promoImgFailed ? (
             <img
-              src={app.featuredBgUrl}
+              src={resolveImageUrl(app.featuredBgUrl)}
               alt={`${app.title} promotional artwork`}
               referrerPolicy="no-referrer"
               onError={() => setPromoImgFailed(true)}
@@ -606,7 +607,7 @@ export function AppDetailModal({
                     className="group relative h-52 sm:h-64 w-auto min-w-[240px] shrink-0 snap-start overflow-hidden rounded-[20px] bg-[var(--md-surface-container-high)] ring-1 ring-black/5 dark:ring-white/10"
                   >
                     <img
-                      src={shot}
+                      src={resolveImageUrl(shot)}
                       alt={`${app.title} screenshot ${idx + 1}`}
                       referrerPolicy="no-referrer"
                       onError={() => setFailedShots((prev) => ({ ...prev, [idx]: true }))}
@@ -1088,7 +1089,7 @@ export function AppDetailModal({
             </>
           )}
           <img
-            src={screenshots[lightboxIdx]}
+            src={resolveImageUrl(screenshots[lightboxIdx])}
             alt={`${app.title} screenshot enlarged`}
             onClick={(e) => e.stopPropagation()}
             className="max-h-[88vh] max-w-[92vw] rounded-2xl object-contain"

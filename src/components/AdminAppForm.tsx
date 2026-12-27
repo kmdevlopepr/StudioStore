@@ -46,6 +46,7 @@ import { getReadableErrorMessage } from '../utils/errors.ts';
 import { AppBannerCard, FeaturedBannerPreview } from './AppCard.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
 import { CategoryIconBadge } from './StoreIcons.tsx';
+import { resolveImageUrl } from '../utils/imageUrl.ts';
 
 interface AdminAppFormProps {
   initialApp: StoreApp | null;
@@ -1067,7 +1068,7 @@ export function AdminAppForm({
                   >
                     {preset.url ? (
                       <img
-                        src={preset.url}
+                        src={resolveImageUrl(preset.url)}
                         alt={preset.label}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
@@ -1294,7 +1295,7 @@ export function AdminAppForm({
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               {screenshots.map((shot, idx) => (
                 <div key={`${shot.slice(0, 20)}-${idx}`} className="relative h-20 overflow-hidden rounded-xl bg-slate-200 dark:bg-zinc-800">
-                  <img src={shot} alt={`Screenshot ${idx + 1}`} className="h-full w-full object-cover" />
+                  <img src={resolveImageUrl(shot)} alt={`Screenshot ${idx + 1}`} className="h-full w-full object-cover" />
                   <button
                     type="button"
                     onClick={() => setScreenshots((prev) => prev.filter((_, i) => i !== idx))}
