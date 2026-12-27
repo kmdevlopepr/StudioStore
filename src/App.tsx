@@ -90,6 +90,7 @@ import {
 } from './utils/downloadManager.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { SplashScreen } from './components/SplashScreen.tsx';
+import { PullToRefresh } from './components/PullToRefresh.tsx';
 import { Header, type NavSection } from './components/Header.tsx';
 import {
   AppCarouselBanner,
@@ -216,6 +217,7 @@ function StudioStoreApp() {
   const pausedIdsRef = useRef<Set<string>>(new Set());
   const autoCheckedRef = useRef(false);
   const offerPopupAutoShownRef = useRef(false);
+  const lastScanRunRef = useRef(0);
 
   const [detectedCountry, setDetectedCountry] = useState<string>(() =>
     detectCountrySync(loadUserSettings().preferredCountry)
@@ -590,7 +592,13 @@ function StudioStoreApp() {
   // Sync installed-app map and versions from Android WebView bridge (`window.StudioStoreNative` / legacy `window.BuildShelfNative`)
   useEffect(() => {
     const packageNames = publicApps.map(getAppPackageName);
-    const runScan = () => {
+    let deferredTimer: number | null = null;
+
+    const runScan = (force = false) => {
+      const nowMs = Date.now();
+      if (!force && nowMs - lastScanRunRef.current < 3000) return;
+      lastScanRunRef.current = nowMs;
+
       const available = hasNativeAppDetector();
       setNativeAvailable(available);
       if (!available) return;
@@ -609,6 +617,18 @@ function StudioStoreApp() {
         saveLastScanTime(now);
       }
     };
+
+    const scheduleScan = () => {
+      if (deferredTimer !== null) {
+        window.clearTimeout(deferredTimer);
+      }
+      // Yield 280ms so returning from Android's native file/photo picker never freezes on focus
+      deferredTimer = window.setTimeout(() => {
+        deferredTimer = null;
+        runScan(false);
+      }, 280);
+    };
+
     const onNativeResult = (event: Event) => {
       setNativeAvailable(true);
       const custom = event as CustomEvent<unknown>;
@@ -626,18 +646,22 @@ function StudioStoreApp() {
         saveLastScanTime(now);
       }
     };
+
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') runScan();
+      if (document.visibilityState === 'visible') scheduleScan();
     };
-    const onFocus = () => runScan();
+    const onFocus = () => scheduleScan();
 
     window.addEventListener(NATIVE_INSTALLED_APPS_EVENT, onNativeResult);
     window.addEventListener('focus', onFocus);
     window.addEventListener('pageshow', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
-    runScan();
+    runScan(true);
 
     return () => {
+      if (deferredTimer !== null) {
+        window.clearTimeout(deferredTimer);
+      }
       window.removeEventListener(NATIVE_INSTALLED_APPS_EVENT, onNativeResult);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('pageshow', onFocus);
@@ -1238,7 +1262,7 @@ function StudioStoreApp() {
     return [...scopedApps].sort((a, b) => b.downloadCount - a.downloadCount).slice(0, 9);
   }, [scopedApps]);
 
-  const handleCheckUpdates = async () => {
+  const handleCheckUpdates = useCallback(async () => {
     setCheckingUpdates(true);
     const freshList = await refreshApps(true);
     const freshPublic = (freshList.length > 0 ? freshList : SHOWCASE_APPS).filter(
@@ -1284,7 +1308,42 @@ function StudioStoreApp() {
         ? `${count} update${count === 1 ? '' : 's'} available on this device.`
         : t.upToDate
     );
-  };
+  }, [nativeInstalledMap, nativeVersionsMap, refreshApps, showToast, t.detectionUnavailableTitle, t.upToDate]);
+
+  const handlePullRefresh = useCallback(async () => {
+    if (activeSection === 'updates') {
+      await handleCheckUpdates();
+      return;
+    }
+    await Promise.all([
+      refreshApps(true),
+      fetchUserOfferStates(user?.uid ?? null)
+        .then((states) => setOfferStates(states))
+        .catch(() => {}),
+      fetchUnlockedAppIds(user?.uid ?? null)
+        .then((unlocked) => setUnlockedAppIds(unlocked))
+        .catch(() => {}),
+      user ? refreshDeveloperProfile(user.uid) : Promise.resolve(),
+      user
+        ? fetchUserLibrary(user.uid)
+            .then((lib) => {
+              setBookmarks(lib.bookmarks);
+              setDownloads(lib.downloads);
+            })
+            .catch(() => {})
+        : Promise.resolve(),
+      user
+        ? fetchUserDiamonds(user.uid)
+            .then((rewards) => {
+              setDiamonds(rewards.summary?.diamonds ?? 0);
+              setTotalEarned(rewards.summary?.totalEarned ?? 0);
+              setDownloadsRewarded(rewards.summary?.downloadsRewarded ?? 0);
+              setDiamondClaims(rewards.claims);
+            })
+            .catch(() => {})
+        : Promise.resolve(),
+    ]);
+  }, [activeSection, handleCheckUpdates, refreshApps, refreshDeveloperProfile, user]);
 
   const shelves: { title: string; icon: LucideIcon; tone: M3Tone; apps: StoreApp[]; onSeeAll?: () => void }[] = useMemo(() => {
     if (activeSection === 'games') {
@@ -1355,8 +1414,15 @@ function StudioStoreApp() {
         diamondPulse={diamondPulse}
       />
 
-      <main className="flex-1 md:ps-24 lg:ps-64 pb-28 md:pb-24">
+      <main className="flex-1 md:ps-24 lg:ps-64 pt-2 sm:pt-3 pb-28 md:pb-24">
         <ErrorBoundary compact onReset={() => handleSelectSection('apps')}>
+        <PullToRefresh
+          onRefresh={handlePullRefresh}
+          disabled={searchOpen || libraryOpen || authModalOpen || offerPopupOpen || versionOpen || Boolean(selectedApp)}
+          pullLabel={t.pullToRefresh}
+          releaseLabel={t.releaseToRefresh}
+          refreshingLabel={t.refreshing}
+        >
         {!isOnline && (
           <div
             role="status"
@@ -1492,7 +1558,7 @@ function StudioStoreApp() {
         ) : (
           <div>
             {isBrowseSection && (
-              <div className="sticky top-14 sm:top-16 z-20 bg-[var(--md-surface)]/95 backdrop-blur-md border-b border-[var(--md-outline-variant)]/35">
+              <div className="sticky top-[calc(env(safe-area-inset-top,0px)+74px)] z-20 bg-[var(--md-surface)]/95 backdrop-blur-md border-b border-[var(--md-outline-variant)]/35">
                 <div className="grid grid-cols-3 sm:flex sm:gap-10 px-2 sm:px-6 lg:px-8 max-w-7xl">
                   {(
                     [
@@ -1563,7 +1629,7 @@ function StudioStoreApp() {
                 ))}
               </div>
             ) : browseTab === 'for-you' ? (
-              <div className="py-5 sm:py-7 space-y-7 sm:space-y-9 max-w-7xl">
+              <div className="pt-7 pb-6 sm:pt-8 sm:pb-8 space-y-7 sm:space-y-9 max-w-7xl">
                 {publicApps.length === 0 ? (
                   <div className="mx-4 sm:mx-6 lg:mx-8 rounded-[28px] bg-[var(--md-surface-container)] p-10 text-center space-y-2">
                     <h2 className="font-display text-lg font-bold text-[var(--md-on-surface)]">
@@ -1780,7 +1846,7 @@ function StudioStoreApp() {
                 )}
               </div>
             ) : browseTab === 'top-charts' ? (
-              <div className="max-w-5xl px-2 sm:px-6 lg:px-8 py-4 space-y-3">
+              <div className="max-w-5xl px-2 sm:px-6 lg:px-8 pt-6 pb-5 space-y-3">
                 <div className="px-2 flex items-center gap-2 overflow-x-auto no-scrollbar">
                   {(
                     [
@@ -1849,6 +1915,7 @@ function StudioStoreApp() {
             )}
           </div>
         )}
+        </PullToRefresh>
         </ErrorBoundary>
       </main>
 

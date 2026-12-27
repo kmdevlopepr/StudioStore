@@ -70,7 +70,7 @@ export function CategoriesView({
     const subtitle = lang === 'ar' ? visual.subtitleAr : visual.subtitle;
 
     return (
-      <div className="max-w-4xl px-4 sm:px-6 lg:px-8 py-5 space-y-5">
+      <div className="max-w-4xl px-4 sm:px-6 lg:px-8 pt-6 pb-5 space-y-5">
         <button
           type="button"
           onClick={() => setSelectedCategory(null)}
@@ -129,7 +129,7 @@ export function CategoriesView({
   }
 
   return (
-    <div className="max-w-3xl px-4 sm:px-6 lg:px-8 py-5 space-y-6">
+    <div className="max-w-3xl px-4 sm:px-6 lg:px-8 pt-6 pb-5 space-y-6">
       {/* ACTIVE CATEGORIES */}
       {activeCategories.length > 0 && (
         <section className="space-y-2.5">

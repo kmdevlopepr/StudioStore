@@ -212,6 +212,8 @@ CREATE TABLE IF NOT EXISTS store_config (
   default_tags_json    TEXT NOT NULL DEFAULT '[]',
   trending_items_json  TEXT NOT NULL DEFAULT '[]',
   offers_json          TEXT NOT NULL DEFAULT '[]',
+  hide_default_catalog INTEGER NOT NULL DEFAULT 0,
+  hidden_default_app_ids_json TEXT NOT NULL DEFAULT '[]',
   updated_at           TEXT NOT NULL DEFAULT ''
 );
 
@@ -447,6 +449,8 @@ function ensureSchema(db: Database): void {
   ensureColumn(db, 'apps', 'diamond_price', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'store_config', 'trending_items_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'store_config', 'offers_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'store_config', 'hide_default_catalog', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'store_config', 'hidden_default_app_ids_json', "TEXT NOT NULL DEFAULT '[]'");
 }
 
 function scalarCount(db: Database, sql: string): number {
@@ -905,6 +909,8 @@ export function readStoreConfigRow(db: Database): StoreConfig {
       []
     ),
     offers: parsedOffers.length > 0 ? parsedOffers : SHOWCASE_OFFERS,
+    hideDefaultCatalog: Number(row.hide_default_catalog || 0) === 1,
+    hiddenDefaultAppIds: safeJsonParse<string[]>(row.hidden_default_app_ids_json, []),
     updatedAt: typeof row.updated_at === 'string' ? row.updated_at : undefined,
   };
 }

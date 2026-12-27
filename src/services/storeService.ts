@@ -658,12 +658,18 @@ export function validateAppForm(input: AppFormInput): string | null {
 // Staff Roles & Profile Sync
 // ---------------------------------------------------------
 export async function checkStaffAccess(user: StoreUser | null): Promise<StaffAccess> {
-  const none: StaffAccess = { isStaff: false, isFullAdmin: false, isOwner: false, role: null };
+  const none: StaffAccess = {
+    isStaff: false,
+    isFullAdmin: false,
+    isOwner: false,
+    isDeveloper: false,
+    role: null,
+  };
   if (!user) return none;
 
   const emailLower = (user.email || '').trim().toLowerCase();
   if (user.isOwner || emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
-    return { isStaff: true, isFullAdmin: true, isOwner: true, role: 'owner' };
+    return { isStaff: true, isFullAdmin: true, isOwner: true, isDeveloper: true, role: 'owner' };
   }
 
   const db = await getSqliteDb();
@@ -676,7 +682,8 @@ export async function checkStaffAccess(user: StoreUser | null): Promise<StaffAcc
       [emailLower]
     );
     if (emailRow) {
-      matchedRole = emailRow.role === 'moderator' ? 'moderator' : 'admin';
+      const raw = String(emailRow.role || 'moderator');
+      matchedRole = raw === 'admin' ? 'admin' : raw === 'developer' ? 'developer' : 'moderator';
     }
   }
 
@@ -687,18 +694,32 @@ export async function checkStaffAccess(user: StoreUser | null): Promise<StaffAcc
       [user.uid]
     );
     if (uidRow) {
-      const uidRole: StaffRole = uidRow.role === 'moderator' ? 'moderator' : 'admin';
+      const raw = String(uidRow.role || 'moderator');
+      const uidRole: StaffRole = raw === 'admin' ? 'admin' : raw === 'developer' ? 'developer' : 'moderator';
       if (uidRole === 'admin' || !matchedRole) {
         matchedRole = uidRole;
       }
     }
   }
 
+  // Also check if user has an approved developer profile
+  const devRow = queryOne<Record<string, SqlValue>>(
+    db,
+    "SELECT status FROM developer_profiles WHERE uid = ? AND status = 'approved'",
+    [user.uid]
+  );
+  const isApprovedDev = Boolean(devRow);
+
+  if (!matchedRole && isApprovedDev) {
+    matchedRole = 'developer';
+  }
+
   if (!matchedRole) return none;
   return {
-    isStaff: true,
+    isStaff: matchedRole === 'admin' || matchedRole === 'moderator',
     isFullAdmin: matchedRole === 'admin',
     isOwner: false,
+    isDeveloper: matchedRole === 'developer' || isApprovedDev,
     role: matchedRole,
   };
 }
@@ -756,8 +777,9 @@ export async function saveStoreConfig(config: StoreConfig): Promise<void> {
     `INSERT OR REPLACE INTO store_config (
       id, announcement_enabled, announcement_text, featured_ids_json,
       section_order_json, categories_json, default_tags_json,
-      trending_items_json, offers_json, updated_at
-    ) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      trending_items_json, offers_json, hide_default_catalog,
+      hidden_default_app_ids_json, updated_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
       'main',
       config.announcementEnabled ? 1 : 0,
@@ -768,6 +790,8 @@ export async function saveStoreConfig(config: StoreConfig): Promise<void> {
       JSON.stringify(sanitizeTags(config.defaultTags).slice(0, FIELD_LIMITS.defaultTagsMax)),
       JSON.stringify(sanitizeTrendingItems(config.trendingItems)),
       JSON.stringify(sanitizeStoreOffers(config.offers)),
+      config.hideDefaultCatalog ? 1 : 0,
+      JSON.stringify(Array.isArray(config.hiddenDefaultAppIds) ? config.hiddenDefaultAppIds : []),
       now,
     ]
   );
@@ -1186,6 +1210,76 @@ export async function deleteStoreApp(appId: string): Promise<void> {
     throw err;
   }
   await persistSqliteDb();
+}
+
+export async function deleteDraftApps(): Promise<number> {
+  const db = await getSqliteDb();
+  const drafts = queryRows<Record<string, SqlValue>>(
+    db,
+    "SELECT id FROM apps WHERE status = 'draft' OR status = 'unpublished'"
+  );
+  if (drafts.length === 0) return 0;
+  db.run('BEGIN TRANSACTION');
+  try {
+    for (const d of drafts) {
+      const id = String(d.id);
+      db.run('DELETE FROM releases WHERE app_id = ?', [id]);
+      db.run('DELETE FROM reviews WHERE app_id = ?', [id]);
+      db.run('DELETE FROM apps WHERE id = ?', [id]);
+    }
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+  await persistSqliteDb();
+  return drafts.length;
+}
+
+export async function deleteDefaultApps(config: StoreConfig): Promise<StoreConfig> {
+  const db = await getSqliteDb();
+  const defaultIds = SHOWCASE_APPS.map((a) => a.id);
+  db.run('BEGIN TRANSACTION');
+  try {
+    for (const id of defaultIds) {
+      db.run('DELETE FROM releases WHERE app_id = ?', [id]);
+      db.run('DELETE FROM reviews WHERE app_id = ?', [id]);
+      db.run('DELETE FROM apps WHERE id = ?', [id]);
+    }
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+  await persistSqliteDb();
+  const nextConfig: StoreConfig = {
+    ...config,
+    hideDefaultCatalog: true,
+    hiddenDefaultAppIds: defaultIds,
+  };
+  await saveStoreConfig(nextConfig);
+  return nextConfig;
+}
+
+export async function restoreDefaultApps(config: StoreConfig): Promise<StoreConfig> {
+  const nextConfig: StoreConfig = {
+    ...config,
+    hideDefaultCatalog: false,
+    hiddenDefaultAppIds: [],
+  };
+  await saveStoreConfig(nextConfig);
+  return nextConfig;
+}
+
+export async function hideSingleDefaultApp(appId: string, config: StoreConfig): Promise<StoreConfig> {
+  const existing = new Set(config.hiddenDefaultAppIds || []);
+  existing.add(appId);
+  const nextConfig: StoreConfig = {
+    ...config,
+    hiddenDefaultAppIds: Array.from(existing),
+  };
+  await saveStoreConfig(nextConfig);
+  return nextConfig;
 }
 
 // ---------------------------------------------------------
@@ -2225,7 +2319,7 @@ export async function fetchAdmins(): Promise<AdminRecord[]> {
   return rows.map((r) => ({
     uid: String(r.uid || ''),
     email: String(r.email || ''),
-    role: r.role === 'moderator' ? 'moderator' : 'admin',
+    role: r.role === 'admin' ? 'admin' : r.role === 'developer' ? 'developer' : 'moderator',
     addedBy: String(r.added_by || ''),
     createdAt: String(r.created_at || ''),
   }));
@@ -2239,7 +2333,7 @@ export async function fetchAdminEmails(): Promise<AdminEmailRecord[]> {
   );
   return rows.map((r) => ({
     email: String(r.email || ''),
-    role: r.role === 'moderator' ? 'moderator' : 'admin',
+    role: r.role === 'admin' ? 'admin' : r.role === 'developer' ? 'developer' : 'moderator',
     addedBy: String(r.added_by || ''),
     addedByEmail: String(r.added_by_email || ''),
     createdAt: String(r.created_at || ''),

@@ -380,6 +380,8 @@ export interface StoreConfig {
   defaultTags: string[];
   trendingItems?: TrendingItem[];
   offers?: StoreOfferItem[];
+  hideDefaultCatalog?: boolean;
+  hiddenDefaultAppIds?: string[];
   updatedAt?: unknown;
 }
 
@@ -392,9 +394,11 @@ export const DEFAULT_STORE_CONFIG: StoreConfig = {
   defaultTags: ['offline', 'open-source', 'privacy', 'material-you', 'productivity', 'arcade', 'utilities', 'backup'],
   trendingItems: [],
   offers: [],
+  hideDefaultCatalog: false,
+  hiddenDefaultAppIds: [],
 };
 
-export type StaffRole = 'admin' | 'moderator';
+export type StaffRole = 'admin' | 'moderator' | 'developer';
 
 export interface AdminRecord {
   uid: string;
@@ -416,6 +420,7 @@ export interface StaffAccess {
   isStaff: boolean;
   isFullAdmin: boolean;
   isOwner: boolean;
+  isDeveloper?: boolean;
   role: 'owner' | StaffRole | null;
 }
 

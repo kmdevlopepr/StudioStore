@@ -51,31 +51,13 @@ function containsAscii(bytes: Uint8Array, needle: string): boolean {
   return false;
 }
 
-/** Parse ZIP Central Directory entry names cleanly in browser memory */
-function readZipEntryNames(buffer: ArrayBuffer): string[] {
+/** Parse ZIP Central Directory entry names starting at a given buffer offset */
+function readZipEntryNamesAt(buffer: ArrayBuffer, startOffset: number, totalEntries: number): string[] {
   const view = new DataView(buffer);
   const len = buffer.byteLength;
-  if (len < 22) return [];
-
-  // Locate End of Central Directory (EOCD) signature: 0x06054b50
-  const maxComment = 65535;
-  const searchStart = Math.max(0, len - 22 - maxComment);
-  let eocdOffset = -1;
-  for (let i = len - 22; i >= searchStart; i--) {
-    if (view.getUint32(i, true) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
-  }
-  if (eocdOffset === -1) return [];
-
-  const totalEntries = view.getUint16(eocdOffset + 10, true);
-  const cdOffset = view.getUint32(eocdOffset + 16, true);
-  if (cdOffset >= len) return [];
-
   const decoder = new TextDecoder('utf-8', { fatal: false });
   const names: string[] = [];
-  let offset = cdOffset;
+  let offset = startOffset;
   const safeLimit = Math.min(totalEntries, 2500);
 
   for (let i = 0; i < safeLimit; i++) {
@@ -91,25 +73,6 @@ function readZipEntryNames(buffer: ArrayBuffer): string[] {
   }
 
   return names;
-}
-
-/** Check if APK Signing Block (v2/v3/v4) sits immediately before Central Directory */
-function detectApkSigBlock(buffer: ArrayBuffer): boolean {
-  const len = buffer.byteLength;
-  const view = new DataView(buffer);
-  const searchStart = Math.max(0, len - 22 - 65535);
-  let eocdOffset = -1;
-  for (let i = len - 22; i >= searchStart; i--) {
-    if (view.getUint32(i, true) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
-  }
-  if (eocdOffset === -1) return false;
-  const cdOffset = view.getUint32(eocdOffset + 16, true);
-  if (cdOffset < 24 || cdOffset > len) return false;
-  const slice = new Uint8Array(buffer, cdOffset - 24, 24);
-  return containsAscii(slice, SIG_BLOCK_MAGIC);
 }
 
 /**
@@ -132,24 +95,71 @@ export async function validateAndScanApkFile(
     throw new Error('APK file exceeds the 250 MB browser scan limit.');
   }
 
-  const buffer = await file.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
+  // Yield a frame so mobile WebView / PWA renders the scanning state immediately
+  await new Promise<void>((resolve) => window.setTimeout(resolve, 16));
 
-  // Compute real SHA-256 checksum
-  const digest = await crypto.subtle.digest('SHA-256', buffer);
-  const sha256 = Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-
+  const headSlice = new Uint8Array(await file.slice(0, 4).arrayBuffer());
   const isApkExt = /\.(apk|aab|apks)$/i.test(file.name);
   const isValidZip =
-    bytes.length >= 4 &&
-    bytes[0] === 0x50 &&
-    bytes[1] === 0x4b &&
-    bytes[2] === 0x03 &&
-    bytes[3] === 0x04;
+    headSlice.length >= 4 &&
+    headSlice[0] === 0x50 &&
+    headSlice[1] === 0x4b &&
+    headSlice[2] === 0x03 &&
+    headSlice[3] === 0x04;
 
-  const entryNames = isValidZip ? readZipEntryNames(buffer) : [];
+  // Inspect Central Directory & APK Sig Block using a tail slice for large APKs
+  let entryNames: string[] = [];
+  let hasV2SigBlock = false;
+  if (isValidZip) {
+    const tailWindow = 1024 * 1024;
+    const tailStart = Math.max(0, file.size - tailWindow);
+    const tailBuffer = await file.slice(tailStart, file.size).arrayBuffer();
+    const tailView = new DataView(tailBuffer);
+    const tailLen = tailBuffer.byteLength;
+    let eocdOffset = -1;
+    const searchStart = Math.max(0, tailLen - 22 - 65535);
+    for (let i = tailLen - 22; i >= searchStart; i--) {
+      if (tailView.getUint32(i, true) === 0x06054b50) {
+        eocdOffset = i;
+        break;
+      }
+    }
+    if (eocdOffset !== -1) {
+      const cdOffset = tailView.getUint32(eocdOffset + 16, true);
+      if (cdOffset >= tailStart && cdOffset < tailStart + eocdOffset) {
+        const localCd = cdOffset - tailStart;
+        entryNames = readZipEntryNamesAt(tailBuffer, localCd, tailView.getUint16(eocdOffset + 10, true));
+        if (localCd >= 24) {
+          hasV2SigBlock = containsAscii(new Uint8Array(tailBuffer, localCd - 24, 24), SIG_BLOCK_MAGIC);
+        }
+      } else if (cdOffset < file.size) {
+        const absEocd = tailStart + eocdOffset;
+        if (cdOffset < absEocd && absEocd - cdOffset <= 8 * 1024 * 1024) {
+          const cdBuf = await file.slice(cdOffset, absEocd).arrayBuffer();
+          entryNames = readZipEntryNamesAt(cdBuf, 0, tailView.getUint16(eocdOffset + 10, true));
+        }
+        if (cdOffset >= 24) {
+          const sigSlice = new Uint8Array(await file.slice(cdOffset - 24, cdOffset).arrayBuffer());
+          hasV2SigBlock = containsAscii(sigSlice, SIG_BLOCK_MAGIC);
+        }
+      }
+    }
+  }
+
+  // Compute SHA-256 when Web Crypto is available (skip gracefully on insecure WebView contexts)
+  let sha256 = '';
+  if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
+    try {
+      const buffer = await file.arrayBuffer();
+      const digest = await crypto.subtle.digest('SHA-256', buffer);
+      sha256 = Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    } catch {
+      sha256 = '';
+    }
+  }
+
   const lowerEntries = entryNames.map((n) => n.toLowerCase());
 
   const hasManifest = lowerEntries.includes('androidmanifest.xml');
@@ -158,7 +168,6 @@ export async function validateAndScanApkFile(
   const signerEntryName =
     entryNames.find((n) => /^META-INF\/[^/]+\.(RSA|DSA|EC|SF)$/i.test(n)) || null;
   const hasV1Signature = Boolean(signerEntryName);
-  const hasV2SigBlock = isValidZip ? detectApkSigBlock(buffer) : false;
 
   const schemes: string[] = [];
   if (hasV1Signature) schemes.push('v1 (JAR)');
@@ -223,8 +232,10 @@ export async function validateAndScanApkFile(
   checks.push({
     id: 'checksum',
     label: 'SHA-256 fingerprint',
-    status: 'pass',
-    detail: `${sha256.slice(0, 16)}…${sha256.slice(-12)} (${formatBytes(file.size)})`,
+    status: sha256 ? 'pass' : 'warn',
+    detail: sha256
+      ? `${sha256.slice(0, 16)}…${sha256.slice(-12)} (${formatBytes(file.size)})`
+      : `Unavailable in this embedded context (${formatBytes(file.size)}). You can paste SHA-256 manually.`,
   });
 
   const hasFail = checks.some((c) => c.status === 'fail');
@@ -435,6 +446,8 @@ async function compressRasterUpload(
   if (file.size > MAX_ICON_UPLOAD_BYTES) {
     throw new Error(`${kindLabel} file is too large (max 30 MB before compression).`);
   }
+
+  await new Promise<void>((resolve) => window.setTimeout(resolve, 16));
 
   const format = await sniffImageFormat(file);
   if (format.isSvg) {

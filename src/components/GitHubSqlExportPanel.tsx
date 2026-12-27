@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Copy,
@@ -30,6 +30,7 @@ import {
   triggerTextDownload,
 } from '../utils/sqlExport.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
+import { getSqliteFileAccept } from '../utils/mobileFilePicker.ts';
 
 type ExportTab = 'seed' | 'schema' | 'json' | 'readme';
 
@@ -58,7 +59,6 @@ export function GitHubSqlExportPanel({
   const [stats, setStats] = useState<DatabaseStats | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadStats = useCallback(async () => {
     try {
@@ -273,22 +273,21 @@ export function GitHubSqlExportPanel({
             {busyAction === 'export' ? 'Exporting...' : 'Download store.sqlite'}
           </button>
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".sqlite,.sqlite3,.db"
-            onChange={handleImportSqlite}
-            className="hidden"
-          />
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={() => fileInputRef.current?.click()}
-            className="min-h-[40px] px-4 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#111318] text-slate-800 dark:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-800 text-xs font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-60"
+          <label
+            className={`relative overflow-hidden min-h-[40px] px-4 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#111318] text-slate-800 dark:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-800 text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
+              busyAction !== null ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+            }`}
           >
             <Upload className="w-3.5 h-3.5" />
-            {busyAction === 'import' ? 'Importing...' : 'Import .sqlite file'}
-          </button>
+            <span>{busyAction === 'import' ? 'Importing...' : 'Import .sqlite file'}</span>
+            <input
+              type="file"
+              accept={getSqliteFileAccept()}
+              disabled={busyAction !== null}
+              onChange={handleImportSqlite}
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
+            />
+          </label>
 
           <button
             type="button"

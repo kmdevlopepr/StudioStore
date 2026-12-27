@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Package } from 'lucide-react';
 
 const PUBLIC_BASE = (import.meta.env.BASE_URL || './').replace(/\/?$/, '/');
@@ -14,15 +14,17 @@ interface SplashScreenProps {
 export function SplashScreen({ onDone }: SplashScreenProps) {
   const [exiting, setExiting] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
 
   useEffect(() => {
     const exitTimer = window.setTimeout(() => setExiting(true), 950);
-    const doneTimer = window.setTimeout(() => onDone(), 1320);
+    const doneTimer = window.setTimeout(() => onDoneRef.current(), 1320);
     return () => {
       window.clearTimeout(exitTimer);
       window.clearTimeout(doneTimer);
     };
-  }, [onDone]);
+  }, []);
 
   return (
     <div

@@ -69,6 +69,7 @@ const ROLE_LABELS: Record<NonNullable<StaffAccess['role']>, string> = {
   owner: 'Owner',
   admin: 'Administrator',
   moderator: 'Moderator',
+  developer: 'Developer',
 };
 
 export function Header({
@@ -147,7 +148,7 @@ export function Header({
   return (
     <>
       {/* Material Design 3 Navigation Rail / Drawer (mirrors automatically in RTL) */}
-      <aside className="hidden md:flex fixed top-0 start-0 bottom-0 w-24 lg:w-64 flex-col bg-[var(--md-surface-container-low)] z-40 px-3 lg:px-4 py-5">
+      <aside className="hidden md:flex fixed top-0 start-0 bottom-0 w-24 lg:w-64 flex-col bg-[var(--md-surface-container-low)] z-40 px-3 lg:px-4 pt-6 pb-[calc(env(safe-area-inset-bottom,0px)+16px)]">
         {/* Top-left standalone PNG brand mark — no text beside picture */}
         <button
           type="button"
@@ -255,8 +256,16 @@ export function Header({
       </aside>
 
       {/* Material Design 3 Top App Bar */}
-      <header className="sticky top-0 z-30 md:ps-24 lg:ps-64 h-16 bg-[var(--md-surface)]/92 backdrop-blur-md">
-        <div className="h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+      <header
+        className={`sticky top-0 ${
+          menuOpen ? 'z-[45]' : 'z-40'
+        } md:ps-24 lg:ps-64 pt-[calc(env(safe-area-inset-top,0px)+10px)] h-[calc(env(safe-area-inset-top,0px)+74px)]`}
+      >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[var(--md-surface)]/92 backdrop-blur-md -z-10"
+        />
+        <div className="h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           {/* Left slot: standalone PNG on mobile (no text beside it); section title on desktop */}
           <div className="flex items-center min-w-0">
             <button
@@ -374,7 +383,7 @@ export function Header({
               {menuOpen && (
                 <div
                   role="menu"
-                  className="fixed top-[68px] end-3 sm:absolute sm:top-auto sm:end-0 sm:mt-2 w-[min(17.5rem,calc(100vw-1.5rem))] max-h-[calc(100dvh-160px)] md:max-h-[calc(100dvh-96px)] overflow-y-auto overscroll-contain rounded-[24px] bg-[var(--md-surface-container-high)] border border-[var(--md-outline-variant)]/40 shadow-xl py-2 z-50 animate-modal-reveal"
+                  className="fixed top-[calc(env(safe-area-inset-top,0px)+78px)] end-3 sm:absolute sm:top-auto sm:end-0 sm:mt-2 w-[min(17.5rem,calc(100vw-1.5rem))] max-h-[calc(100dvh-160px)] md:max-h-[calc(100dvh-96px)] overflow-y-auto overscroll-contain rounded-[24px] bg-[var(--md-surface-container-high)] border border-[var(--md-outline-variant)]/40 shadow-xl py-2 z-50 animate-modal-reveal"
                 >
                   {user ? (
                     <div className="px-4 py-2.5 border-b border-[var(--md-outline-variant)]/30">
@@ -384,7 +393,7 @@ export function Header({
                       <p className="text-xs text-[var(--md-on-surface-variant)] truncate mt-0.5">
                         {user.email}
                       </p>
-                      {staffAccess.isStaff && staffAccess.role && (
+                      {staffAccess.role && (
                         <p className="text-xs font-semibold text-[var(--md-primary)] mt-1">
                           {ROLE_LABELS[staffAccess.role]}
                         </p>

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'studiostore-shell-v5';
+const CACHE_NAME = 'studiostore-shell-v6';
 const SHELL_KEY = './index.html';
 const SHELL_ASSETS = [
   SHELL_KEY,

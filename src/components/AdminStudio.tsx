@@ -2,6 +2,7 @@ import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
   BarChart3,
+  Bell,
   CheckCircle2,
   Code2,
   Database,
@@ -13,6 +14,7 @@ import {
   Lock,
   Palette,
   Pencil,
+  RefreshCw,
   Shield,
   ShieldCheck,
   Tag,
@@ -40,13 +42,17 @@ import {
 import {
   addAdminEmailRecord,
   addAdminRecord,
+  deleteDefaultApps,
+  deleteDraftApps,
   deleteStoreApp,
   fetchAdminEmails,
   fetchAdmins,
+  hideSingleDefaultApp,
   importSampleCatalog,
   publishNewRelease,
   removeAdminEmailRecord,
   removeAdminRecord,
+  restoreDefaultApps,
   saveApp,
   toggleAppStatus,
   updateAdminEmailRole,
@@ -54,11 +60,13 @@ import {
 } from '../services/storeService.ts';
 import { formatBytes } from '../utils/sqlExport.ts';
 import { validateAndScanApkFile, type ApkScanReport } from '../utils/apkValidator.ts';
+import { getApkFileAccept } from '../utils/mobileFilePicker.ts';
 import { AdminAppForm } from './AdminAppForm.tsx';
 import { AdminAnalyticsPanel } from './AdminAnalyticsPanel.tsx';
 import { GitHubSqlExportPanel } from './GitHubSqlExportPanel.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
 import {
+  AdminOffersAlertsTab,
   DeveloperApprovalsTab,
   ModerationQueueTab,
   StorefrontCustomizerTab,
@@ -68,6 +76,7 @@ export type AdminTab =
   | 'catalog'
   | 'upload'
   | 'storefront'
+  | 'offers'
   | 'moderation'
   | 'developers'
   | 'analytics'
@@ -110,6 +119,8 @@ export function AdminStudio({
   const [catFilter, setCatFilter] = useState<'all' | 'apps' | 'tools' | 'games'>('all');
   const [deleteTargetApp, setDeleteTargetApp] = useState<StoreApp | null>(null);
   const [deletingApp, setDeletingApp] = useState(false);
+  const [deletingDrafts, setDeletingDrafts] = useState(false);
+  const [clearingDefaults, setClearingDefaults] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [importing, setImporting] = useState(false);
 
@@ -226,6 +237,50 @@ export function AdminStudio({
     }
   };
 
+  const handleDeleteDrafts = async () => {
+    const draftCount = apps.filter((a) => a.status === 'draft' || a.status === 'unpublished').length;
+    if (draftCount === 0) {
+      onNotify('No draft apps found.');
+      return;
+    }
+    setDeletingDrafts(true);
+    try {
+      const deleted = await deleteDraftApps();
+      await onRefresh();
+      onNotify(`Deleted ${deleted} draft and unpublished app(s).`);
+    } catch (err) {
+      onNotify(getReadableErrorMessage(err, 'Could not delete draft apps.'));
+    } finally {
+      setDeletingDrafts(false);
+    }
+  };
+
+  const handleClearDefaultApps = async () => {
+    setClearingDefaults(true);
+    try {
+      await deleteDefaultApps(storeConfig);
+      await onRefresh();
+      onNotify('Cleared all default starter apps from the store catalog.');
+    } catch (err) {
+      onNotify(getReadableErrorMessage(err, 'Could not clear default apps.'));
+    } finally {
+      setClearingDefaults(false);
+    }
+  };
+
+  const handleRestoreDefaultApps = async () => {
+    setClearingDefaults(true);
+    try {
+      await restoreDefaultApps(storeConfig);
+      await onRefresh();
+      onNotify('Restored default starter apps to the store catalog.');
+    } catch (err) {
+      onNotify(getReadableErrorMessage(err, 'Could not restore default apps.'));
+    } finally {
+      setClearingDefaults(false);
+    }
+  };
+
   const handleToggleStatus = async (app: StoreApp) => {
     if (app.isSamplePreview) return;
     try {
@@ -320,7 +375,9 @@ export function AdminStudio({
       await addAdminEmailRecord(inviteEmail, inviteRole, user);
       setInviteEmail('');
       await loadTeam();
-      onNotify(`Added ${inviteRole === 'admin' ? 'administrator' : 'moderator'}.`);
+      onNotify(
+        `Added ${inviteRole === 'admin' ? 'administrator' : inviteRole === 'developer' ? 'developer' : 'moderator'}.`
+      );
     } catch (err) {
       setTeamError(getReadableErrorMessage(err, 'Could not add team member.'));
     } finally {
@@ -329,7 +386,12 @@ export function AdminStudio({
   };
 
   const handleToggleEmailRole = async (member: AdminEmailRecord) => {
-    const nextRole: StaffRole = member.role === 'admin' ? 'moderator' : 'admin';
+    const nextRole: StaffRole =
+      member.role === 'admin'
+        ? 'moderator'
+        : member.role === 'moderator'
+        ? 'developer'
+        : 'admin';
     try {
       await updateAdminEmailRole(member.email, nextRole);
       await loadTeam();
@@ -358,7 +420,9 @@ export function AdminStudio({
       setNewAdminUid('');
       setNewAdminEmail('');
       await loadTeam();
-      onNotify(`Added ${newUidRole === 'admin' ? 'administrator' : 'moderator'} by UID.`);
+      onNotify(
+        `Added ${newUidRole === 'admin' ? 'administrator' : newUidRole === 'developer' ? 'developer' : 'moderator'} by UID.`
+      );
     } catch (err) {
       setTeamError(getReadableErrorMessage(err, 'Could not add team member.'));
     } finally {
@@ -367,8 +431,18 @@ export function AdminStudio({
   };
 
   const handleToggleUidRole = async (member: AdminRecord) => {
-    const currentRole: StaffRole = member.role === 'moderator' ? 'moderator' : 'admin';
-    const nextRole: StaffRole = currentRole === 'admin' ? 'moderator' : 'admin';
+    const currentRole: StaffRole =
+      member.role === 'moderator'
+        ? 'moderator'
+        : member.role === 'developer'
+        ? 'developer'
+        : 'admin';
+    const nextRole: StaffRole =
+      currentRole === 'admin'
+        ? 'moderator'
+        : currentRole === 'moderator'
+        ? 'developer'
+        : 'admin';
     try {
       await updateAdminRole(member.uid, nextRole);
       await loadTeam();
@@ -402,6 +476,9 @@ export function AdminStudio({
 
   const totalDownloads = apps.reduce((sum, a) => sum + a.downloadCount, 0);
   const publishedCount = apps.filter((a) => a.status === 'published').length;
+  const draftAppsCount = apps.filter(
+    (a) => a.status === 'draft' || a.status === 'unpublished'
+  ).length;
 
   const sidebarItems: { id: AdminTab; label: string; icon: typeof LayoutGrid }[] = [
     { id: 'catalog', label: 'Catalog', icon: LayoutGrid },
@@ -410,6 +487,7 @@ export function AdminStudio({
     ...(staffAccess.isFullAdmin
       ? [
           { id: 'storefront' as AdminTab, label: 'Storefront', icon: Palette },
+          { id: 'offers' as AdminTab, label: 'Offers & Alerts', icon: Bell },
           { id: 'developers' as AdminTab, label: 'Developers', icon: Code2 },
         ]
       : []),
@@ -512,8 +590,45 @@ export function AdminStudio({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2.5">
-                  {!hasCloudApps && (
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {draftAppsCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={deletingDrafts}
+                      onClick={handleDeleteDrafts}
+                      className="px-4 py-2 rounded-full border border-rose-300 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors disabled:opacity-50 whitespace-nowrap"
+                      title="Delete all draft and unpublished apps"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {deletingDrafts ? 'Deleting drafts…' : `Delete drafts (${draftAppsCount})`}
+                    </button>
+                  )}
+
+                  {!storeConfig?.hideDefaultCatalog ? (
+                    <button
+                      type="button"
+                      disabled={clearingDefaults}
+                      onClick={handleClearDefaultApps}
+                      className="px-4 py-2 rounded-full border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#191D25] text-slate-700 dark:text-zinc-200 text-xs sm:text-sm font-medium hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors disabled:opacity-50 whitespace-nowrap inline-flex items-center gap-1.5"
+                      title="Clear starter preview apps from theme"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 text-slate-500" />
+                      {clearingDefaults ? 'Clearing…' : 'Clear default theme apps'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={clearingDefaults}
+                      onClick={handleRestoreDefaultApps}
+                      className="px-4 py-2 rounded-full border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#191D25] text-slate-700 dark:text-zinc-200 text-xs sm:text-sm font-medium hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors disabled:opacity-50 whitespace-nowrap inline-flex items-center gap-1.5"
+                      title="Restore starter showcase apps"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
+                      {clearingDefaults ? 'Restoring…' : 'Restore default apps'}
+                    </button>
+                  )}
+
+                  {!hasCloudApps && !storeConfig?.hideDefaultCatalog && (
                     <button
                       type="button"
                       disabled={importing}
@@ -666,6 +781,19 @@ export function AdminStudio({
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                     Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await hideSingleDefaultApp(app.id, storeConfig);
+                                      await onRefresh();
+                                      onNotify(`Deleted preview app "${app.title}".`);
+                                    }}
+                                    title="Delete default app from theme"
+                                    aria-label={`Delete default app ${app.title}`}
+                                    className="p-2 rounded-lg text-slate-500 hover:text-[#D91E18] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/15 transition-colors"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
                                   </button>
                                 </div>
                               ) : (
@@ -1035,11 +1163,19 @@ export function AdminStudio({
               <p className="text-xs text-[#D91E18] dark:text-[#FF8A85]">{relError}</p>
             )}
 
-            <label className="block rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 px-3.5 py-2.5 text-xs text-slate-600 dark:text-zinc-400 cursor-pointer hover:border-[#D91E18]">
-              {relScanning
-                ? 'Scanning APK structure, signing block & SHA-256...'
-                : 'Select new APK file to validate, scan & auto-fill size/checksum'}
-              <input type="file" accept=".apk,.aab,.apks,.zip" onChange={handleReleaseFile} className="sr-only" />
+            <label className="relative overflow-hidden block rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 px-3.5 py-3 text-xs text-slate-600 dark:text-zinc-400 cursor-pointer hover:border-[#D91E18]">
+              <span>
+                {relScanning
+                  ? 'Scanning APK structure, signing block & SHA-256...'
+                  : 'Select new APK file to validate, scan & auto-fill size/checksum'}
+              </span>
+              <input
+                type="file"
+                accept={getApkFileAccept()}
+                disabled={relScanning}
+                onChange={handleReleaseFile}
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
+              />
             </label>
 
             {relScanReport && (

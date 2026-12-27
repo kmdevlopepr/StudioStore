@@ -1,14 +1,17 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut as firebaseSignOut,
   type Auth,
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../firebase-applet-config.json';
+import { isMobileAppEnvironment } from './utils/mobileFilePicker.ts';
 
 let firebaseApp: FirebaseApp | null = null;
 let firebaseAuth: Auth | null = null;
@@ -16,6 +19,7 @@ let firebaseAuth: Auth | null = null;
 try {
   firebaseApp = initializeApp(firebaseConfig);
   firebaseAuth = getAuth(firebaseApp);
+  getRedirectResult(firebaseAuth).catch(() => {});
 } catch (err) {
   console.warn('Firebase Auth initialization deferred:', err);
 }
@@ -49,10 +53,33 @@ export function getReadableErrorMessage(
 
 export async function signInWithGoogle(): Promise<User> {
   if (!firebaseAuth) {
-    throw new Error('Google Sign-In is unavailable in this browser session. Use email sign-in below.');
+    throw new Error('Google Sign-In is unavailable in this session. Use email sign-in below.');
   }
-  const result = await signInWithPopup(firebaseAuth, googleProvider);
-  return result.user;
+  const isStandaloneShell =
+    isMobileAppEnvironment() &&
+    (window.matchMedia?.('(display-mode: standalone)')?.matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true ||
+      /; wv\)/i.test(navigator.userAgent || ''));
+
+  if (isStandaloneShell) {
+    await signInWithRedirect(firebaseAuth, googleProvider);
+    throw new Error('Redirecting to Google Sign-In…');
+  }
+
+  try {
+    const result = await signInWithPopup(firebaseAuth, googleProvider);
+    return result.user;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (
+      msg.includes('popup-blocked') ||
+      msg.includes('operation-not-supported-in-this-environment')
+    ) {
+      await signInWithRedirect(firebaseAuth, googleProvider);
+      throw new Error('Redirecting to Google Sign-In…');
+    }
+    throw err;
+  }
 }
 
 export async function signOutUser(): Promise<void> {

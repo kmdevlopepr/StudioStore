@@ -1,21 +1,37 @@
 package com.buildshelf.wrapper
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Bundle
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 
 /**
- * Minimal WebView host wiring ONLY InstalledAppsBridge for app detection.
+ * Minimal WebView host wiring InstalledAppsBridge and safe WebChromeClient file uploads.
  * Keep TARGET_PACKAGES in sync with <queries> in AndroidManifest.xml.
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private lateinit var installedAppsBridge: InstalledAppsBridge
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = filePathCallback
+        filePathCallback = null
+        if (callback == null) return@registerForActivityResult
+        val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+        callback.onReceiveValue(uris)
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -26,6 +42,8 @@ class MainActivity : AppCompatActivity() {
 
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
+        webView.settings.allowFileAccess = true
+        webView.settings.allowContentAccess = true
 
         installedAppsBridge = InstalledAppsBridge(
             context = this,
@@ -37,6 +55,35 @@ class MainActivity : AppCompatActivity() {
             installedAppsBridge,
             InstalledAppsBridge.JS_INTERFACE_NAME,
         )
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                view: WebView?,
+                callback: ValueCallback<Array<Uri>>?,
+                params: FileChooserParams?,
+            ): Boolean {
+                // Cancel any prior unresolved callback so WebView inputs never freeze
+                filePathCallback?.onReceiveValue(null)
+                filePathCallback = callback
+
+                val accept = params?.acceptTypes?.firstOrNull { it.contains("/") } ?: "*/*"
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = if (accept.isBlank()) "*/*" else accept
+                    if (params?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                }
+                return try {
+                    fileChooserLauncher.launch(Intent.createChooser(intent, "Choose file"))
+                    true
+                } catch (_: Throwable) {
+                    filePathCallback?.onReceiveValue(null)
+                    filePathCallback = null
+                    false
+                }
+            }
+        }
 
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -69,7 +116,7 @@ class MainActivity : AppCompatActivity() {
         if (webView.canGoBack()) {
             webView.goBack()
         } else {
-            // Move BuildShelf to the background instead of closing so downloads and state persist.
+            // Move Studio Store to the background instead of closing so downloads and state persist.
             moveTaskToBack(true)
         }
     }
@@ -81,6 +128,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
         webView.removeJavascriptInterface(InstalledAppsBridge.JS_INTERFACE_NAME)
         installedAppsBridge.release()
         webView.destroy()

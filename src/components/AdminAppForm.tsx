@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -42,6 +42,7 @@ import {
   validateAndScanApkFile,
   type ApkScanReport,
 } from '../utils/apkValidator.ts';
+import { getApkFileAccept, getImageFileAccept } from '../utils/mobileFilePicker.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
 import { AppBannerCard, FeaturedBannerPreview } from './AppCard.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
@@ -128,9 +129,6 @@ export function AdminAppForm({
   );
   const [changelog, setChangelog] = useState(initialApp?.changelog || 'Initial Android release.');
 
-  const iconInputRef = useRef<HTMLInputElement>(null);
-  const bgInputRef = useRef<HTMLInputElement>(null);
-  const shotInputRef = useRef<HTMLInputElement>(null);
   const [hashing, setHashing] = useState(false);
   const [scanReport, setScanReport] = useState<ApkScanReport | null>(null);
   const [uploadingIcon, setUploadingIcon] = useState(false);
@@ -384,7 +382,7 @@ export function AdminAppForm({
 
         {/* Local APK Inspector & Pre-Publish Security Scanner */}
         <div className="space-y-3">
-          <label className="block rounded-2xl border border-dashed border-slate-300 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#121417]/60 hover:border-[#D91E18] p-5 cursor-pointer transition-colors">
+          <label className="relative overflow-hidden block rounded-2xl border border-dashed border-slate-300 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#121417]/60 hover:border-[#D91E18] p-5 cursor-pointer transition-colors">
             <div className="flex items-center gap-4">
               <div className="w-11 h-11 rounded-xl bg-[#FDECEC] dark:bg-[#D91E18]/20 flex items-center justify-center text-[#D91E18] dark:text-[#FF8A85] shrink-0">
                 {hashing ? (
@@ -404,7 +402,13 @@ export function AdminAppForm({
                 </p>
               </div>
             </div>
-            <input type="file" accept=".apk,.aab,.zip,.apks" onChange={handleLocalFileInspect} className="sr-only" />
+            <input
+              type="file"
+              accept={getApkFileAccept()}
+              disabled={hashing}
+              onChange={handleLocalFileInspect}
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
+            />
           </label>
 
           {scanReport && (
@@ -1021,22 +1025,21 @@ export function AdminAppForm({
             />
             <div className="flex flex-col gap-2 min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <input
-                  ref={iconInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp,image/x-icon,image/vnd.microsoft.icon,image/heic,image/heif,.png,.jpg,.jpeg,.jfif,.pjpeg,.webp,.gif,.avif,.bmp,.ico,.heic,.heif,image/*"
-                  onChange={handleIconFileUpload}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  disabled={uploadingIcon}
-                  onClick={() => iconInputRef.current?.click()}
-                  className="px-4 py-2 rounded-full bg-[#D91E18] hover:bg-[#B31410] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                <label
+                  className={`relative overflow-hidden min-h-[40px] px-4 py-2 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    uploadingIcon ? 'opacity-60 pointer-events-none' : ''
+                  }`}
                 >
-                  <ImagePlus className="w-3.5 h-3.5" />
-                  {uploadingIcon ? 'Processing icon...' : 'Upload app icon'}
-                </button>
+                  <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+                  <span>{uploadingIcon ? 'Processing icon...' : 'Upload app icon'}</span>
+                  <input
+                    type="file"
+                    accept={getImageFileAccept()}
+                    disabled={uploadingIcon}
+                    onChange={handleIconFileUpload}
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
+                  />
+                </label>
 
                 {coverUrl && (
                   <button
@@ -1142,22 +1145,21 @@ export function AdminAppForm({
           <FeaturedBannerPreview app={previewApp} />
 
           <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={bgInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp,image/heic,image/heif,.png,.jpg,.jpeg,.jfif,.webp,.gif,.avif,.bmp,.heic,.heif,image/*"
-              onChange={handleBgFileUpload}
-              className="hidden"
-            />
-            <button
-              type="button"
-              disabled={uploadingBg}
-              onClick={() => bgInputRef.current?.click()}
-              className="px-4 py-2 rounded-full bg-[var(--md-primary-container)] hover:brightness-95 disabled:opacity-60 text-[var(--md-on-primary-container)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all"
+            <label
+              className={`relative overflow-hidden min-h-[40px] px-4 py-2 rounded-full bg-[var(--md-primary-container)] hover:brightness-95 text-[var(--md-on-primary-container)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                uploadingBg ? 'opacity-60 pointer-events-none' : ''
+              }`}
             >
-              <ImagePlus className="w-3.5 h-3.5" />
-              {uploadingBg ? 'Processing background...' : 'Upload background'}
-            </button>
+              <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+              <span>{uploadingBg ? 'Processing background...' : 'Upload background'}</span>
+              <input
+                type="file"
+                accept={getImageFileAccept()}
+                disabled={uploadingBg}
+                onChange={handleBgFileUpload}
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
+              />
+            </label>
             {featuredBgUrl && (
               <button
                 type="button"
@@ -1329,36 +1331,39 @@ export function AdminAppForm({
             </div>
           )}
           <div className="flex flex-wrap gap-2">
-            <input
-              ref={shotInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp,image/heic,image/heif,image/*"
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                if (screenshots.length >= FIELD_LIMITS.screenshotsCountMax) return;
-                setUploadingShot(true);
-                try {
-                  const res = await compressUploadedFeaturedBackground(file);
-                  setScreenshots((prev) => [...prev, res.dataUrl].slice(0, FIELD_LIMITS.screenshotsCountMax));
-                } catch (err) {
-                  setError(err instanceof Error ? err.message : 'Could not upload screenshot.');
-                } finally {
-                  setUploadingShot(false);
-                  e.target.value = '';
-                }
-              }}
-              className="hidden"
-            />
-            <button
-              type="button"
-              disabled={uploadingShot || screenshots.length >= FIELD_LIMITS.screenshotsCountMax}
-              onClick={() => shotInputRef.current?.click()}
-              className="px-3.5 py-2 rounded-full bg-white dark:bg-[#1E232D] border border-slate-200 dark:border-zinc-700 text-xs font-semibold text-slate-800 dark:text-zinc-200 inline-flex items-center gap-1.5 disabled:opacity-60"
+            <label
+              className={`relative overflow-hidden min-h-[40px] px-3.5 py-2 rounded-full bg-white dark:bg-[#1E232D] border border-slate-200 dark:border-zinc-700 text-xs font-semibold text-slate-800 dark:text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                uploadingShot || screenshots.length >= FIELD_LIMITS.screenshotsCountMax
+                  ? 'opacity-60 pointer-events-none'
+                  : ''
+              }`}
             >
-              <ImagePlus className="w-3.5 h-3.5" />
-              {uploadingShot ? 'Uploading…' : 'Upload screenshot'}
-            </button>
+              <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+              <span>{uploadingShot ? 'Uploading…' : 'Upload screenshot'}</span>
+              <input
+                type="file"
+                accept={getImageFileAccept()}
+                disabled={uploadingShot || screenshots.length >= FIELD_LIMITS.screenshotsCountMax}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  if (screenshots.length >= FIELD_LIMITS.screenshotsCountMax) return;
+                  setUploadingShot(true);
+                  try {
+                    const res = await compressUploadedFeaturedBackground(file);
+                    setScreenshots((prev) =>
+                      [...prev, res.dataUrl].slice(0, FIELD_LIMITS.screenshotsCountMax)
+                    );
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Could not upload screenshot.');
+                  } finally {
+                    setUploadingShot(false);
+                    e.target.value = '';
+                  }
+                }}
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
+              />
+            </label>
             <input
               type="text"
               inputMode="url"
