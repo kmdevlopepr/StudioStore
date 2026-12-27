@@ -4,8 +4,8 @@ import {
   Car,
   Clapperboard,
   GraduationCap,
+  Grid2x2,
   HeartPulse,
-  Layers,
   ListChecks,
   MessageCircle,
   Music2,
@@ -17,12 +17,22 @@ import {
 } from 'lucide-react';
 import type { AppCategory, ListingCategoryId } from '../types.ts';
 
+export type M3Tone = 'primary' | 'secondary' | 'tertiary' | 'neutral';
+
+export const M3_TONE_CLASSES: Record<M3Tone, string> = {
+  primary: 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]',
+  secondary: 'bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)]',
+  tertiary: 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)]',
+  neutral: 'bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface)]',
+};
+
 export interface CategoryVisual {
   label: string;
   labelAr: string;
   subtitle: string;
   subtitleAr: string;
   icon: LucideIcon;
+  tone: M3Tone;
   gradient: string;
   softBg: string;
   accentText: string;
@@ -34,10 +44,11 @@ export const LISTING_CATEGORY_VISUALS: Record<ListingCategoryId, CategoryVisual>
     labelAr: 'التطبيقات',
     subtitle: 'Messaging, notes, media, privacy',
     subtitleAr: 'المراسلة، الملاحظات، الوسائط، الخصوصية',
-    icon: Layers,
+    icon: Grid2x2,
+    tone: 'primary',
     gradient: 'from-[#FF5A4E] via-[#EA2B24] to-[#B91C1C]',
-    softBg: 'bg-[#FDECEC] dark:bg-[#D91E18]/20',
-    accentText: 'text-[#B81D18] dark:text-[#FF8A85]',
+    softBg: 'bg-[var(--md-primary-container)]',
+    accentText: 'text-[var(--md-on-primary-container)]',
   },
   games: {
     label: 'Games',
@@ -45,9 +56,10 @@ export const LISTING_CATEGORY_VISUALS: Record<ListingCategoryId, CategoryVisual>
     subtitle: 'Racing, tactics, arcade, puzzle',
     subtitleAr: 'سباق، استراتيجية، آركيد، ألغاز',
     icon: Gamepad2,
+    tone: 'secondary',
     gradient: 'from-[#FFA043] via-[#F97316] to-[#C2410C]',
-    softBg: 'bg-orange-50 dark:bg-orange-950/40',
-    accentText: 'text-orange-700 dark:text-orange-300',
+    softBg: 'bg-[var(--md-secondary-container)]',
+    accentText: 'text-[var(--md-on-secondary-container)]',
   },
   tools: {
     label: 'Tools',
@@ -55,9 +67,10 @@ export const LISTING_CATEGORY_VISUALS: Record<ListingCategoryId, CategoryVisual>
     subtitle: 'Terminals, developer helpers, utilities',
     subtitleAr: 'أدوات المطورين، النظام، المساعدة',
     icon: Wrench,
+    tone: 'tertiary',
     gradient: 'from-[#60A5FA] via-[#2563EB] to-[#1D4ED8]',
-    softBg: 'bg-blue-50 dark:bg-blue-950/40',
-    accentText: 'text-blue-700 dark:text-blue-300',
+    softBg: 'bg-[var(--md-tertiary-container)]',
+    accentText: 'text-[var(--md-on-tertiary-container)]',
   },
   art_design: {
     label: 'Art & Design',
@@ -65,9 +78,10 @@ export const LISTING_CATEGORY_VISUALS: Record<ListingCategoryId, CategoryVisual>
     subtitle: 'Drawing, photography, creative',
     subtitleAr: 'الرسم، التصوير، الإبداع',
     icon: Palette,
+    tone: 'primary',
     gradient: 'from-[#A78BFA] via-[#7C3AED] to-[#5B21B6]',
-    softBg: 'bg-violet-50 dark:bg-violet-950/40',
-    accentText: 'text-violet-700 dark:text-violet-300',
+    softBg: 'bg-[var(--md-primary-container)]',
+    accentText: 'text-[var(--md-on-primary-container)]',
   },
   auto_vehicles: {
     label: 'Auto & Vehicles',
@@ -75,9 +89,10 @@ export const LISTING_CATEGORY_VISUALS: Record<ListingCategoryId, CategoryVisual>
     subtitle: 'Navigation, maps, diagnostics',
     subtitleAr: 'الملاحة، الخرائط، الفحص',
     icon: Car,
+    tone: 'neutral',
     gradient: 'from-[#94A3B8] via-[#475569] to-[#1E293B]',
-    softBg: 'bg-slate-100 dark:bg-zinc-800',
-    accentText: 'text-slate-700 dark:text-zinc-200',
+    softBg: 'bg-[var(--md-surface-container-highest)]',
+    accentText: 'text-[var(--md-on-surface)]',
   },
   books_reference: {
     label: 'Books & Reference',
@@ -85,9 +100,10 @@ export const LISTING_CATEGORY_VISUALS: Record<ListingCategoryId, CategoryVisual>
     subtitle: 'E-books, dictionaries, guides',
     subtitleAr: 'كتب إلكترونية، قواميس، أدلة',
     icon: BookOpen,
+    tone: 'tertiary',
     gradient: 'from-[#34D399] via-[#059669] to-[#047857]',
-    softBg: 'bg-emerald-50 dark:bg-emerald-950/40',
-    accentText: 'text-emerald-700 dark:text-emerald-300',
+    softBg: 'bg-[var(--md-tertiary-container)]',
+    accentText: 'text-[var(--md-on-tertiary-container)]',
   },
   business: {
     label: 'Business',
@@ -95,9 +111,10 @@ export const LISTING_CATEGORY_VISUALS: Record<ListingCategoryId, CategoryVisual>
     subtitle: 'Finance, management, office',
     subtitleAr: 'المالية، الإدارة، المكتب',
     icon: Briefcase,
+    tone: 'secondary',
     gradient: 'from-[#FBBF24] via-[#D97706] to-[#B45309]',
-    softBg: 'bg-amber-50 dark:bg-amber-950/40',
-    accentText: 'text-amber-700 dark:text-amber-300',
+    softBg: 'bg-[var(--md-secondary-container)]',
+    accentText: 'text-[var(--md-on-secondary-container)]',
   },
   communication: {
     label: 'Communication',
@@ -105,9 +122,10 @@ export const LISTING_CATEGORY_VISUALS: Record<ListingCategoryId, CategoryVisual>
     subtitle: 'Chat, social, messaging',
     subtitleAr: 'الدردشة، المكالمات، الرسائل',
     icon: MessageCircle,
+    tone: 'primary',
     gradient: 'from-[#E879F9] via-[#C026D3] to-[#86198F]',
-    softBg: 'bg-fuchsia-50 dark:bg-fuchsia-950/40',
-    accentText: 'text-fuchsia-700 dark:text-fuchsia-300',
+    softBg: 'bg-[var(--md-primary-container)]',
+    accentText: 'text-[var(--md-on-primary-container)]',
   },
   dating_social: {
     label: 'Dating & Social',
@@ -115,9 +133,10 @@ export const LISTING_CATEGORY_VISUALS: Record<ListingCategoryId, CategoryVisual>
     subtitle: 'Connect, community, meetings',
     subtitleAr: 'التواصل، المجتمعات، اللقاءات',
     icon: Users,
+    tone: 'secondary',
     gradient: 'from-[#FB7185] via-[#E11D48] to-[#9F1239]',
-    softBg: 'bg-rose-50 dark:bg-rose-950/40',
-    accentText: 'text-rose-700 dark:text-rose-300',
+    softBg: 'bg-[var(--md-secondary-container)]',
+    accentText: 'text-[var(--md-on-secondary-container)]',
   },
   education: {
     label: 'Education',
@@ -125,9 +144,10 @@ export const LISTING_CATEGORY_VISUALS: Record<ListingCategoryId, CategoryVisual>
     subtitle: 'Courses, languages, study tools',
     subtitleAr: 'دورات، لغات، أدوات دراسية',
     icon: GraduationCap,
+    tone: 'tertiary',
     gradient: 'from-[#38BDF8] via-[#0284C7] to-[#0369A1]',
-    softBg: 'bg-sky-50 dark:bg-sky-950/40',
-    accentText: 'text-sky-700 dark:text-sky-300',
+    softBg: 'bg-[var(--md-tertiary-container)]',
+    accentText: 'text-[var(--md-on-tertiary-container)]',
   },
   entertainment: {
     label: 'Entertainment',
@@ -135,9 +155,10 @@ export const LISTING_CATEGORY_VISUALS: Record<ListingCategoryId, CategoryVisual>
     subtitle: 'Streaming, video, cinema, events',
     subtitleAr: 'البث، الفيديو، السينما، الفعاليات',
     icon: Clapperboard,
+    tone: 'primary',
     gradient: 'from-[#F472B6] via-[#DB2777] to-[#9D174D]',
-    softBg: 'bg-pink-50 dark:bg-pink-950/40',
-    accentText: 'text-pink-700 dark:text-pink-300',
+    softBg: 'bg-[var(--md-primary-container)]',
+    accentText: 'text-[var(--md-on-primary-container)]',
   },
   health_fitness: {
     label: 'Health & Fitness',
@@ -145,9 +166,10 @@ export const LISTING_CATEGORY_VISUALS: Record<ListingCategoryId, CategoryVisual>
     subtitle: 'Workouts, wellness, tracking',
     subtitleAr: 'التمارين، العافية، المتابعة',
     icon: HeartPulse,
+    tone: 'tertiary',
     gradient: 'from-[#2DD4BF] via-[#0D9488] to-[#0F766E]',
-    softBg: 'bg-teal-50 dark:bg-teal-950/40',
-    accentText: 'text-teal-700 dark:text-teal-300',
+    softBg: 'bg-[var(--md-tertiary-container)]',
+    accentText: 'text-[var(--md-on-tertiary-container)]',
   },
   music_audio: {
     label: 'Music & Audio',
@@ -155,9 +177,10 @@ export const LISTING_CATEGORY_VISUALS: Record<ListingCategoryId, CategoryVisual>
     subtitle: 'Players, podcasts, recording',
     subtitleAr: 'مشغلات، بودكاست، تسجيل',
     icon: Music2,
+    tone: 'secondary',
     gradient: 'from-[#818CF8] via-[#4F46E5] to-[#3730A3]',
-    softBg: 'bg-indigo-50 dark:bg-indigo-950/40',
-    accentText: 'text-indigo-700 dark:text-indigo-300',
+    softBg: 'bg-[var(--md-secondary-container)]',
+    accentText: 'text-[var(--md-on-secondary-container)]',
   },
   productivity: {
     label: 'Productivity',
@@ -165,9 +188,10 @@ export const LISTING_CATEGORY_VISUALS: Record<ListingCategoryId, CategoryVisual>
     subtitle: 'Tasks, calendars, documents',
     subtitleAr: 'المهام، التقاويم، المستندات',
     icon: ListChecks,
+    tone: 'neutral',
     gradient: 'from-[#4ADE80] via-[#16A34A] to-[#15803D]',
-    softBg: 'bg-green-50 dark:bg-green-950/40',
-    accentText: 'text-green-700 dark:text-green-300',
+    softBg: 'bg-[var(--md-surface-container-highest)]',
+    accentText: 'text-[var(--md-on-surface)]',
   },
 };
 
@@ -198,26 +222,20 @@ export function CategoryIconBadge({
   const Icon = visual.icon;
   const dims =
     size === 'lg'
-      ? 'w-12 h-12 rounded-[16px]'
+      ? 'w-11 h-11 rounded-[14px]'
       : size === 'sm'
       ? 'w-7 h-7 rounded-[9px]'
-      : 'w-11 h-11 rounded-[14px]';
-  const iconSize = size === 'lg' ? 'w-6 h-6' : size === 'sm' ? 'w-4 h-4' : 'w-[22px] h-[22px]';
+      : 'w-9 h-9 rounded-[12px]';
+  const iconSize = size === 'lg' ? 'w-[22px] h-[22px]' : size === 'sm' ? 'w-4 h-4' : 'w-[18px] h-[18px]';
 
   return (
     <span
-      className={`relative shrink-0 inline-flex items-center justify-center bg-gradient-to-br ${visual.gradient} text-white shadow-[0_6px_16px_-4px_rgba(15,23,42,0.35)] ring-1 ring-inset ring-white/25 ${dims}`}
+      className={`shrink-0 inline-flex items-center justify-center ring-1 ring-inset ring-[var(--md-outline-variant)]/35 transition-colors ${M3_TONE_CLASSES[visual.tone]} ${dims}`}
     >
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 rounded-[inherit] bg-[radial-gradient(circle_at_30%_20%,rgba(255,255,255,0.28),transparent_58%)]"
-      />
-      <Icon className={`${iconSize} relative drop-shadow-[0_1px_1.5px_rgba(0,0,0,0.18)]`} strokeWidth={2} />
+      <Icon className={iconSize} strokeWidth={2.1} />
     </span>
   );
 }
-
-export type M3Tone = 'primary' | 'secondary' | 'tertiary' | 'neutral';
 
 export function SectionIconBadge({
   icon: Icon,
@@ -226,18 +244,9 @@ export function SectionIconBadge({
   icon: LucideIcon;
   tone?: M3Tone;
 }) {
-  const toneClasses =
-    tone === 'secondary'
-      ? 'bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)]'
-      : tone === 'tertiary'
-      ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)]'
-      : tone === 'neutral'
-      ? 'bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface)]'
-      : 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]';
-
   return (
     <span
-      className={`shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-[12px] ring-1 ring-inset ring-[var(--md-outline-variant)]/35 transition-colors ${toneClasses}`}
+      className={`shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-[12px] ring-1 ring-inset ring-[var(--md-outline-variant)]/35 transition-colors ${M3_TONE_CLASSES[tone]}`}
     >
       <Icon className="w-[18px] h-[18px]" strokeWidth={2.1} />
     </span>

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, ChevronRight, Layers } from 'lucide-react';
+import { ArrowLeft, ChevronRight } from 'lucide-react';
 import { LISTING_CATEGORY_IDS, type ListingCategoryId, type StoreApp } from '../types.ts';
 import {
   evaluateAppAvailability,
@@ -92,8 +92,8 @@ export function CategoriesView({
         </div>
 
         {list.length === 0 ? (
-          <div className="rounded-[24px] bg-[var(--md-surface-container)] border border-[var(--md-outline-variant)]/25 p-10 text-center space-y-2">
-            <Layers className="w-8 h-8 mx-auto text-[var(--md-on-surface-variant)] opacity-60" />
+          <div className="rounded-[24px] bg-[var(--md-surface-container)] border border-[var(--md-outline-variant)]/25 p-10 text-center space-y-2.5 flex flex-col items-center">
+            <CategoryIconBadge category={selectedCategory} size="lg" />
             <p className="text-sm font-semibold text-[var(--md-on-surface)]">
               {t.noAppsInCategory}
             </p>

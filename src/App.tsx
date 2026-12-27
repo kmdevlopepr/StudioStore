@@ -84,7 +84,7 @@ import {
 } from './components/AppCard.tsx';
 import { CategoriesView } from './components/CategoriesView.tsx';
 import { TrendingSection } from './components/TrendingSection.tsx';
-import type { M3Tone } from './components/StoreIcons.tsx';
+import { M3_TONE_CLASSES, type M3Tone } from './components/StoreIcons.tsx';
 import { AppDetailModal } from './components/AppDetailModal.tsx';
 import { LibraryDrawer } from './components/LibraryDrawer.tsx';
 import { SearchOverlay } from './components/SearchOverlay.tsx';
@@ -1369,11 +1369,11 @@ function StudioStoreApp() {
                       className="flex items-center gap-2.5 overflow-x-auto no-scrollbar px-4 sm:px-6 lg:px-8"
                     >
                       {[
-                        { id: 'apps', label: t.apps, onClick: () => setBrowseTab('categories'), icon: Grid2x2, tint: 'bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[#B31410] dark:text-[#FF8A85]' },
-                        { id: 'tools', label: t.tools, onClick: () => handleSelectSection('tools'), icon: Wrench, tint: 'bg-slate-100 dark:bg-zinc-800 text-slate-800 dark:text-zinc-200' },
-                        { id: 'games', label: t.games, onClick: () => handleSelectSection('games'), icon: Gamepad2, tint: 'bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300' },
-                        { id: 'charts', label: t.topCharts, onClick: () => setBrowseTab('top-charts'), icon: Trophy, tint: 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300' },
-                        { id: 'updates', label: t.updates, onClick: () => handleSelectSection('updates'), icon: History, tint: 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300' },
+                        { id: 'apps', label: t.apps, onClick: () => setBrowseTab('categories'), icon: Grid2x2, tone: 'primary' as M3Tone },
+                        { id: 'tools', label: t.tools, onClick: () => handleSelectSection('tools'), icon: Wrench, tone: 'tertiary' as M3Tone },
+                        { id: 'games', label: t.games, onClick: () => handleSelectSection('games'), icon: Gamepad2, tone: 'secondary' as M3Tone },
+                        { id: 'charts', label: t.topCharts, onClick: () => setBrowseTab('top-charts'), icon: Trophy, tone: 'primary' as M3Tone },
+                        { id: 'updates', label: t.updates, onClick: () => handleSelectSection('updates'), icon: History, tone: 'neutral' as M3Tone },
                       ].map((shortcut) => {
                         const SIcon = shortcut.icon;
                         const updateBadge =
@@ -1387,8 +1387,8 @@ function StudioStoreApp() {
                             onClick={shortcut.onClick}
                             className="shrink-0 inline-flex items-center gap-2 ps-2 pe-4 py-2 rounded-2xl bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] text-xs sm:text-sm font-semibold text-[var(--md-on-surface)] transition-colors"
                           >
-                            <span className={`w-7 h-7 rounded-xl flex items-center justify-center ${shortcut.tint}`}>
-                              <SIcon className="w-4 h-4" strokeWidth={2.2} />
+                            <span className={`w-7 h-7 rounded-[10px] ring-1 ring-inset ring-[var(--md-outline-variant)]/35 flex items-center justify-center ${M3_TONE_CLASSES[shortcut.tone]}`}>
+                              <SIcon className="w-4 h-4" strokeWidth={2.1} />
                             </span>
                             <span>{shortcut.label}</span>
                             {updateBadge > 0 && (
