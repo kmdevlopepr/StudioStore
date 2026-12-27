@@ -16,12 +16,24 @@ import {
   APK_ARCHITECTURES,
   FEATURED_GRADIENT_PRESETS,
   FIELD_LIMITS,
+  LISTING_CATEGORY_IDS,
+  LISTING_CATEGORY_LABELS,
+  listingCategoryToPrimary,
   type AppCategory,
   type AppFormInput,
   type AppStatus,
+  type CountryRuleMode,
+  type ListingCategoryId,
   type Platform,
+  type ReleaseAvailability,
   type StoreApp,
 } from '../types.ts';
+import {
+  COMMON_COUNTRIES,
+  getAppListingCategory,
+  getCountryLabel,
+  normalizeCountryCode,
+} from '../utils/countryAvailability.ts';
 import { COVER_PRESETS } from '../data/showcaseCatalog.ts';
 import { formatBytes, slugifyAppId } from '../utils/sqlExport.ts';
 import {
@@ -33,6 +45,7 @@ import {
 import { getReadableErrorMessage } from '../firebase.ts';
 import { AppBannerCard, FeaturedBannerPreview } from './AppCard.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
+import { CategoryIconBadge } from './StoreIcons.tsx';
 
 interface AdminAppFormProps {
   initialApp: StoreApp | null;
@@ -67,6 +80,19 @@ export function AdminAppForm({
   const [tagline, setTagline] = useState(initialApp?.tagline || '');
   const [description, setDescription] = useState(initialApp?.description || '');
   const [category, setCategory] = useState<AppCategory>(initialApp?.category || 'apps');
+  const [listingCategory, setListingCategory] = useState<ListingCategoryId>(() =>
+    initialApp ? getAppListingCategory(initialApp) : 'apps'
+  );
+  const [releaseAvailability, setReleaseAvailability] = useState<ReleaseAvailability>(
+    initialApp?.releaseAvailability === 'not_published' ? 'not_published' : 'available'
+  );
+  const [countryMode, setCountryMode] = useState<CountryRuleMode>(
+    initialApp?.countryMode === 'allow' || initialApp?.countryMode === 'deny'
+      ? initialApp.countryMode
+      : 'all'
+  );
+  const [countries, setCountries] = useState<string[]>(initialApp?.countries || []);
+  const [countryDraft, setCountryDraft] = useState('');
   const [authorName, setAuthorName] = useState(
     initialApp?.authorName || defaultAuthor || 'BuildShelf Studio'
   );
@@ -230,6 +256,10 @@ export function AdminAppForm({
           tagline,
           description,
           category,
+          listingCategory,
+          releaseAvailability,
+          countryMode,
+          countries,
           authorName,
           currentVersion,
           releaseDate,
@@ -275,6 +305,10 @@ export function AdminAppForm({
     tagline: tagline || 'Short summary describing your Android app, tool, or game.',
     description,
     category,
+    listingCategory,
+    releaseAvailability,
+    countryMode,
+    countries,
     authorName: authorName || 'Developer',
     ownerId: 'preview',
     currentVersion: currentVersion || '1.0.0',
@@ -568,58 +602,241 @@ export function AdminAppForm({
           />
         </div>
 
-        {/* Category & Developer */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        {/* Category Listing & Developer */}
+        <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-[#F7F8FA]/70 dark:bg-[#15181F] p-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="app-listing-category" className={labelClass}>
+                Category listing (14 store categories) *
+              </label>
+              <div className="flex items-center gap-2.5">
+                <CategoryIconBadge category={listingCategory} size="sm" />
+                <select
+                  id="app-listing-category"
+                  value={listingCategory}
+                  onChange={(e) => {
+                    const next = e.target.value as ListingCategoryId;
+                    setListingCategory(next);
+                    setCategory(listingCategoryToPrimary(next));
+                  }}
+                  className={inputClass}
+                >
+                  {LISTING_CATEGORY_IDS.map((catId) => (
+                    <option key={catId} value={catId}>
+                      {LISTING_CATEGORY_LABELS[catId]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400">
+                Choose the exact category row where this app will be posted.
+              </p>
+            </div>
+
+            <div>
+              <span className={labelClass}>Primary store tab *</span>
+              <div className="flex gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-zinc-800/80">
+                {(['apps', 'tools', 'games'] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCategory(cat)}
+                    className={`flex-1 py-2 text-xs font-semibold rounded-lg capitalize transition-colors ${
+                      category === cat
+                        ? 'bg-white dark:bg-[#1B1E23] text-[#D91E18] dark:text-[#FF8A85] shadow-sm'
+                        : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="app-author" className={labelClass}>
+                Developer name *
+              </label>
+              <input
+                id="app-author"
+                type="text"
+                required
+                maxLength={FIELD_LIMITS.authorNameMax}
+                value={authorName}
+                onChange={(e) => setAuthorName(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="app-license" className={labelClass}>
+                License *
+              </label>
+              <input
+                id="app-license"
+                type="text"
+                required
+                maxLength={FIELD_LIMITS.licenseMax}
+                value={license}
+                onChange={(e) => setLicense(e.target.value)}
+                placeholder="Free, MIT, Open Source"
+                className={inputClass}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Availability & Country Restrictions */}
+        <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-[#F7F8FA]/70 dark:bg-[#15181F] p-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <span className="block text-xs font-semibold text-[#111318] dark:text-white">
+                Availability &amp; Country Access
+              </span>
+              <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                Mark as not published yet or restrict downloads by country.
+              </p>
+            </div>
+            <div className="inline-flex p-1 rounded-xl bg-slate-200/70 dark:bg-zinc-800/80 shrink-0">
+              <button
+                type="button"
+                onClick={() => setReleaseAvailability('available')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                  releaseAvailability === 'available'
+                    ? 'bg-white dark:bg-[#1B1E23] text-emerald-700 dark:text-emerald-400 shadow-sm'
+                    : 'text-slate-600 dark:text-zinc-400'
+                }`}
+              >
+                Available now
+              </button>
+              <button
+                type="button"
+                onClick={() => setReleaseAvailability('not_published')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                  releaseAvailability === 'not_published'
+                    ? 'bg-white dark:bg-[#1B1E23] text-amber-700 dark:text-amber-300 shadow-sm'
+                    : 'text-slate-600 dark:text-zinc-400'
+                }`}
+              >
+                Not published yet
+              </button>
+            </div>
+          </div>
+
+          {releaseAvailability === 'not_published' && (
+            <p className="rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-800/60 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+              Users will see this app marked as <strong>Not available</strong> and cannot download it yet.
+            </p>
+          )}
+
           <div>
-            <span className={labelClass}>Category *</span>
-            <div className="flex gap-1 p-1 rounded-xl bg-slate-100 dark:bg-zinc-800/80">
-              {(['apps', 'tools', 'games'] as const).map((cat) => (
+            <span className={labelClass}>Country rule</span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-200/70 dark:bg-zinc-800/80">
+              {(
+                [
+                  { id: 'all', label: 'All countries' },
+                  { id: 'allow', label: 'Only selected countries' },
+                  { id: 'deny', label: 'All except selected' },
+                ] as const
+              ).map((opt) => (
                 <button
-                  key={cat}
+                  key={opt.id}
                   type="button"
-                  onClick={() => setCategory(cat)}
-                  className={`flex-1 py-1.5 text-xs font-medium rounded-lg capitalize transition-colors ${
-                    category === cat
+                  onClick={() => setCountryMode(opt.id)}
+                  className={`py-2 px-2.5 text-xs font-semibold rounded-lg transition-colors ${
+                    countryMode === opt.id
                       ? 'bg-white dark:bg-[#1B1E23] text-[#D91E18] dark:text-[#FF8A85] shadow-sm'
                       : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  {cat}
+                  {opt.label}
                 </button>
               ))}
             </div>
           </div>
 
-          <div>
-            <label htmlFor="app-author" className={labelClass}>
-              Developer name *
-            </label>
-            <input
-              id="app-author"
-              type="text"
-              required
-              maxLength={FIELD_LIMITS.authorNameMax}
-              value={authorName}
-              onChange={(e) => setAuthorName(e.target.value)}
-              className={inputClass}
-            />
-          </div>
+          {countryMode !== 'all' && (
+            <div className="space-y-2.5">
+              <p className="text-[11px] text-slate-600 dark:text-zinc-400">
+                {countryMode === 'allow'
+                  ? 'Users outside the selected countries will see "Not available for your country".'
+                  : 'Users inside the selected countries will see "Not available for your country".'}
+              </p>
 
-          <div>
-            <label htmlFor="app-license" className={labelClass}>
-              License *
-            </label>
-            <input
-              id="app-license"
-              type="text"
-              required
-              maxLength={FIELD_LIMITS.licenseMax}
-              value={license}
-              onChange={(e) => setLicense(e.target.value)}
-              placeholder="Free, MIT, Open Source"
-              className={inputClass}
-            />
-          </div>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  maxLength={2}
+                  value={countryDraft}
+                  onChange={(e) => setCountryDraft(normalizeCountryCode(e.target.value))}
+                  placeholder="ISO code (e.g. DZ, US, FR)"
+                  className={`${inputClass} w-44 font-mono text-xs uppercase`}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const code = normalizeCountryCode(countryDraft);
+                    if (code.length === 2 && !countries.includes(code)) {
+                      setCountries((prev) => [...prev, code].slice(0, FIELD_LIMITS.countriesMax));
+                    }
+                    setCountryDraft('');
+                  }}
+                  className="px-4 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
+                >
+                  Add country
+                </button>
+              </div>
+
+              {countries.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {countries.map((code) => (
+                    <span
+                      key={code}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[#B81D18] dark:text-[#FF8A85] px-3 py-1 text-xs font-semibold"
+                    >
+                      {getCountryLabel(code)}
+                      <button
+                        type="button"
+                        onClick={() => setCountries((prev) => prev.filter((c) => c !== code))}
+                        aria-label={`Remove ${code}`}
+                        className="hover:opacity-70"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {COMMON_COUNTRIES.slice(0, 18).map((c) => {
+                  const selected = countries.includes(c.code);
+                  return (
+                    <button
+                      key={c.code}
+                      type="button"
+                      onClick={() =>
+                        setCountries((prev) =>
+                          selected
+                            ? prev.filter((item) => item !== c.code)
+                            : [...prev, c.code].slice(0, FIELD_LIMITS.countriesMax)
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                        selected
+                          ? 'bg-[#D91E18] text-white border-[#D91E18]'
+                          : 'bg-white dark:bg-[#121417] text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:border-[#D91E18]/50'
+                      }`}
+                    >
+                      {c.flag} {c.code}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Version, Date, APK File */}

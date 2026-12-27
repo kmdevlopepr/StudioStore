@@ -132,7 +132,7 @@ export function AppIconTile({
 
   return (
     <div
-      className={`relative shrink-0 overflow-hidden rounded-[24%] ring-1 ring-inset ring-black/[0.08] dark:ring-white/[0.12] shadow-[0_3px_10px_rgba(15,23,42,0.12)] ${sizeClass} ${className}`}
+      className={`relative shrink-0 overflow-hidden rounded-[26%] ring-1 ring-inset ring-black/[0.08] dark:ring-white/[0.14] shadow-[0_6px_16px_-6px_rgba(15,23,42,0.32)] ${sizeClass} ${className}`}
     >
       {showImage ? (
         <img
@@ -147,15 +147,14 @@ export function AppIconTile({
           className={`relative w-full h-full flex items-center justify-center bg-gradient-to-br ${
             vectorPreset
               ? `${vectorPreset.gradient} ${vectorPreset.fg}`
-              : 'from-[#E53935] via-[#D91E18] to-[#8F110D] text-white'
+              : 'from-[#FF5A4E] via-[#EA2B24] to-[#B91C1C] text-white'
           }`}
         >
-          {/* Subtle top glossy sheen like native Android adaptive icons */}
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/[0.22] to-transparent"
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_28%_18%,rgba(255,255,255,0.32),transparent_56%)]"
           />
-          <Icon className="relative w-[48%] h-[48%] drop-shadow-[0_1px_2px_rgba(0,0,0,0.2)]" strokeWidth={2.1} />
+          <Icon className="relative w-[46%] h-[46%] drop-shadow-[0_1px_2px_rgba(0,0,0,0.22)]" strokeWidth={2} />
         </div>
       )}
     </div>

@@ -44,6 +44,8 @@ import {
 import { SHOWCASE_APPS, SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
 import { compareVersions } from '../utils/deviceUpdates.ts';
 import { buildDiamondClaimId } from '../utils/diamonds.ts';
+import { normalizeCountriesList } from '../utils/countryAvailability.ts';
+import { LISTING_CATEGORY_IDS } from '../types.ts';
 
 function sanitizeString(value: string, maxLen: number): string {
   return value.trim().slice(0, maxLen);
@@ -149,6 +151,20 @@ export function validateAppForm(input: AppFormInput): string | null {
   }
   if (input.changelog.length > FIELD_LIMITS.changelogMax) {
     return 'Release notes must be 2,000 characters or fewer.';
+  }
+  if (
+    input.listingCategory &&
+    !(LISTING_CATEGORY_IDS as readonly string[]).includes(input.listingCategory)
+  ) {
+    return 'Please choose a valid category listing.';
+  }
+  if (
+    (input.countryMode === 'allow' || input.countryMode === 'deny') &&
+    normalizeCountriesList(input.countries).length === 0
+  ) {
+    return input.countryMode === 'allow'
+      ? 'Select at least one allowed country, or switch back to All countries.'
+      : 'Select at least one excluded country, or switch back to All countries.';
   }
   return null;
 }
@@ -381,6 +397,17 @@ export async function saveApp(
     tagline: sanitizeString(input.tagline, FIELD_LIMITS.taglineMax),
     description: sanitizeString(input.description, FIELD_LIMITS.descriptionMax),
     category: input.category,
+    listingCategory: (LISTING_CATEGORY_IDS as readonly string[]).includes(input.listingCategory)
+      ? input.listingCategory
+      : input.category,
+    releaseAvailability:
+      input.releaseAvailability === 'not_published' ? 'not_published' : 'available',
+    countryMode:
+      input.countryMode === 'allow' || input.countryMode === 'deny' ? input.countryMode : 'all',
+    countries:
+      input.countryMode === 'allow' || input.countryMode === 'deny'
+        ? normalizeCountriesList(input.countries)
+        : [],
     authorName: sanitizeString(input.authorName, FIELD_LIMITS.authorNameMax),
     currentVersion: sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
     releaseDate: input.releaseDate.trim(),

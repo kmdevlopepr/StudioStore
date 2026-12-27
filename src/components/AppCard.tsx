@@ -6,15 +6,19 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
-  HardDrive,
   RefreshCw,
-  Tag,
   type LucideIcon,
 } from 'lucide-react';
 import { CATEGORY_LABELS, type StoreApp } from '../types.ts';
 import { getAppPackageName, type DeviceUpdateMatch } from '../utils/deviceUpdates.ts';
+import { getAppListingCategory } from '../utils/countryAvailability.ts';
 import { AppIconTile } from './AppIconTile.tsx';
-import { CATEGORY_VISUALS, formatDownloads, MetaItem } from './StoreIcons.tsx';
+import {
+  LISTING_CATEGORY_VISUALS,
+  SectionIconBadge,
+  formatDownloads,
+  MetaItem,
+} from './StoreIcons.tsx';
 import { useLanguage } from '../i18n.tsx';
 
 interface AppCardProps {
@@ -45,10 +49,12 @@ export function AppCard({ app, onOpen }: AppCardProps) {
       <span className="mt-2.5 text-[12.5px] sm:text-[13px] font-semibold text-[var(--md-on-surface)] leading-[1.28] line-clamp-2 w-full">
         {app.title}
       </span>
-      <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[var(--md-on-surface-variant)] tabular-nums truncate w-full">
-        <HardDrive className="w-3 h-3 shrink-0 opacity-75" strokeWidth={2} />
-        <span className="truncate">{app.fileSize}</span>
-      </span>
+      <MetaItem
+        kind="size"
+        value={app.fileSize}
+        className="mt-0.5 text-[11px] text-[var(--md-on-surface-variant)] truncate w-full"
+        iconClassName="w-[13px] h-[13px] text-sky-600 dark:text-sky-400"
+      />
     </button>
   );
 }
@@ -389,6 +395,7 @@ export function AppCarouselBanner({
 export function AppGroupedShelf({
   title,
   icon: Icon,
+  accentGradient,
   apps,
   onOpenApp,
   onQuickDownload,
@@ -397,13 +404,14 @@ export function AppGroupedShelf({
 }: {
   title: string;
   icon?: LucideIcon;
+  accentGradient?: string;
   apps: StoreApp[];
   onOpenApp: (app: StoreApp) => void;
   onQuickDownload: (app: StoreApp) => void;
   onSeeAll?: () => void;
   installedMap?: Record<string, boolean>;
 }) {
-  const { t } = useLanguage();
+  const { isRtl, t } = useLanguage();
   if (apps.length === 0) return null;
 
   const columns: StoreApp[][] = [];
@@ -415,12 +423,8 @@ export function AppGroupedShelf({
     <section className="space-y-3.5">
       <div className="flex items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
         <div className="flex items-center gap-2.5 min-w-0">
-          {Icon && (
-            <span className="w-7 h-7 rounded-lg bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] flex items-center justify-center shrink-0">
-              <Icon className="w-4 h-4" strokeWidth={2.2} />
-            </span>
-          )}
-          <h2 className="font-display text-[17px] sm:text-[18px] font-bold tracking-tight text-[var(--md-on-surface)] truncate">
+          {Icon && <SectionIconBadge icon={Icon} gradient={accentGradient} />}
+          <h2 className="font-display text-[17.5px] sm:text-[18.5px] font-bold tracking-[-0.015em] text-[var(--md-on-surface)] truncate">
             {title}
           </h2>
         </div>
@@ -431,7 +435,7 @@ export function AppGroupedShelf({
             aria-label={`View all ${title}`}
             className="min-w-[36px] min-h-[36px] -mr-2 flex items-center justify-center rounded-full text-[var(--md-primary)] hover:bg-[var(--md-primary-container)]/55 transition-colors shrink-0"
           >
-            <ChevronRight className="w-5 h-5" strokeWidth={2.2} />
+            <ChevronRight className="w-5 h-5 rtl:rotate-180" strokeWidth={2.2} />
           </button>
         )}
       </div>
@@ -443,8 +447,10 @@ export function AppGroupedShelf({
             className="w-[85vw] max-w-[360px] xl:w-auto xl:max-w-none shrink-0 snap-start rounded-[28px] bg-[var(--md-surface-container)] divide-y divide-[var(--md-outline-variant)]/25 overflow-hidden"
           >
             {col.map((app) => {
-              const catVisual = CATEGORY_VISUALS[app.category];
+              const listingCat = getAppListingCategory(app);
+              const catVisual = LISTING_CATEGORY_VISUALS[listingCat] || LISTING_CATEGORY_VISUALS.apps;
               const CatIcon = catVisual.icon;
+              const catLabel = isRtl ? catVisual.labelAr : catVisual.label;
               return (
                 <div
                   key={app.id}
@@ -467,17 +473,21 @@ export function AppGroupedShelf({
                     sizeClass="w-[54px] h-[54px]"
                   />
                   <div className="min-w-0 flex-1">
-                    <p className="text-[14px] font-semibold text-[var(--md-on-surface)] truncate">
+                    <p className="font-display text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--md-on-surface)] truncate">
                       {app.title}
                     </p>
-                    <div className="mt-0.5 flex items-center gap-2.5 text-[11px] text-[var(--md-on-surface-variant)]">
-                      <span className="inline-flex items-center gap-1 truncate">
-                        <CatIcon className="w-3 h-3 shrink-0 opacity-80" strokeWidth={2} />
-                        {CATEGORY_LABELS[app.category]}
+                    <div className="mt-1 flex items-center gap-3 text-[11.5px] font-sans font-medium text-[var(--md-on-surface-variant)]">
+                      <span className="inline-flex items-center gap-1.5 truncate">
+                        <span
+                          className={`inline-flex w-[17px] h-[17px] rounded-[5px] items-center justify-center shrink-0 ${catVisual.softBg} ${catVisual.accentText}`}
+                        >
+                          <CatIcon className="w-[11px] h-[11px]" strokeWidth={2.4} />
+                        </span>
+                        <span className="truncate">{catLabel}</span>
                       </span>
-                      <MetaItem kind="size" value={app.fileSize} className="font-mono" />
+                      <MetaItem kind="size" value={app.fileSize} />
                     </div>
-                    <div className="mt-0.5 flex items-center gap-2.5 text-[11px] font-mono text-[var(--md-on-surface-variant)]">
+                    <div className="mt-1 flex items-center gap-3 text-[11.5px] font-sans font-medium text-[var(--md-on-surface-variant)]/90">
                       <MetaItem kind="version" value={`v${app.currentVersion}`} />
                       <MetaItem kind="downloads" value={formatDownloads(app.downloadCount)} />
                     </div>
@@ -510,12 +520,14 @@ export function AppGroupedShelf({
 export function AppShelf({
   title,
   icon: Icon,
+  accentGradient,
   apps,
   onOpenApp,
   onSeeAll,
 }: {
   title: string;
   icon?: LucideIcon;
+  accentGradient?: string;
   apps: StoreApp[];
   onOpenApp: (app: StoreApp) => void;
   onSeeAll?: () => void;
@@ -526,12 +538,8 @@ export function AppShelf({
     <section className="space-y-3.5">
       <div className="flex items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
         <div className="flex items-center gap-2.5 min-w-0">
-          {Icon && (
-            <span className="w-7 h-7 rounded-lg bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] flex items-center justify-center shrink-0">
-              <Icon className="w-4 h-4" strokeWidth={2.2} />
-            </span>
-          )}
-          <h2 className="font-display text-[17px] sm:text-[18px] font-bold tracking-tight text-[var(--md-on-surface)] truncate">
+          {Icon && <SectionIconBadge icon={Icon} gradient={accentGradient} />}
+          <h2 className="font-display text-[17.5px] sm:text-[18.5px] font-bold tracking-[-0.015em] text-[var(--md-on-surface)] truncate">
             {title}
           </h2>
         </div>
@@ -542,7 +550,7 @@ export function AppShelf({
             aria-label={`View all ${title}`}
             className="min-w-[36px] min-h-[36px] -mr-2 flex items-center justify-center rounded-full text-[var(--md-primary)] hover:bg-[var(--md-primary-container)]/55 transition-colors shrink-0"
           >
-            <ChevronRight className="w-5 h-5" strokeWidth={2.2} />
+            <ChevronRight className="w-5 h-5 rtl:rotate-180" strokeWidth={2.2} />
           </button>
         )}
       </div>
@@ -568,10 +576,13 @@ export function AppChartRow({
   onOpen,
   onQuickDownload,
   isInstalled,
-}: AppCardProps & { rank: number; isInstalled?: boolean }) {
-  const { t } = useLanguage();
-  const catVisual = CATEGORY_VISUALS[app.category];
+  unavailableLabel,
+}: AppCardProps & { rank: number; isInstalled?: boolean; unavailableLabel?: string }) {
+  const { isRtl, t } = useLanguage();
+  const listingCat = getAppListingCategory(app);
+  const catVisual = LISTING_CATEGORY_VISUALS[listingCat] || LISTING_CATEGORY_VISUALS.apps;
   const CatIcon = catVisual.icon;
+  const catLabel = isRtl ? catVisual.labelAr : catVisual.label;
 
   const rankBadge =
     rank === 1
@@ -610,42 +621,52 @@ export function AppChartRow({
       />
 
       <div className="min-w-0 flex-1">
-        <h3 className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
+        <h3 className="font-display text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--md-on-surface)] truncate">
           {app.title}
         </h3>
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--md-on-surface-variant)]">
-          <span className="inline-flex items-center gap-1">
-            <CatIcon className="w-3.5 h-3.5 shrink-0 opacity-80" strokeWidth={2} />
-            {CATEGORY_LABELS[app.category]}
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] font-sans font-medium text-[var(--md-on-surface-variant)]">
+          <span className="inline-flex items-center gap-1.5">
+            <span
+              className={`inline-flex w-[17px] h-[17px] rounded-[5px] items-center justify-center shrink-0 ${catVisual.softBg} ${catVisual.accentText}`}
+            >
+              <CatIcon className="w-[11px] h-[11px]" strokeWidth={2.4} />
+            </span>
+            {catLabel}
           </span>
-          <MetaItem kind="version" value={`v${app.currentVersion}`} className="font-mono text-[11.5px]" />
-          <MetaItem kind="size" value={app.fileSize} className="font-mono text-[11.5px]" />
-          <MetaItem kind="downloads" value={formatDownloads(app.downloadCount)} className="hidden sm:inline-flex font-mono text-[11.5px]" />
+          <MetaItem kind="version" value={`v${app.currentVersion}`} />
+          <MetaItem kind="size" value={app.fileSize} />
+          <MetaItem kind="downloads" value={formatDownloads(app.downloadCount)} className="hidden sm:inline-flex" />
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          if (onQuickDownload) onQuickDownload(app);
-          else onOpen(app);
-        }}
-        className={`shrink-0 min-h-[38px] px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap ${
-          isInstalled
-            ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
-            : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
-        }`}
-      >
-        {isInstalled ? (
-          t.open
-        ) : (
-          <>
-            <Download className="w-3.5 h-3.5" strokeWidth={2.2} />
-            {t.install}
-          </>
-        )}
-      </button>
+      {unavailableLabel ? (
+        <span className="shrink-0 max-w-[140px] truncate px-3 py-1.5 rounded-full bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] text-[11px] font-semibold">
+          {unavailableLabel}
+        </span>
+      ) : (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (onQuickDownload) onQuickDownload(app);
+            else onOpen(app);
+          }}
+          className={`shrink-0 min-h-[38px] px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap ${
+            isInstalled
+              ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
+              : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
+          }`}
+        >
+          {isInstalled ? (
+            t.open
+          ) : (
+            <>
+              <Download className="w-3.5 h-3.5" strokeWidth={2.2} />
+              {t.install}
+            </>
+          )}
+        </button>
+      )}
     </div>
   );
 }
@@ -696,18 +717,18 @@ export function AppUpdateRow({
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <h3 className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
+              <h3 className="font-display text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--md-on-surface)] truncate">
                 {app.title}
               </h3>
               {hasUpdate && deviceMatch && (
-                <span className="shrink-0 inline-flex items-center gap-1 text-[11.5px] font-mono font-semibold text-[var(--md-primary)]">
+                <span className="shrink-0 inline-flex items-center gap-1 text-[11.5px] font-sans tabular-nums font-semibold text-[var(--md-primary)]">
                   v{deviceMatch.installed.version}
                   <ArrowRight className="w-3 h-3 rtl:rotate-180" strokeWidth={2.5} />
                   v{app.currentVersion}
                 </span>
               )}
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] font-mono text-[var(--md-on-surface-variant)]">
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] font-sans font-medium text-[var(--md-on-surface-variant)]">
               <MetaItem kind="version" value={`v${app.currentVersion}`} iconClassName="text-[var(--md-primary)]" />
               <MetaItem kind="size" value={app.fileSize} />
               <MetaItem kind="date" value={app.releaseDate} />
@@ -842,13 +863,9 @@ export function AppBannerCard({ app, onOpen, onQuickDownload }: AppCardProps) {
         <p className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
           {app.title}
         </p>
-        <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] font-mono text-[var(--md-on-surface-variant)]">
-          <span className="inline-flex items-center gap-1">
-            <Tag className="w-3 h-3" />v{app.currentVersion}
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <HardDrive className="w-3 h-3" />{app.fileSize}
-          </span>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] text-[var(--md-on-surface-variant)]">
+          <MetaItem kind="version" value={`v${app.currentVersion}`} />
+          <MetaItem kind="size" value={app.fileSize} />
         </div>
       </div>
       <button

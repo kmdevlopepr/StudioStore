@@ -125,6 +125,19 @@ interface Translations {
   installedOnDevice: string;
   upToDate: string;
   updateAvailable: string;
+  activeCategories: string;
+  allCategories: string;
+  categoriesCount: string;
+  notAvailable: string;
+  notPublishedYet: string;
+  notAvailableInCountry: string;
+  countryRegion: string;
+  autoDetectCountry: string;
+  backgroundAccess: string;
+  backgroundAccessDesc: string;
+  installStoreApp: string;
+  installOnIos: string;
+  noAppsInCategory: string;
 }
 
 const EN: Translations = {
@@ -242,6 +255,19 @@ const EN: Translations = {
   installedOnDevice: 'Installed on this device',
   upToDate: 'Up to date',
   updateAvailable: 'Update available',
+  activeCategories: 'Active categories',
+  allCategories: 'All categories',
+  categoriesCount: 'categories',
+  notAvailable: 'Not available',
+  notPublishedYet: 'This app has not been published yet.',
+  notAvailableInCountry: 'Not available for your country',
+  countryRegion: 'Country / Region',
+  autoDetectCountry: 'Auto-detect',
+  backgroundAccess: 'Keep running in background',
+  backgroundAccessDesc: 'Keep downloads and store state alive when switching apps or minimizing.',
+  installStoreApp: 'Install BuildShelf app',
+  installOnIos: 'Install on iPhone / iPad',
+  noAppsInCategory: 'No apps listed in this category yet.',
 };
 
 const AR: Translations = {
@@ -359,6 +385,19 @@ const AR: Translations = {
   installedOnDevice: 'مثبّت على هذا الجهاز',
   upToDate: 'مُحدَّث',
   updateAvailable: 'يتوفر تحديث',
+  activeCategories: 'الفئات النشطة',
+  allCategories: 'جميع الفئات',
+  categoriesCount: 'فئة',
+  notAvailable: 'غير متوفر',
+  notPublishedYet: 'لم يتم نشر هذا التطبيق بعد.',
+  notAvailableInCountry: 'غير متوفر في بلدك',
+  countryRegion: 'البلد / المنطقة',
+  autoDetectCountry: 'كشف تلقائي',
+  backgroundAccess: 'العمل في الخلفية',
+  backgroundAccessDesc: 'الحفاظ على استمرار التنزيلات وحالة المتجر عند التنقل بين التطبيقات.',
+  installStoreApp: 'تثبيت تطبيق BuildShelf',
+  installOnIos: 'التثبيت على iPhone / iPad',
+  noAppsInCategory: 'لا توجد تطبيقات منشورة في هذه الفئة بعد.',
 };
 
 interface LanguageContextValue {

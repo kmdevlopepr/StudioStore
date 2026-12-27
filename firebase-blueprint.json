@@ -205,6 +205,36 @@
           "type": "string",
           "enum": ["apps", "tools", "games"]
         },
+        "listingCategory": {
+          "type": "string",
+          "enum": [
+            "apps",
+            "games",
+            "tools",
+            "art_design",
+            "auto_vehicles",
+            "books_reference",
+            "business",
+            "communication",
+            "dating_social",
+            "education",
+            "entertainment",
+            "health_fitness",
+            "music_audio",
+            "productivity"
+          ]
+        },
+        "releaseAvailability": {
+          "type": "string",
+          "enum": ["available", "not_published"]
+        },
+        "countryMode": {
+          "type": "string",
+          "enum": ["all", "allow", "deny"]
+        },
+        "countries": {
+          "type": "array"
+        },
         "authorName": {
           "type": "string",
           "minLength": 1,

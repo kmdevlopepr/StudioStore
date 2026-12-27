@@ -1,0 +1,26 @@
+{
+  "id": "./",
+  "name": "BuildShelf — Android APK Store",
+  "short_name": "BuildShelf",
+  "description": "Discover and download Android APKs for apps, tools, and games with version histories and SHA-256 verification.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#D91E18",
+  "background_color": "#161211",
+  "icons": [
+    {
+      "src": "./assets/aistudio/file_00000000543091f4be1f8ba78135b8b9_4a550a3b.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/aistudio/file_00000000543091f4be1f8ba78135b8b9_4a550a3b.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

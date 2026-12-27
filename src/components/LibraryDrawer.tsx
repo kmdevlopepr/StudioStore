@@ -214,7 +214,7 @@ export function LibraryDrawer({
                         </p>
                         <div className="mt-0.5 flex items-center gap-2.5 text-xs text-[var(--md-on-surface-variant)]">
                           <span>{CATEGORY_LABELS[bm.category]}</span>
-                          <MetaItem kind="version" value={`v${bm.version}`} className="font-mono text-[11px]" />
+                          <MetaItem kind="version" value={`v${bm.version}`} className="text-[11px]" />
                         </div>
                       </div>
                       <ChevronRight className="w-4 h-4 text-[var(--md-primary)] shrink-0 rtl:rotate-180" />
@@ -263,7 +263,7 @@ export function LibraryDrawer({
                         </p>
                         <div className="mt-0.5 flex items-center gap-2.5 text-xs text-[var(--md-on-surface-variant)]">
                           <span>{CATEGORY_LABELS[dl.category]}</span>
-                          <MetaItem kind="version" value={`v${dl.version}`} className="font-mono text-[11px]" />
+                          <MetaItem kind="version" value={`v${dl.version}`} className="text-[11px]" />
                         </div>
                       </div>
                       <ChevronRight className="w-4 h-4 text-[var(--md-on-surface-variant)] shrink-0 rtl:rotate-180" />

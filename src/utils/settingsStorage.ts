@@ -42,6 +42,14 @@ export function loadUserSettings(): UserSettings {
           ? parsed.saveDownloadHistory
           : DEFAULT_USER_SETTINGS.saveDownloadHistory,
       anonymousUsageMetrics: Boolean(parsed.anonymousUsageMetrics),
+      backgroundKeepAlive:
+        typeof parsed.backgroundKeepAlive === 'boolean'
+          ? parsed.backgroundKeepAlive
+          : DEFAULT_USER_SETTINGS.backgroundKeepAlive,
+      preferredCountry:
+        typeof parsed.preferredCountry === 'string'
+          ? parsed.preferredCountry.trim().toUpperCase().slice(0, 2)
+          : '',
     };
   } catch {
     return { ...DEFAULT_USER_SETTINGS };

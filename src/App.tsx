@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
-  ChevronRight,
   Clock,
   Code2,
   Feather,
@@ -24,7 +23,6 @@ import { auth, getReadableErrorMessage, signInWithGoogle, signOutUser } from './
 import {
   DEFAULT_STORE_CONFIG,
   DIAMONDS_PER_DOWNLOAD,
-  type AppCategory,
   type DeveloperProfile,
   type DiamondClaim,
   type DownloadRecord,
@@ -78,8 +76,7 @@ import {
   AppGroupedShelf,
   AppShelf,
 } from './components/AppCard.tsx';
-import { AppIconTile } from './components/AppIconTile.tsx';
-import { CATEGORY_VISUALS, CategoryIconBadge } from './components/StoreIcons.tsx';
+import { CategoriesView } from './components/CategoriesView.tsx';
 import { AppDetailModal } from './components/AppDetailModal.tsx';
 import { LibraryDrawer } from './components/LibraryDrawer.tsx';
 import { SearchOverlay } from './components/SearchOverlay.tsx';
@@ -107,6 +104,12 @@ import {
   type InstalledAppsMap,
   type InstalledVersionsMap,
 } from './utils/nativeInstalledApps.ts';
+import {
+  detectCountryAsync,
+  detectCountrySync,
+  evaluateAppAvailability,
+} from './utils/countryAvailability.ts';
+import { useBackgroundKeepAlive } from './utils/backgroundKeepAlive.ts';
 
 type BrowseTab = 'for-you' | 'top-charts' | 'categories';
 type ChartSort = 'popular' | 'newest' | 'lightweight';
@@ -181,7 +184,28 @@ function BuildShelfApp() {
   const pausedIdsRef = useRef<Set<string>>(new Set());
   const autoCheckedRef = useRef(false);
 
+  const [detectedCountry, setDetectedCountry] = useState<string>(() =>
+    detectCountrySync(loadUserSettings().preferredCountry)
+  );
   const darkMode = effectiveTheme === 'dark';
+  const userCountry = settings.preferredCountry || detectedCountry;
+  const hasActiveDownload = managedDownloads.some(
+    (d) => d.status === 'downloading' || d.status === 'paused'
+  );
+
+  useBackgroundKeepAlive(settings.backgroundKeepAlive, hasActiveDownload);
+
+  useEffect(() => {
+    let active = true;
+    detectCountryAsync(settings.preferredCountry)
+      .then((code) => {
+        if (active && code) setDetectedCountry(code);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [settings.preferredCountry]);
 
   useEffect(() => {
     const resolved = applyThemeToDocument(settings.theme);
@@ -580,6 +604,15 @@ function BuildShelfApp() {
   );
 
   const startManagedDownload = async (app: StoreApp) => {
+    const availability = evaluateAppAvailability(app, userCountry, {
+      notAvailable: t.notAvailable,
+      notPublishedYet: t.notPublishedYet,
+      notAvailableInCountry: t.notAvailableInCountry,
+    });
+    if (!availability.available) {
+      showToast(availability.message);
+      return;
+    }
     const pkg = getAppPackageName(app);
     if (nativeAvailable && nativeInstalledMap[pkg] && !updatesMapRef.current[app.id]) {
       handleOpenNativeApp(app);
@@ -924,21 +957,21 @@ function BuildShelfApp() {
     );
   };
 
-  const shelves: { title: string; icon: LucideIcon; apps: StoreApp[]; onSeeAll?: () => void }[] = useMemo(() => {
+  const shelves: { title: string; icon: LucideIcon; gradient: string; apps: StoreApp[]; onSeeAll?: () => void }[] = useMemo(() => {
     if (activeSection === 'games') {
       const games = publicApps.filter((a) => a.category === 'games');
       return [
-        { title: t.editorsChoice, icon: Sparkles, apps: games },
-        { title: t.mostPlayed, icon: Flame, apps: [...games].sort((a, b) => b.downloadCount - a.downloadCount) },
-        { title: t.recentlyUpdated, icon: Clock, apps: [...games].sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)) },
+        { title: t.editorsChoice, icon: Sparkles, gradient: 'from-[#FF6B6B] via-[#E11D48] to-[#BE123C]', apps: games },
+        { title: t.mostPlayed, icon: Flame, gradient: 'from-[#FFA043] via-[#F97316] to-[#C2410C]', apps: [...games].sort((a, b) => b.downloadCount - a.downloadCount) },
+        { title: t.recentlyUpdated, icon: Clock, gradient: 'from-[#34D399] via-[#059669] to-[#047857]', apps: [...games].sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)) },
       ];
     }
     if (activeSection === 'tools') {
       const tools = publicApps.filter((a) => a.category === 'tools');
       return [
-        { title: t.essentialTools, icon: Wrench, apps: tools },
-        { title: t.popularUtilities, icon: Flame, apps: [...tools].sort((a, b) => b.downloadCount - a.downloadCount) },
-        { title: t.recentlyUpdated, icon: Clock, apps: [...tools].sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)) },
+        { title: t.essentialTools, icon: Wrench, gradient: 'from-[#60A5FA] via-[#2563EB] to-[#1D4ED8]', apps: tools },
+        { title: t.popularUtilities, icon: Flame, gradient: 'from-[#FFA043] via-[#F97316] to-[#C2410C]', apps: [...tools].sort((a, b) => b.downloadCount - a.downloadCount) },
+        { title: t.recentlyUpdated, icon: Clock, gradient: 'from-[#34D399] via-[#059669] to-[#047857]', apps: [...tools].sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)) },
       ];
     }
 
@@ -948,11 +981,11 @@ function BuildShelfApp() {
     const gamesShelf = publicApps.filter((a) => a.category === 'games');
     const recentShelf = [...publicApps].sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)).slice(0, 7);
 
-    const map: Record<string, { title: string; icon: LucideIcon; apps: StoreApp[]; onSeeAll?: () => void }> = {
-      apps: { title: t.everydayApps, icon: Grid2x2, apps: commApps, onSeeAll: () => setBrowseTab('top-charts') },
-      tools: { title: t.toolsAndUtilities, icon: Wrench, apps: toolsShelf, onSeeAll: () => handleSelectSection('tools') },
-      games: { title: t.games, icon: Gamepad2, apps: gamesShelf, onSeeAll: () => handleSelectSection('games') },
-      recent: { title: t.recentlyUpdated, icon: History, apps: recentShelf, onSeeAll: () => handleSelectSection('updates') },
+    const map: Record<string, { title: string; icon: LucideIcon; gradient: string; apps: StoreApp[]; onSeeAll?: () => void }> = {
+      apps: { title: t.everydayApps, icon: Grid2x2, gradient: 'from-[#FF5A4E] via-[#EA2B24] to-[#B91C1C]', apps: commApps, onSeeAll: () => setBrowseTab('top-charts') },
+      tools: { title: t.toolsAndUtilities, icon: Wrench, gradient: 'from-[#60A5FA] via-[#2563EB] to-[#1D4ED8]', apps: toolsShelf, onSeeAll: () => handleSelectSection('tools') },
+      games: { title: t.games, icon: Gamepad2, gradient: 'from-[#FFA043] via-[#F97316] to-[#C2410C]', apps: gamesShelf, onSeeAll: () => handleSelectSection('games') },
+      recent: { title: t.recentlyUpdated, icon: History, gradient: 'from-[#34D399] via-[#059669] to-[#047857]', apps: recentShelf, onSeeAll: () => handleSelectSection('updates') },
     };
 
     const shelfIds =
@@ -961,31 +994,10 @@ function BuildShelfApp() {
         : ['apps', 'tools', 'games', 'recent'];
     const remaining = Object.keys(map).filter((id) => !shelfIds.includes(id));
     return [
-      { title: t.editorsChoice, icon: Sparkles, apps: editors },
+      { title: t.editorsChoice, icon: Sparkles, gradient: 'from-[#FF6B6B] via-[#E11D48] to-[#BE123C]', apps: editors },
       ...[...shelfIds, ...remaining].map((id) => map[id]),
     ];
   }, [activeSection, publicApps, handleSelectSection, t, storeConfig.sectionOrder]);
-
-  const categoryCards: { id: AppCategory; subtitle: string; items: StoreApp[] }[] = useMemo(
-    () => [
-      {
-        id: 'apps',
-        subtitle: CATEGORY_VISUALS.apps.subtitle,
-        items: publicApps.filter((a) => a.category === 'apps'),
-      },
-      {
-        id: 'tools',
-        subtitle: CATEGORY_VISUALS.tools.subtitle,
-        items: publicApps.filter((a) => a.category === 'tools'),
-      },
-      {
-        id: 'games',
-        subtitle: CATEGORY_VISUALS.games.subtitle,
-        items: publicApps.filter((a) => a.category === 'games'),
-      },
-    ],
-    [publicApps]
-  );
 
   const isAdminView = activeSection === 'admin' && Boolean(user) && staffAccess.isStaff;
   const isBrowseSection =
@@ -1079,6 +1091,7 @@ function BuildShelfApp() {
             user={user}
             diamonds={diamonds}
             developerProfile={developerProfile}
+            detectedCountry={detectedCountry}
             onUpdateSettings={handleUpdateSettings}
             onChooseFolder={handleChooseDownloadFolder}
             onClearHistory={handleClearCompletedDownloads}
@@ -1297,6 +1310,7 @@ function BuildShelfApp() {
                         <AppGroupedShelf
                           title={activeSection === 'games' ? t.recommendedGames : t.topUtilities}
                           icon={Trophy}
+                          accentGradient="from-[#FBBF24] via-[#F59E0B] to-[#D97706]"
                           apps={suggestedForYou}
                           onOpenApp={(item) => setSelectedApp(item)}
                           onQuickDownload={handleQuickDownload}
@@ -1308,6 +1322,7 @@ function BuildShelfApp() {
                             key={shelf.title}
                             title={shelf.title}
                             icon={shelf.icon}
+                            accentGradient={shelf.gradient}
                             apps={shelf.apps}
                             onOpenApp={(item) => setSelectedApp(item)}
                             onSeeAll={shelf.onSeeAll || (() => setBrowseTab('top-charts'))}
@@ -1352,6 +1367,7 @@ function BuildShelfApp() {
                               <AppGroupedShelf
                                 title={t.suggestedForYou}
                                 icon={Trophy}
+                                accentGradient="from-[#FBBF24] via-[#F59E0B] to-[#D97706]"
                                 apps={suggestedForYou}
                                 onOpenApp={(item) => setSelectedApp(item)}
                                 onQuickDownload={handleQuickDownload}
@@ -1362,6 +1378,7 @@ function BuildShelfApp() {
                                 <AppShelf
                                   title={editorsShelf.title}
                                   icon={editorsShelf.icon}
+                                  accentGradient={editorsShelf.gradient}
                                   apps={editorsShelf.apps}
                                   onOpenApp={(item) => setSelectedApp(item)}
                                   onSeeAll={editorsShelf.onSeeAll || (() => setBrowseTab('top-charts'))}
@@ -1379,6 +1396,7 @@ function BuildShelfApp() {
                             key={secId}
                             title={s.title}
                             icon={s.icon}
+                            accentGradient={s.gradient}
                             apps={s.apps}
                             onOpenApp={(item) => setSelectedApp(item)}
                             onSeeAll={s.onSeeAll || (() => setBrowseTab('top-charts'))}
@@ -1427,65 +1445,35 @@ function BuildShelfApp() {
                   </div>
                 ) : (
                   <div className="space-y-2.5 px-2">
-                    {sortedCharts.map((app, index) => (
-                      <AppChartRow
-                        key={app.id}
-                        app={app}
-                        rank={index + 1}
-                        onOpen={(item) => setSelectedApp(item)}
-                        onQuickDownload={handleQuickDownload}
-                        isInstalled={Boolean(nativeInstalledMap[getAppPackageName(app)])}
-                      />
-                    ))}
+                    {sortedCharts.map((app, index) => {
+                      const avail = evaluateAppAvailability(app, userCountry, {
+                        notAvailable: t.notAvailable,
+                        notPublishedYet: t.notPublishedYet,
+                        notAvailableInCountry: t.notAvailableInCountry,
+                      });
+                      return (
+                        <AppChartRow
+                          key={app.id}
+                          app={app}
+                          rank={index + 1}
+                          onOpen={(item) => setSelectedApp(item)}
+                          onQuickDownload={handleQuickDownload}
+                          isInstalled={Boolean(nativeInstalledMap[getAppPackageName(app)])}
+                          unavailableLabel={avail.available ? undefined : avail.badge}
+                        />
+                      );
+                    })}
                   </div>
                 )}
               </div>
             ) : (
-              <div className="max-w-5xl px-4 sm:px-6 lg:px-8 py-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                {categoryCards.map((cat) => {
-                  const label =
-                    cat.id === 'apps' ? t.apps : cat.id === 'tools' ? t.tools : t.games;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => handleSelectSection(cat.id)}
-                      className="group p-5 rounded-[28px] bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] border border-[var(--md-outline-variant)]/30 text-start transition-colors duration-200 flex flex-col"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <CategoryIconBadge category={cat.id} size="lg" />
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="px-2.5 py-1 rounded-full bg-[var(--md-surface-container-lowest)] text-[11px] font-semibold text-[var(--md-on-surface-variant)] tabular-nums">
-                            {cat.items.length} {t.appsCount}
-                          </span>
-                          <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container-lowest)] flex items-center justify-center text-[var(--md-primary)] transition-transform group-hover:translate-x-0.5 rtl:group-hover:-translate-x-0.5">
-                            <ChevronRight className="w-4 h-4 rtl:rotate-180" strokeWidth={2.4} />
-                          </span>
-                        </span>
-                      </div>
-                      <h3 className="mt-4 font-display text-lg font-bold text-[var(--md-on-surface)]">
-                        {label}
-                      </h3>
-                      <p className="mt-1 text-xs text-[var(--md-on-surface-variant)] leading-relaxed flex-1">
-                        {cat.subtitle}
-                      </p>
-                      <div className="mt-4 flex items-center gap-2.5">
-                        {cat.items.slice(0, 4).map((item) => (
-                          <div key={item.id} className="w-11 h-11 aspect-square shrink-0">
-                            <AppIconTile
-                              title={item.title}
-                              category={item.category}
-                              coverUrl={item.coverUrl}
-                              coverPreset={item.coverPreset}
-                              sizeClass="w-11 h-11"
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+              <CategoriesView
+                apps={publicApps}
+                installedMap={nativeInstalledMap}
+                userCountry={userCountry}
+                onOpenApp={(item) => setSelectedApp(item)}
+                onQuickDownload={handleQuickDownload}
+              />
             )}
           </div>
         )}
@@ -1532,6 +1520,7 @@ function BuildShelfApp() {
           }}
           onOpenApp={(item) => setSelectedApp(item)}
           onNotify={showToast}
+          userCountry={userCountry}
         />
       )}
 

@@ -1,5 +1,28 @@
 export type AppCategory = 'apps' | 'tools' | 'games';
 
+export const LISTING_CATEGORY_IDS = [
+  'apps',
+  'games',
+  'tools',
+  'art_design',
+  'auto_vehicles',
+  'books_reference',
+  'business',
+  'communication',
+  'dating_social',
+  'education',
+  'entertainment',
+  'health_fitness',
+  'music_audio',
+  'productivity',
+] as const;
+
+export type ListingCategoryId = (typeof LISTING_CATEGORY_IDS)[number];
+
+export type ReleaseAvailability = 'available' | 'not_published';
+
+export type CountryRuleMode = 'all' | 'allow' | 'deny';
+
 export type Platform = 'Android' | 'Windows' | 'macOS' | 'Linux' | 'iOS' | 'Web';
 
 export type AppStatus = 'published' | 'draft' | 'pending_review' | 'unpublished';
@@ -86,6 +109,30 @@ export const CATEGORY_LABELS: Record<AppCategory, string> = {
   games: 'Games',
 };
 
+export const LISTING_CATEGORY_LABELS: Record<ListingCategoryId, string> = {
+  apps: 'Apps',
+  games: 'Games',
+  tools: 'Tools',
+  art_design: 'Art & Design',
+  auto_vehicles: 'Auto & Vehicles',
+  books_reference: 'Books & Reference',
+  business: 'Business',
+  communication: 'Communication',
+  dating_social: 'Dating & Social',
+  education: 'Education',
+  entertainment: 'Entertainment',
+  health_fitness: 'Health & Fitness',
+  music_audio: 'Music & Audio',
+  productivity: 'Productivity',
+};
+
+/** Maps any of the 14 listing categories to its primary store section ('apps' | 'tools' | 'games'). */
+export function listingCategoryToPrimary(id: ListingCategoryId): AppCategory {
+  if (id === 'games') return 'games';
+  if (id === 'tools' || id === 'auto_vehicles' || id === 'productivity') return 'tools';
+  return 'apps';
+}
+
 export const APP_STATUS_LABELS: Record<AppStatus, string> = {
   published: 'Published',
   draft: 'Draft',
@@ -138,6 +185,8 @@ export const FIELD_LIMITS = {
   sectionOrderMax: 10,
   categoriesMax: 10,
   defaultTagsMax: 24,
+  listingCategoryMax: 40,
+  countriesMax: 60,
 } as const;
 
 export const FIELD_PATTERNS = {
@@ -164,6 +213,10 @@ export interface StoreApp {
   tagline: string;
   description: string;
   category: AppCategory;
+  listingCategory?: ListingCategoryId;
+  releaseAvailability?: ReleaseAvailability;
+  countryMode?: CountryRuleMode;
+  countries?: string[];
   authorName: string;
   ownerId: string;
   currentVersion: string;
@@ -324,6 +377,10 @@ export interface AppFormInput {
   tagline: string;
   description: string;
   category: AppCategory;
+  listingCategory: ListingCategoryId;
+  releaseAvailability: ReleaseAvailability;
+  countryMode: CountryRuleMode;
+  countries: string[];
   authorName: string;
   currentVersion: string;
   releaseDate: string;
@@ -418,6 +475,8 @@ export interface UserSettings {
   autoUpdateCheck: boolean;
   saveDownloadHistory: boolean;
   anonymousUsageMetrics: boolean;
+  backgroundKeepAlive: boolean;
+  preferredCountry: string;
 }
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -429,4 +488,6 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   autoUpdateCheck: true,
   saveDownloadHistory: true,
   anonymousUsageMetrics: false,
+  backgroundKeepAlive: true,
+  preferredCountry: '',
 };

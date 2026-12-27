@@ -44,6 +44,7 @@ import { formatDownloads } from './StoreIcons.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
 import { isSafeGithubUrl } from '../utils/sqlExport.ts';
 import { getAppPackageName, type DeviceUpdateMatch } from '../utils/deviceUpdates.ts';
+import { evaluateAppAvailability } from '../utils/countryAvailability.ts';
 import { useLanguage } from '../i18n.tsx';
 
 interface AppDetailModalProps {
@@ -63,6 +64,7 @@ interface AppDetailModalProps {
   onSearchTag?: (tag: string) => void;
   onOpenApp?: (app: StoreApp) => void;
   onNotify?: (msg: string, type?: 'info' | 'success' | 'error') => void;
+  userCountry?: string;
 }
 
 export function AppDetailModal({
@@ -82,6 +84,7 @@ export function AppDetailModal({
   onSearchTag,
   onOpenApp,
   onNotify,
+  userCountry = '',
 }: AppDetailModalProps) {
   const { t } = useLanguage();
   const [releases, setReleases] = useState<Release[]>([]);
@@ -244,6 +247,11 @@ export function AppDetailModal({
     deviceMatch?.status === 'up_to_date' || deviceMatch?.status === 'ahead';
   const pkgName = getAppPackageName(app);
   const isInstalledOnDevice = Boolean(isNativeInstalled || deviceMatch);
+  const availability = evaluateAppAvailability(app, userCountry, {
+    notAvailable: t.notAvailable,
+    notPublishedYet: t.notPublishedYet,
+    notAvailableInCountry: t.notAvailableInCountry,
+  });
 
   const handleSaveReview = async () => {
     if (!user) {
@@ -409,7 +417,15 @@ export function AppDetailModal({
 
             {/* Primary Actions */}
             <div className="mt-4 flex flex-wrap items-center gap-2.5">
-              {isInstalledOnDevice && !hasUpdate && onOpenNativeApp ? (
+              {!availability.available ? (
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex h-11 min-w-[170px] cursor-not-allowed items-center justify-center gap-2 rounded-full bg-[var(--md-surface-container-highest)] px-6 text-sm font-semibold text-[var(--md-on-surface-variant)]"
+                >
+                  {availability.badge}
+                </button>
+              ) : isInstalledOnDevice && !hasUpdate && onOpenNativeApp ? (
                 <button
                   type="button"
                   onClick={() => onOpenNativeApp(app)}
@@ -456,12 +472,18 @@ export function AppDetailModal({
                 </a>
               )}
 
-              {!hasEarnedDiamonds && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[#FCE8E6] px-3 py-1.5 text-xs font-semibold text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A80]">
+              {availability.available && !hasEarnedDiamonds && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#FCE8E6] px-3 py-1.5 text-xs font-semibold text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A85]">
                   <Gem className="h-3.5 w-3.5" />+{DIAMONDS_PER_DOWNLOAD}
                 </span>
               )}
             </div>
+
+            {!availability.available && (
+              <p className="mt-3 max-w-md rounded-2xl border border-amber-300/70 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/35 dark:text-amber-200">
+                {availability.message}
+              </p>
+            )}
 
             {isDownloading && activeDownload && (
               <div className="mt-3 max-w-sm">
@@ -546,7 +568,7 @@ export function AppDetailModal({
             </span>
           </div>
           <div className="flex flex-col items-center justify-center border-t border-[var(--md-outline-variant)]/30 px-3 py-4 text-center sm:border-t-0">
-            <span className="text-base font-bold text-[var(--md-on-surface)] font-mono">
+            <span className="text-base font-bold text-[var(--md-on-surface)] font-sans tabular-nums">
               {app.fileSize}
             </span>
             <span className="mt-0.5 text-[11px] text-[var(--md-on-surface-variant)]">
@@ -587,7 +609,7 @@ export function AppDetailModal({
           <section className="rounded-[24px] bg-[var(--md-surface-container)] p-5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-bold text-[var(--md-on-surface)]">{t.whatsNew}</h2>
-              <span className="font-mono text-xs text-[var(--md-on-surface-variant)]">
+              <span className="font-sans tabular-nums text-xs font-medium text-[var(--md-on-surface-variant)]">
                 {app.releaseDate}
               </span>
             </div>
@@ -633,7 +655,7 @@ export function AppDetailModal({
               <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--md-on-surface-variant)]">
                 Version
               </p>
-              <p className="mt-0.5 font-mono font-semibold text-[var(--md-on-surface)]">
+              <p className="mt-0.5 font-sans tabular-nums font-semibold text-[var(--md-on-surface)]">
                 {app.currentVersion}
               </p>
             </div>
@@ -641,7 +663,7 @@ export function AppDetailModal({
               <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--md-on-surface-variant)]">
                 Updated on
               </p>
-              <p className="mt-0.5 font-mono font-semibold text-[var(--md-on-surface)]">
+              <p className="mt-0.5 font-sans tabular-nums font-semibold text-[var(--md-on-surface)]">
                 {app.releaseDate}
               </p>
             </div>
@@ -649,7 +671,7 @@ export function AppDetailModal({
               <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--md-on-surface-variant)]">
                 Download size
               </p>
-              <p className="mt-0.5 font-mono font-semibold text-[var(--md-on-surface)]">
+              <p className="mt-0.5 font-sans tabular-nums font-semibold text-[var(--md-on-surface)]">
                 {app.fileSize}
               </p>
             </div>
@@ -666,7 +688,7 @@ export function AppDetailModal({
               <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--md-on-surface-variant)]">
                 Architecture
               </p>
-              <p className="mt-0.5 font-mono font-semibold text-[var(--md-on-surface)]">
+              <p className="mt-0.5 font-sans font-semibold text-[var(--md-on-surface)]">
                 {app.apkArch || 'universal'}
               </p>
             </div>
@@ -948,7 +970,7 @@ export function AppDetailModal({
             <p className="text-xs text-[var(--md-on-surface-variant)]">Loading versions…</p>
           ) : releases.length === 0 ? (
             <div className="text-sm text-[var(--md-on-surface-variant)]">
-              <span className="font-mono font-semibold text-[var(--md-on-surface)]">
+              <span className="font-sans tabular-nums font-semibold text-[var(--md-on-surface)]">
                 v{app.currentVersion}
               </span>{' '}
               · {app.releaseDate} · {app.fileSize}
@@ -958,10 +980,10 @@ export function AppDetailModal({
               {releases.map((rel) => (
                 <div key={rel.id} className="py-3 first:pt-0 last:pb-0">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-sm font-bold text-[var(--md-on-surface)]">
+                    <span className="font-sans tabular-nums text-sm font-bold text-[var(--md-on-surface)]">
                       v{rel.version}
                     </span>
-                    <span className="font-mono text-xs text-[var(--md-on-surface-variant)]">
+                    <span className="font-sans tabular-nums text-xs font-medium text-[var(--md-on-surface-variant)]">
                       {rel.releaseDate} · {rel.fileSize}
                     </span>
                   </div>

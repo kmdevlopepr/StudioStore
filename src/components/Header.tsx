@@ -421,7 +421,7 @@ export function Header({
                       <Gem className="w-4 h-4" strokeWidth={2.2} />
                     </span>
                     <span className="flex-1 truncate">{t.diamonds}</span>
-                    <span className="font-mono text-xs font-bold tabular-nums text-[var(--md-tertiary)]">
+                    <span className="font-sans text-xs font-bold tabular-nums text-[var(--md-tertiary)]">
                       {diamonds.toLocaleString()}
                     </span>
                   </button>

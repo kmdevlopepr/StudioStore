@@ -64,6 +64,22 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(STORE_URL)
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            // Move BuildShelf to the background instead of closing so downloads and state persist.
+            moveTaskToBack(true)
+        }
+    }
+
+    override fun onPause() {
+        // Keep JS timers alive while backgrounded so active downloads/syncing aren't frozen.
+        super.onPause()
+        webView.resumeTimers()
+    }
+
     override fun onDestroy() {
         webView.removeJavascriptInterface(InstalledAppsBridge.JS_INTERFACE_NAME)
         installedAppsBridge.release()
