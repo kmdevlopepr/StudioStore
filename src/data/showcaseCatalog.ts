@@ -238,6 +238,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     ageRatingValue: '12',
     screenshots: [gameCitadelTacticsImg],
     tags: ['strategy', 'offline', 'tactics', 'tablet'],
+    diamondPrice: 40,
     isSamplePreview: true,
   },
   {
@@ -274,6 +275,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     ageRatingValue: '3',
     screenshots: [toolPixelForgeImg],
     tags: ['design', 'material-you', 'open-source', 'utilities'],
+    diamondPrice: 25,
     isSamplePreview: true,
   },
   {
@@ -378,6 +380,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     ageRatingValue: '3',
     screenshots: [],
     tags: ['security', 'privacy', 'backup', 'offline'],
+    diamondPrice: 30,
     isSamplePreview: true,
   },
   {

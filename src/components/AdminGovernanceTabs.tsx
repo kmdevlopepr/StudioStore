@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Bell,
   CheckCircle2,
   Code2,
   Flag,
+  Gift,
   ImagePlus,
   Megaphone,
   Plus,
@@ -23,9 +25,12 @@ import {
   type AppReport,
   type AppReview,
   type DeveloperProfile,
+  type OfferBadgeKind,
+  type OfferItemKind,
   type ReportStatus,
   type StoreApp,
   type StoreConfig,
+  type StoreOfferItem,
   type StoreSectionId,
   type TrendingItem,
 } from '../types.ts';
@@ -40,6 +45,7 @@ import {
   setAppStatus,
   updateAppFeatured,
 } from '../services/storeService.ts';
+import { DEFAULT_OFFER_BANNER, SHOWCASE_OFFERS } from '../data/showcaseOffers.ts';
 import { compressUploadedFeaturedBackground } from '../utils/apkValidator.ts';
 import { AppIconTile } from './AppIconTile.tsx';
 import { TrendingItemPreview } from './TrendingSection.tsx';
@@ -87,7 +93,13 @@ export function StorefrontCustomizerTab({
   const [trendingItems, setTrendingItems] = useState<TrendingItem[]>(
     () => (Array.isArray(storeConfig.trendingItems) ? storeConfig.trendingItems : [])
   );
+  const [offers, setOffers] = useState<StoreOfferItem[]>(() =>
+    Array.isArray(storeConfig.offers) && storeConfig.offers.length > 0
+      ? storeConfig.offers
+      : SHOWCASE_OFFERS
+  );
   const [uploadingTrendId, setUploadingTrendId] = useState<string | null>(null);
+  const [uploadingOfferId, setUploadingOfferId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const liveApps = apps.filter((a) => !a.isSamplePreview);
@@ -154,6 +166,70 @@ export function StorefrontCustomizerTab({
     setSectionOrder(copy);
   };
 
+  const addOfferItem = () => {
+    if (offers.length >= FIELD_LIMITS.offersMax) {
+      onNotify(`You can configure up to ${FIELD_LIMITS.offersMax} offers & notifications.`);
+      return;
+    }
+    const newOffer: StoreOfferItem = {
+      id: `offer-${Date.now()}`,
+      kind: 'offer',
+      badgeKind: 'gift',
+      title: 'New Studio Store reward offer',
+      summary: 'Save this offer and install an eligible app to claim bonus Diamonds.',
+      description:
+        'Unlock extra Studio Store Diamonds on selected Android apps. Offer applies immediately once saved.',
+      terms: 'Valid once per account or browser profile while the promotion is active.',
+      howToUse: [
+        'Tap Save & claim on this offer page.',
+        'Install or open any eligible app listed below.',
+      ],
+      endsAtLabel: 'Ends Dec 31, 2027',
+      createdAt: new Date().toISOString(),
+      appId: liveApps[0]?.id || '',
+      eligibleAppIds: liveApps[0] ? [liveApps[0].id] : [],
+      rewardDiamonds: 25,
+      bannerUrl: DEFAULT_OFFER_BANNER,
+      enabled: true,
+    };
+    setOffers((prev) => [newOffer, ...prev]);
+  };
+
+  const updateOfferItem = (id: string, patch: Partial<StoreOfferItem>) => {
+    setOffers((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+    );
+  };
+
+  const moveOfferItem = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= offers.length) return;
+    setOffers((prev) => {
+      const copy = [...prev];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(target, 0, moved);
+      return copy;
+    });
+  };
+
+  const deleteOfferItem = (id: string) => {
+    setOffers((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleUploadOfferBanner = async (id: string, file?: File | null) => {
+    if (!file) return;
+    setUploadingOfferId(id);
+    try {
+      const res = await compressUploadedFeaturedBackground(file);
+      updateOfferItem(id, { bannerUrl: res.dataUrl });
+      onNotify('Offer banner uploaded. Click Save storefront to publish.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not process image.');
+    } finally {
+      setUploadingOfferId(null);
+    }
+  };
+
   const handleSave = async () => {
     setSaving(true);
     try {
@@ -167,6 +243,7 @@ export function StorefrontCustomizerTab({
           .map((t) => t.trim().toLowerCase())
           .filter(Boolean),
         trendingItems: trendingItems.filter((item) => item.title.trim().length > 0),
+        offers: offers.filter((item) => item.title.trim().length > 0),
       };
       await saveStoreConfig(next);
       onSaveConfig(next);
@@ -492,6 +569,288 @@ export function StorefrontCustomizerTab({
                 </div>
               );
             })}
+          </div>
+        )}
+      </section>
+
+      {/* Notifications & Offers Manager */}
+      <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#15181F]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+              <Gift className="h-4 w-4" />
+            </span>
+            <div>
+              <h3 className="text-sm font-bold text-[#111318] dark:text-white">
+                Notifications &amp; offers ({offers.length}/{FIELD_LIMITS.offersMax})
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">
+                Publish promotional Diamond offers, app spotlights, terms, and eligible apps to the store feed.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={offers.length >= FIELD_LIMITS.offersMax}
+            onClick={addOfferItem}
+            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--md-primary-container)] px-4 text-xs font-semibold text-[var(--md-on-primary-container)] hover:brightness-95 disabled:opacity-45"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add offer / notification
+          </button>
+        </div>
+
+        {offers.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center dark:border-zinc-700 dark:bg-[#0F1115]">
+            <Bell className="mx-auto h-6 w-6 text-slate-400" />
+            <p className="mt-2 text-sm font-semibold text-slate-700 dark:text-zinc-200">
+              No custom offers configured
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
+              Click “Add offer / notification” to create a promotional offer or store alert, then Save storefront.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {offers.map((offer, idx) => (
+              <div
+                key={offer.id}
+                className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-zinc-800 dark:bg-[#0F1115]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-zinc-400">
+                    {offer.kind === 'notification' ? 'Notification' : 'Offer'} #{idx + 1}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 pe-2 text-xs font-semibold text-slate-700 dark:text-zinc-300">
+                      <input
+                        type="checkbox"
+                        checked={offer.enabled}
+                        onChange={(e) =>
+                          updateOfferItem(offer.id, { enabled: e.target.checked })
+                        }
+                        className="h-4 w-4 rounded text-[#D91E18]"
+                      />
+                      Visible
+                    </label>
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => moveOfferItem(idx, -1)}
+                      aria-label="Move offer up"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-zinc-800"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === offers.length - 1}
+                      onClick={() => moveOfferItem(idx, 1)}
+                      aria-label="Move offer down"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-zinc-800"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteOfferItem(offer.id)}
+                      aria-label="Delete offer"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full text-rose-600 hover:bg-rose-100 dark:text-rose-400 dark:hover:bg-rose-950/50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                      Type
+                    </label>
+                    <select
+                      value={offer.kind}
+                      onChange={(e) =>
+                        updateOfferItem(offer.id, { kind: e.target.value as OfferItemKind })
+                      }
+                      className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                    >
+                      <option value="offer">Promotional Offer</option>
+                      <option value="notification">Store Notification</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                      Icon style
+                    </label>
+                    <select
+                      value={offer.badgeKind}
+                      onChange={(e) =>
+                        updateOfferItem(offer.id, { badgeKind: e.target.value as OfferBadgeKind })
+                      }
+                      className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                    >
+                      <option value="gift">Gift badge</option>
+                      <option value="diamonds">Diamonds badge</option>
+                      <option value="store">Store spotlight</option>
+                      <option value="app">Linked app icon</option>
+                      <option value="cleanup">Storage cleanup</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                      Bonus Diamonds
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={5000}
+                      value={offer.rewardDiamonds}
+                      onChange={(e) =>
+                        updateOfferItem(offer.id, {
+                          rewardDiamonds: Math.max(0, Math.min(5000, Number(e.target.value) || 0)),
+                        })
+                      }
+                      className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-mono text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                    />
+                  </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                      Headline
+                    </label>
+                    <input
+                      value={offer.title}
+                      maxLength={FIELD_LIMITS.offerTitleMax}
+                      onChange={(e) => updateOfferItem(offer.id, { title: e.target.value })}
+                      className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                      End date label
+                    </label>
+                    <input
+                      value={offer.endsAtLabel}
+                      maxLength={60}
+                      placeholder="Ends Jan 10, 2027"
+                      onChange={(e) => updateOfferItem(offer.id, { endsAtLabel: e.target.value })}
+                      className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                    />
+                  </div>
+                  <div className="space-y-1 sm:col-span-3">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                      Feed summary
+                    </label>
+                    <input
+                      value={offer.summary}
+                      maxLength={FIELD_LIMITS.offerSummaryMax}
+                      onChange={(e) => updateOfferItem(offer.id, { summary: e.target.value })}
+                      className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                    />
+                  </div>
+                  <div className="space-y-1 sm:col-span-3">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                      Full details description
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={offer.description}
+                      maxLength={FIELD_LIMITS.offerDescMax}
+                      onChange={(e) => updateOfferItem(offer.id, { description: e.target.value })}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                    />
+                  </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                      How to use (one bullet per line)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={offer.howToUse.join('\n')}
+                      onChange={(e) =>
+                        updateOfferItem(offer.id, {
+                          howToUse: e.target.value
+                            .split('\n')
+                            .map((s) => s.trim())
+                            .filter(Boolean)
+                            .slice(0, 6),
+                        })
+                      }
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                      Terms (expandable)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={offer.terms}
+                      maxLength={FIELD_LIMITS.offerTermsMax}
+                      onChange={(e) => updateOfferItem(offer.id, { terms: e.target.value })}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                      Primary linked app
+                    </label>
+                    <select
+                      value={offer.appId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        const existing = offer.eligibleAppIds || [];
+                        updateOfferItem(offer.id, {
+                          appId: nextId,
+                          eligibleAppIds: nextId
+                            ? Array.from(new Set([nextId, ...existing])).slice(0, 12)
+                            : existing,
+                        });
+                      }}
+                      className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                    >
+                      <option value="">None</option>
+                      {apps.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                      Hero banner image
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        value={offer.bannerUrl.startsWith('data:') ? '' : offer.bannerUrl}
+                        onChange={(e) =>
+                          updateOfferItem(offer.id, { bannerUrl: e.target.value.trim() })
+                        }
+                        placeholder={
+                          offer.bannerUrl.startsWith('data:')
+                            ? 'Uploaded image active'
+                            : 'Default artwork or paste image URL…'
+                        }
+                        className="h-10 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                      />
+                      <label className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--md-secondary-container)] px-3 text-xs font-semibold text-[var(--md-on-secondary-container)] hover:brightness-95">
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        {uploadingOfferId === offer.id ? '…' : 'Upload'}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="sr-only"
+                          onChange={(e) => {
+                            handleUploadOfferBanner(offer.id, e.target.files?.[0]);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </section>

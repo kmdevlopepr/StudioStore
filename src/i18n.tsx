@@ -144,6 +144,43 @@ interface Translations {
   exploreNow: string;
   installedBadge: string;
   downloadedBadge: string;
+  notificationsAndOffers: string;
+  offerDetails: string;
+  notificationDetails: string;
+  claimOffer: string;
+  saveOffer: string;
+  savedOffer: string;
+  endsLabel: string;
+  seeTerms: string;
+  hideTerms: string;
+  howToUseOffer: string;
+  eligibleApps: string;
+  markAllRead: string;
+  markAsRead: string;
+  markAsUnread: string;
+  dismissOffer: string;
+  openDetails: string;
+  restoreDismissed: string;
+  noNotificationsTitle: string;
+  noNotificationsBody: string;
+  newBadge: string;
+  openTargetSection: string;
+  diamondsRanking: string;
+  yourRank: string;
+  leaderboard: string;
+  tierMilestones: string;
+  dailyDiamondsTitle: string;
+  dailyDiamondsDesc: string;
+  claimDaily10: string;
+  dailyClaimedToday: string;
+  unlockWithDiamonds: string;
+  unlockedBadge: string;
+  specialAppsOfferTitle: string;
+  specialAppsOfferSubtitle: string;
+  viewSpecialApps: string;
+  maybeLater: string;
+  needMoreDiamonds: string;
+  unlockSuccess: string;
 }
 
 const EN: Translations = {
@@ -170,7 +207,7 @@ const EN: Translations = {
   systemTheme: 'System',
   signInGoogle: 'Sign in',
   signOut: 'Sign out',
-  myLibrary: 'My library & diamonds',
+  myLibrary: 'My library',
   storeVersion: 'Store version',
   languageLabel: 'العربية',
   offlineBanner: 'You are currently offline',
@@ -280,6 +317,44 @@ const EN: Translations = {
   exploreNow: 'Explore now',
   installedBadge: 'Installed',
   downloadedBadge: 'Downloaded',
+  notificationsAndOffers: 'Notifications & offers',
+  offerDetails: 'Offer',
+  notificationDetails: 'Notification',
+  claimOffer: 'Save & claim',
+  saveOffer: 'Save offer',
+  savedOffer: 'Saved',
+  endsLabel: 'Ends',
+  seeTerms: 'See terms',
+  hideTerms: 'Hide terms',
+  howToUseOffer: 'How to use this offer',
+  eligibleApps: 'Eligible apps',
+  markAllRead: 'Mark all read',
+  markAsRead: 'Mark as read',
+  markAsUnread: 'Mark as unread',
+  dismissOffer: 'Dismiss',
+  openDetails: 'Open details',
+  restoreDismissed: 'Restore hidden notifications',
+  noNotificationsTitle: 'All caught up',
+  noNotificationsBody: 'Promotional Diamond offers, app spotlights, and update alerts will appear here.',
+  newBadge: 'New',
+  openTargetSection: 'Open section',
+  diamondsRanking: 'Diamonds ranking',
+  yourRank: 'Your rank',
+  leaderboard: 'Collectors leaderboard',
+  tierMilestones: 'Rank tiers',
+  dailyDiamondsTitle: 'Daily +10 Diamonds',
+  dailyDiamondsDesc: 'Check in once every day to collect 10 bonus Diamonds.',
+  claimDaily10: 'Claim +10',
+  dailyClaimedToday: 'Claimed today',
+  unlockWithDiamonds: 'Unlock',
+  unlockedBadge: 'Unlocked',
+  specialAppsOfferTitle: 'Special Diamond Apps Offer',
+  specialAppsOfferSubtitle:
+    'Spend your earned Diamonds to unlock exclusive pro apps, utilities, and strategy games forever.',
+  viewSpecialApps: 'Claim +10 daily & explore',
+  maybeLater: 'Maybe later',
+  needMoreDiamonds: 'Need more Diamonds to unlock this app. Claim your daily +10 or download free apps.',
+  unlockSuccess: 'Unlocked! Ready to install.',
 };
 
 const AR: Translations = {
@@ -306,7 +381,7 @@ const AR: Translations = {
   systemTheme: 'النظام',
   signInGoogle: 'تسجيل الدخول',
   signOut: 'تسجيل الخروج',
-  myLibrary: 'مكتبتي والألماس',
+  myLibrary: 'مكتبتي',
   storeVersion: 'إصدار المتجر',
   languageLabel: 'English',
   offlineBanner: 'أنت غير متصل بالإنترنت حاليًا',
@@ -416,6 +491,44 @@ const AR: Translations = {
   exploreNow: 'استكشف الآن',
   installedBadge: 'مثبّت',
   downloadedBadge: 'تم التنزيل',
+  notificationsAndOffers: 'الإشعارات والعروض',
+  offerDetails: 'العرض',
+  notificationDetails: 'الإشعار',
+  claimOffer: 'حفظ والمطالبة',
+  saveOffer: 'حفظ العرض',
+  savedOffer: 'محفوظ',
+  endsLabel: 'ينتهي',
+  seeTerms: 'عرض الشروط',
+  hideTerms: 'إخفاء الشروط',
+  howToUseOffer: 'كيفية استخدام هذا العرض',
+  eligibleApps: 'التطبيقات المؤهلة',
+  markAllRead: 'تحديد الكل كمقروء',
+  markAsRead: 'تحديد كمقروء',
+  markAsUnread: 'تحديد كغير مقروء',
+  dismissOffer: 'إخفاء',
+  openDetails: 'عرض التفاصيل',
+  restoreDismissed: 'استعادة الإشعارات المخفية',
+  noNotificationsTitle: 'لا توجد إشعارات جديدة',
+  noNotificationsBody: 'ستظهر عروض الألماس والتنبيهات وأبرز تحديثات المتجر هنا.',
+  newBadge: 'جديد',
+  openTargetSection: 'الانتقال للقسم',
+  diamondsRanking: 'تصنيف الألماس',
+  yourRank: 'ترتيبك',
+  leaderboard: 'لوحة المتصدرين',
+  tierMilestones: 'مستويات التصنيف',
+  dailyDiamondsTitle: '+10 ألماسات يوميًا',
+  dailyDiamondsDesc: 'سجّل حضورك يوميًا للحصول على 10 ألماسات مجانية.',
+  claimDaily10: 'احصل على +10',
+  dailyClaimedToday: 'تم الاستلام اليوم',
+  unlockWithDiamonds: 'فتح',
+  unlockedBadge: 'مفتوح',
+  specialAppsOfferTitle: 'عرض التطبيقات الخاصة بالألماس',
+  specialAppsOfferSubtitle:
+    'استخدم الألماس الذي جمعته لفتح تطبيقات وأدوات وألعاب حصرية للأبد.',
+  viewSpecialApps: 'احصل على +10 يوميًا واستكشف',
+  maybeLater: 'لاحقًا',
+  needMoreDiamonds: 'تحتاج إلى مزيد من الألماس لفتح هذا التطبيق. احصل على مكافأتك اليومية +10 أو نزّل تطبيقات مجانية.',
+  unlockSuccess: 'تم الفتح بنجاح! جاهز للتثبيت.',
 };
 
 interface LanguageContextValue {

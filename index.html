@@ -45,10 +45,34 @@
     <div id="root"></div>
     <script>
       (function () {
+        var AUTO_RECOVER_KEY = 'studiostore-boot-recover-v1';
+        function clearSwAndReload() {
+          var finish = function () { location.reload(); };
+          try { sessionStorage.removeItem('buildshelf-chunk-reload-v1'); } catch (e) {}
+          if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+            navigator.serviceWorker.getRegistrations()
+              .then(function (regs) { return Promise.all(regs.map(function (r) { return r.unregister(); })); })
+              .then(function () {
+                return window.caches ? caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }) : null;
+              })
+              .then(finish, finish);
+          } else if (window.caches) {
+            caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }).then(finish, finish);
+          } else {
+            finish();
+          }
+        }
         function showBootFallback() {
           if (window.__buildshelfMounted) return;
           var root = document.getElementById('root');
           if (!root || root.childNodes.length > 0) return;
+          try {
+            if (!sessionStorage.getItem(AUTO_RECOVER_KEY)) {
+              sessionStorage.setItem(AUTO_RECOVER_KEY, '1');
+              clearSwAndReload();
+              return;
+            }
+          } catch (e) {}
           var wrap = document.createElement('div');
           wrap.setAttribute('role', 'alert');
           wrap.style.cssText = 'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;background:#161211;color:#EDE0DE;font-family:system-ui,-apple-system,sans-serif;';
@@ -65,18 +89,8 @@
           btn.textContent = 'Reload fresh';
           btn.style.cssText = 'border:0;border-radius:999px;background:#FFB4AB;color:#690005;font-size:14px;font-weight:600;padding:12px 24px;cursor:pointer;';
           btn.onclick = function () {
-            var finish = function () { location.reload(); };
-            try { sessionStorage.removeItem('buildshelf-chunk-reload-v1'); } catch (e) {}
-            if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
-              navigator.serviceWorker.getRegistrations()
-                .then(function (regs) { return Promise.all(regs.map(function (r) { return r.unregister(); })); })
-                .then(function () {
-                  return window.caches ? caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }) : null;
-                })
-                .then(finish, finish);
-            } else {
-              finish();
-            }
+            try { sessionStorage.removeItem(AUTO_RECOVER_KEY); } catch (e) {}
+            clearSwAndReload();
           };
           card.appendChild(h);
           card.appendChild(p);
@@ -87,10 +101,13 @@
         window.addEventListener('error', function (ev) {
           var target = ev && ev.target;
           if (target && target.tagName === 'SCRIPT') {
-            window.setTimeout(showBootFallback, 400);
+            var src = target.src || '';
+            if (target.type === 'module' || src.indexOf('/assets/') !== -1 || src.indexOf('/src/main') !== -1) {
+              window.setTimeout(showBootFallback, 400);
+            }
           }
         }, true);
-        window.setTimeout(showBootFallback, 9000);
+        window.setTimeout(showBootFallback, 12000);
       })();
     </script>
     <script type="module" src="/src/main.tsx"></script>

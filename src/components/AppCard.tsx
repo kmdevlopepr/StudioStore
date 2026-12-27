@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Gem,
   RefreshCw,
   type LucideIcon,
 } from 'lucide-react';
@@ -31,7 +32,13 @@ interface AppCardProps {
 }
 
 /** Play-style squircle tile with app name and crisp icon-paired size caption */
-export function AppCard({ app, onOpen }: AppCardProps) {
+export function AppCard({
+  app,
+  onOpen,
+  isUnlocked,
+}: AppCardProps & { isUnlocked?: boolean }) {
+  const { t } = useLanguage();
+  const price = Math.max(0, Math.floor(app.diamondPrice || 0));
   return (
     <button
       type="button"
@@ -52,12 +59,19 @@ export function AppCard({ app, onOpen }: AppCardProps) {
       <span className="mt-2.5 text-[12.5px] sm:text-[13px] font-semibold text-[var(--md-on-surface)] leading-[1.28] line-clamp-2 w-full">
         {app.title}
       </span>
-      <MetaItem
-        kind="size"
-        value={app.fileSize}
-        className="mt-0.5 text-[11px] text-[var(--md-on-surface-variant)] truncate w-full"
-        iconClassName="w-[12.5px] h-[12.5px] text-[var(--md-on-surface-variant)]/80"
-      />
+      {price > 0 ? (
+        <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--md-tertiary)] tabular-nums truncate w-full">
+          <Gem className="w-3 h-3 shrink-0" />
+          {isUnlocked ? t.unlockedBadge : `${price}`}
+        </span>
+      ) : (
+        <MetaItem
+          kind="size"
+          value={app.fileSize}
+          className="mt-0.5 text-[11px] text-[var(--md-on-surface-variant)] truncate w-full"
+          iconClassName="w-[12.5px] h-[12.5px] text-[var(--md-on-surface-variant)]/80"
+        />
+      )}
     </button>
   );
 }
@@ -69,12 +83,14 @@ export function AppCarouselBanner({
   onQuickDownload,
   installedMap,
   updatesMap,
+  unlockedMap,
 }: {
   apps: StoreApp[];
   onOpen: (app: StoreApp) => void;
   onQuickDownload: (app: StoreApp) => void;
   installedMap?: Record<string, boolean>;
   updatesMap?: Record<string, boolean>;
+  unlockedMap?: Record<string, boolean>;
 }) {
   const { isRtl, t } = useLanguage();
   const slides = apps.slice(0, 5);
@@ -228,6 +244,8 @@ export function AppCarouselBanner({
           {slides.map((app) => {
             const isInstalled = Boolean(installedMap?.[getAppPackageName(app)]);
             const hasUpdate = Boolean(updatesMap?.[app.id]);
+            const price = Math.max(0, Math.floor(app.diamondPrice || 0));
+            const needsUnlock = price > 0 && !unlockedMap?.[app.id] && !isInstalled;
             const gradientClass =
               app.featuredGradient || defaultGradientForCategory(app.category);
             const showBgImage = Boolean(app.featuredBgUrl) && !failedBgIds[app.id];
@@ -328,6 +346,11 @@ export function AppCarouselBanner({
                       </>
                     ) : isInstalled ? (
                       t.open
+                    ) : needsUnlock ? (
+                      <>
+                        <Gem className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={2.2} />
+                        {price}
+                      </>
                     ) : (
                       <>
                         <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={2.3} />
@@ -404,6 +427,7 @@ export function AppGroupedShelf({
   onQuickDownload,
   onSeeAll,
   installedMap,
+  unlockedMap,
 }: {
   title: string;
   icon?: LucideIcon;
@@ -413,6 +437,7 @@ export function AppGroupedShelf({
   onQuickDownload: (app: StoreApp) => void;
   onSeeAll?: () => void;
   installedMap?: Record<string, boolean>;
+  unlockedMap?: Record<string, boolean>;
 }) {
   const { isRtl, t } = useLanguage();
   if (apps.length === 0) return null;
@@ -454,6 +479,9 @@ export function AppGroupedShelf({
               const catVisual = LISTING_CATEGORY_VISUALS[listingCat] || LISTING_CATEGORY_VISUALS.apps;
               const catLabel = isRtl ? catVisual.labelAr : catVisual.label;
               const isInstalled = Boolean(installedMap?.[getAppPackageName(app)]);
+              const price = Math.max(0, Math.floor(app.diamondPrice || 0));
+              const isUnlocked = Boolean(unlockedMap?.[app.id]);
+              const needsUnlock = price > 0 && !isUnlocked && !isInstalled;
               const ageBadge = `${app.ageRatingSystem || 'PEGI'} ${app.ageRatingValue || '3'}`;
               return (
                 <div
@@ -485,6 +513,12 @@ export function AppGroupedShelf({
                     </p>
                     <div className="flex flex-wrap items-center gap-1">
                       {isInstalled && <M3Badge kind="installed" label={t.installedBadge} />}
+                      {price > 0 && (
+                        <M3Badge
+                          kind={isUnlocked ? 'unlocked' : 'diamond_price'}
+                          label={isUnlocked ? t.unlockedBadge : `${price}`}
+                        />
+                      )}
                       <M3Badge kind="version" label={`v${app.currentVersion}`} />
                       <M3Badge kind="size" label={app.fileSize} />
                       <M3Badge kind="age" label={ageBadge} />
@@ -497,13 +531,24 @@ export function AppGroupedShelf({
                       e.stopPropagation();
                       onQuickDownload(app);
                     }}
-                    className={`shrink-0 min-h-[36px] px-4 rounded-full text-xs font-semibold transition-all active:scale-[0.97] ${
-                      installedMap?.[getAppPackageName(app)]
+                    className={`shrink-0 min-h-[36px] px-4 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] ${
+                      isInstalled
+                        ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
+                        : needsUnlock
                         ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
                         : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
                     }`}
                   >
-                    {installedMap?.[getAppPackageName(app)] ? t.open : t.install}
+                    {isInstalled ? (
+                      t.open
+                    ) : needsUnlock ? (
+                      <>
+                        <Gem className="w-3.5 h-3.5" strokeWidth={2.2} />
+                        {price}
+                      </>
+                    ) : (
+                      t.install
+                    )}
                   </button>
                 </div>
               );
@@ -523,6 +568,7 @@ export function AppShelf({
   apps,
   onOpenApp,
   onSeeAll,
+  unlockedMap,
 }: {
   title: string;
   icon?: LucideIcon;
@@ -530,6 +576,7 @@ export function AppShelf({
   apps: StoreApp[];
   onOpenApp: (app: StoreApp) => void;
   onSeeAll?: () => void;
+  unlockedMap?: Record<string, boolean>;
 }) {
   if (apps.length === 0) return null;
 
@@ -560,7 +607,7 @@ export function AppShelf({
             key={app.id}
             className="w-[82px] sm:w-[96px] lg:w-auto shrink-0 snap-start"
           >
-            <AppCard app={app} onOpen={onOpenApp} />
+            <AppCard app={app} onOpen={onOpenApp} isUnlocked={Boolean(unlockedMap?.[app.id])} />
           </div>
         ))}
       </div>
@@ -575,12 +622,20 @@ export function AppChartRow({
   onOpen,
   onQuickDownload,
   isInstalled,
+  isUnlocked,
   unavailableLabel,
-}: AppCardProps & { rank: number; isInstalled?: boolean; unavailableLabel?: string }) {
+}: AppCardProps & {
+  rank: number;
+  isInstalled?: boolean;
+  isUnlocked?: boolean;
+  unavailableLabel?: string;
+}) {
   const { isRtl, t } = useLanguage();
   const listingCat = getAppListingCategory(app);
   const catVisual = LISTING_CATEGORY_VISUALS[listingCat] || LISTING_CATEGORY_VISUALS.apps;
   const catLabel = isRtl ? catVisual.labelAr : catVisual.label;
+  const price = Math.max(0, Math.floor(app.diamondPrice || 0));
+  const needsUnlock = price > 0 && !isUnlocked && !isInstalled;
 
   const rankBadge =
     rank === 1
@@ -627,6 +682,12 @@ export function AppChartRow({
         </p>
         <div className="flex flex-wrap items-center gap-1">
           {isInstalled && <M3Badge kind="installed" label={t.installedBadge} />}
+          {price > 0 && (
+            <M3Badge
+              kind={isUnlocked ? 'unlocked' : 'diamond_price'}
+              label={isUnlocked ? t.unlockedBadge : `${price}`}
+            />
+          )}
           <M3Badge kind="version" label={`v${app.currentVersion}`} />
           <M3Badge kind="size" label={app.fileSize} />
           <M3Badge kind="age" label={`${app.ageRatingSystem || 'PEGI'} ${app.ageRatingValue || '3'}`} />
@@ -649,11 +710,18 @@ export function AppChartRow({
           className={`shrink-0 min-h-[38px] px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap ${
             isInstalled
               ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
+              : needsUnlock
+              ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
               : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
           }`}
         >
           {isInstalled ? (
             t.open
+          ) : needsUnlock ? (
+            <>
+              <Gem className="w-3.5 h-3.5" strokeWidth={2.2} />
+              {t.unlockWithDiamonds} · {price}
+            </>
           ) : (
             <>
               <Download className="w-3.5 h-3.5" strokeWidth={2.2} />

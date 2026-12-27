@@ -12,6 +12,7 @@ import {
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   DEFAULT_STORE_CONFIG,
+  DIAMONDS_DAILY_BONUS,
   DIAMONDS_PER_DOWNLOAD,
   FIELD_LIMITS,
   FIELD_PATTERNS,
@@ -27,8 +28,11 @@ import {
   type DeveloperProfile,
   type DeveloperStatus,
   type DiamondClaim,
+  type DiamondRankEntry,
   type DiamondSummary,
   type ListingCategoryId,
+  type OfferBadgeKind,
+  type OfferItemKind,
   type Platform,
   type Release,
   type ReleaseAvailability,
@@ -38,13 +42,24 @@ import {
   type StaffRole,
   type StoreApp,
   type StoreConfig,
+  type StoreOfferItem,
   type StoreUser,
   type UserBookmark,
   type UserDownload,
+  type UserOfferState,
 } from '../types.ts';
 import { SHOWCASE_APPS, SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
+import { DEFAULT_OFFER_BANNER } from '../data/showcaseOffers.ts';
 import { compareVersions } from '../utils/deviceUpdates.ts';
-import { buildDiamondClaimId } from '../utils/diamonds.ts';
+import {
+  awardGuestDailyDiamonds,
+  awardGuestDiamonds,
+  buildDailyClaimId,
+  buildDiamondClaimId,
+  getDiamondTier,
+  getTodayDateKey,
+  spendGuestDiamonds,
+} from '../utils/diamonds.ts';
 import { normalizeCountriesList } from '../utils/countryAvailability.ts';
 import { signInWithGoogle, signOutUser } from '../firebase.ts';
 
@@ -123,6 +138,60 @@ function sanitizeTrendingItems(raw: unknown): NonNullable<StoreConfig['trendingI
   return out;
 }
 
+function sanitizeStoreOffers(raw: unknown): StoreOfferItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: StoreOfferItem[] = [];
+  for (let i = 0; i < raw.length && out.length < FIELD_LIMITS.offersMax; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawId = typeof rec.id === 'string' ? rec.id.replace(/[^a-zA-Z0-9_-]/g, '') : '';
+    const id = rawId.slice(0, 64) || `offer-${i + 1}`;
+    const title = sanitizeString(String(rec.title ?? ''), FIELD_LIMITS.offerTitleMax);
+    if (!title) continue;
+    const kind: OfferItemKind = rec.kind === 'notification' ? 'notification' : 'offer';
+    const rawBadge = String(rec.badgeKind ?? 'gift');
+    const badgeKind: OfferBadgeKind =
+      rawBadge === 'diamonds' || rawBadge === 'app' || rawBadge === 'store' || rawBadge === 'cleanup'
+        ? rawBadge
+        : 'gift';
+    const rawBanner = typeof rec.bannerUrl === 'string' ? rec.bannerUrl.trim() : '';
+    const bannerUrl = isAllowedImageUrl(rawBanner, true) ? rawBanner || DEFAULT_OFFER_BANNER : DEFAULT_OFFER_BANNER;
+    const howToUse = Array.isArray(rec.howToUse)
+      ? rec.howToUse.map((s) => sanitizeString(String(s ?? ''), 220)).filter(Boolean).slice(0, 6)
+      : [];
+    const eligibleAppIds = Array.isArray(rec.eligibleAppIds)
+      ? rec.eligibleAppIds.map((s) => sanitizeString(String(s ?? ''), FIELD_LIMITS.appIdMax)).filter(Boolean).slice(0, 12)
+      : [];
+    const rewardDiamonds = Math.max(0, Math.min(5000, Math.floor(Number(rec.rewardDiamonds || 0))));
+    const rawTarget = String(rec.targetSection ?? '');
+    const targetSection =
+      rawTarget === 'apps' || rawTarget === 'games' || rawTarget === 'tools' || rawTarget === 'updates' || rawTarget === 'downloads'
+        ? rawTarget
+        : undefined;
+
+    out.push({
+      id,
+      kind,
+      badgeKind,
+      title,
+      summary: sanitizeString(String(rec.summary ?? ''), FIELD_LIMITS.offerSummaryMax),
+      description: sanitizeString(String(rec.description ?? ''), FIELD_LIMITS.offerDescMax),
+      terms: sanitizeString(String(rec.terms ?? ''), FIELD_LIMITS.offerTermsMax),
+      howToUse,
+      endsAtLabel: sanitizeString(String(rec.endsAtLabel ?? ''), 60),
+      createdAt: sanitizeString(String(rec.createdAt ?? new Date().toISOString()), 48) || new Date().toISOString(),
+      appId: sanitizeString(String(rec.appId ?? ''), FIELD_LIMITS.appIdMax),
+      eligibleAppIds,
+      rewardDiamonds,
+      bannerUrl,
+      targetSection,
+      enabled: rec.enabled !== false,
+    });
+  }
+  return out;
+}
+
 function rowToStoreApp(row: Record<string, SqlValue>): StoreApp {
   const category = (row.category === 'tools' || row.category === 'games' ? row.category : 'apps') as AppCategory;
   const listingRaw = String(row.listing_category || category);
@@ -178,6 +247,7 @@ function rowToStoreApp(row: Record<string, SqlValue>): StoreApp {
     screenshots: safeJsonParse<string[]>(row.screenshots_json, []),
     tags: safeJsonParse<string[]>(row.tags_json, []),
     reviewNote: String(row.review_note || ''),
+    diamondPrice: Math.max(0, Math.floor(Number(row.diamond_price || 0))),
     createdAt: String(row.created_at || ''),
     updatedAt: String(row.updated_at || ''),
   };
@@ -686,8 +756,8 @@ export async function saveStoreConfig(config: StoreConfig): Promise<void> {
     `INSERT OR REPLACE INTO store_config (
       id, announcement_enabled, announcement_text, featured_ids_json,
       section_order_json, categories_json, default_tags_json,
-      trending_items_json, updated_at
-    ) VALUES (?,?,?,?,?,?,?,?,?)`,
+      trending_items_json, offers_json, updated_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?)`,
     [
       'main',
       config.announcementEnabled ? 1 : 0,
@@ -697,6 +767,7 @@ export async function saveStoreConfig(config: StoreConfig): Promise<void> {
       JSON.stringify(config.categories.slice(0, FIELD_LIMITS.categoriesMax)),
       JSON.stringify(sanitizeTags(config.defaultTags).slice(0, FIELD_LIMITS.defaultTagsMax)),
       JSON.stringify(sanitizeTrendingItems(config.trendingItems)),
+      JSON.stringify(sanitizeStoreOffers(config.offers)),
       now,
     ]
   );
@@ -809,6 +880,8 @@ export async function saveApp(
       ? Math.max(0, Math.min(999, Math.floor(input.featuredOrder || 0)))
       : Number(existing.featured_order || 0);
 
+    const safeDiamondPrice = Math.max(0, Math.min(10000, Math.floor(Number(input.diamondPrice || 0))));
+
     db.run(
       `UPDATE apps SET
         title = ?, tagline = ?, description = ?, category = ?, listing_category = ?,
@@ -819,7 +892,7 @@ export async function saveApp(
         featured_bg_url = ?, featured_gradient = ?, featured_order = ?, sha256 = ?,
         featured = ?, status = ?, changelog = ?, package_name = ?, min_android = ?,
         apk_arch = ?, age_rating_system = ?, age_rating_value = ?,
-        screenshots_json = ?, tags_json = ?, updated_at = ?
+        screenshots_json = ?, tags_json = ?, diamond_price = ?, updated_at = ?
       WHERE id = ?`,
       [
         sanitizeString(input.title, FIELD_LIMITS.titleMax),
@@ -856,6 +929,7 @@ export async function saveApp(
         sanitizeString(input.ageRatingValue || '3', FIELD_LIMITS.ageRatingValueMax),
         JSON.stringify(sanitizeScreenshots(input.screenshots || [])),
         JSON.stringify(sanitizeTags(input.tags || [])),
+        safeDiamondPrice,
         now,
         id,
       ]
@@ -872,6 +946,7 @@ export async function saveApp(
       );
     }
 
+    const safeDiamondPrice = Math.max(0, Math.min(10000, Math.floor(Number(input.diamondPrice || 0))));
     const releaseId = `v-${input.currentVersion.trim().replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 48) || 'initial'}`;
     db.run('BEGIN TRANSACTION');
     try {
@@ -885,8 +960,8 @@ export async function saveApp(
           featured_bg_url, featured_gradient, featured_order, sha256,
           featured, status, download_count, changelog, package_name,
           min_android, apk_arch, age_rating_system, age_rating_value,
-          screenshots_json, tags_json, review_note, created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          screenshots_json, tags_json, review_note, diamond_price, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           id,
           sanitizeString(input.title, FIELD_LIMITS.titleMax),
@@ -926,6 +1001,7 @@ export async function saveApp(
           JSON.stringify(sanitizeScreenshots(input.screenshots || [])),
           JSON.stringify(sanitizeTags(input.tags || [])),
           '',
+          safeDiamondPrice,
           now,
           now,
         ]
@@ -1554,6 +1630,473 @@ export async function awardDownloadDiamonds(
   };
 }
 
+// ---------------------------------------------------------
+// Daily +10 Diamonds, Special Diamond Apps & Ranking Leaderboard
+// ---------------------------------------------------------
+export async function claimDailyDiamonds(
+  user: StoreUser | null
+): Promise<{ awarded: boolean; diamonds: number; totalEarned: number; claim?: DiamondClaim; alreadyClaimed?: boolean }> {
+  const dateKey = getTodayDateKey();
+  const claimId = buildDailyClaimId(dateKey);
+
+  if (!user) {
+    const res = awardGuestDailyDiamonds();
+    return {
+      awarded: res.awarded,
+      alreadyClaimed: !res.awarded,
+      diamonds: res.state.diamonds,
+      totalEarned: res.state.totalEarned,
+      claim: res.awarded ? res.state.claims[0] : undefined,
+    };
+  }
+
+  const db = await getSqliteDb();
+  const existingSum = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT diamonds, total_earned FROM reward_summaries WHERE user_id = ?',
+    [user.uid]
+  );
+  const currentBalance = Number(existingSum?.diamonds || 0);
+  const currentTotal = Number(existingSum?.total_earned || 0);
+
+  const existingClaim = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT id FROM diamond_claims WHERE user_id = ? AND id = ?',
+    [user.uid, claimId]
+  );
+  if (existingClaim) {
+    return {
+      awarded: false,
+      alreadyClaimed: true,
+      diamonds: currentBalance,
+      totalEarned: currentTotal,
+    };
+  }
+
+  const now = new Date().toISOString();
+  db.run('BEGIN TRANSACTION');
+  try {
+    db.run(
+      `INSERT INTO diamond_claims (id, user_id, app_id, app_title, version, amount, claimed_at)
+       VALUES (?,?,?,?,?,?,?)`,
+      [claimId, user.uid, 'daily-bonus', 'Daily Diamond Check-in', dateKey, DIAMONDS_DAILY_BONUS, now]
+    );
+    if (existingSum) {
+      db.run(
+        `UPDATE reward_summaries SET
+          diamonds = diamonds + ?,
+          total_earned = total_earned + ?,
+          downloads_rewarded = downloads_rewarded + 1,
+          last_claim_id = ?,
+          updated_at = ?
+        WHERE user_id = ?`,
+        [DIAMONDS_DAILY_BONUS, DIAMONDS_DAILY_BONUS, claimId, now, user.uid]
+      );
+    } else {
+      db.run(
+        `INSERT INTO reward_summaries (
+          user_id, diamonds, total_earned, downloads_rewarded, last_claim_id, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?)`,
+        [user.uid, DIAMONDS_DAILY_BONUS, DIAMONDS_DAILY_BONUS, 1, claimId, now, now]
+      );
+    }
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    console.warn('Daily diamond claim skipped:', err);
+    return { awarded: false, alreadyClaimed: true, diamonds: currentBalance, totalEarned: currentTotal };
+  }
+  await persistSqliteDb();
+
+  return {
+    awarded: true,
+    diamonds: currentBalance + DIAMONDS_DAILY_BONUS,
+    totalEarned: currentTotal + DIAMONDS_DAILY_BONUS,
+    claim: {
+      id: claimId,
+      userId: user.uid,
+      appId: 'daily-bonus',
+      appTitle: 'Daily Diamond Check-in',
+      version: dateKey,
+      amount: DIAMONDS_DAILY_BONUS,
+      claimedAt: now,
+    },
+  };
+}
+
+export async function fetchUnlockedAppIds(uid: string | null): Promise<Record<string, boolean>> {
+  const userKey = uid || 'guest';
+  const db = await getSqliteDb();
+  const rows = queryRows<Record<string, SqlValue>>(
+    db,
+    'SELECT app_id FROM user_unlocked_apps WHERE user_id = ?',
+    [userKey]
+  );
+  const map: Record<string, boolean> = {};
+  for (const r of rows) {
+    const id = String(r.app_id || '');
+    if (id) map[id] = true;
+  }
+  return map;
+}
+
+export async function purchaseAppWithDiamonds(
+  app: StoreApp,
+  user: StoreUser | null
+): Promise<{ unlocked: boolean; diamonds: number; reason?: 'insufficient' | 'already_unlocked' }> {
+  const price = Math.max(0, Math.floor(app.diamondPrice || 0));
+  const userKey = user?.uid || 'guest';
+  const db = await getSqliteDb();
+
+  const already = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT app_id FROM user_unlocked_apps WHERE user_id = ? AND app_id = ?',
+    [userKey, app.id]
+  );
+  if (already || price <= 0) {
+    return { unlocked: true, diamonds: 0, reason: 'already_unlocked' };
+  }
+
+  const now = new Date().toISOString();
+
+  if (!user) {
+    const spent = spendGuestDiamonds(app.id, app.title, price);
+    if (!spent.spent) {
+      return { unlocked: false, diamonds: spent.state.diamonds, reason: 'insufficient' };
+    }
+    db.run(
+      `INSERT OR IGNORE INTO user_unlocked_apps (user_id, app_id, price_paid, unlocked_at)
+       VALUES (?,?,?,?)`,
+      ['guest', app.id, price, now]
+    );
+    await persistSqliteDb();
+    return { unlocked: true, diamonds: spent.state.diamonds };
+  }
+
+  const existingSum = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT diamonds FROM reward_summaries WHERE user_id = ?',
+    [user.uid]
+  );
+  const currentBalance = Number(existingSum?.diamonds || 0);
+  if (currentBalance < price) {
+    return { unlocked: false, diamonds: currentBalance, reason: 'insufficient' };
+  }
+
+  db.run('BEGIN TRANSACTION');
+  try {
+    db.run(
+      `UPDATE reward_summaries SET
+        diamonds = diamonds - ?,
+        updated_at = ?
+      WHERE user_id = ? AND diamonds >= ?`,
+      [price, now, user.uid, price]
+    );
+    db.run(
+      `INSERT INTO user_unlocked_apps (user_id, app_id, price_paid, unlocked_at)
+       VALUES (?,?,?,?)`,
+      [user.uid, app.id, price, now]
+    );
+    db.run(
+      `INSERT INTO diamond_claims (id, user_id, app_id, app_title, version, amount, claimed_at)
+       VALUES (?,?,?,?,?,?,?)`,
+      [
+        `unlock-${app.id}-${Date.now()}`.slice(0, 128),
+        user.uid,
+        sanitizeString(app.id, FIELD_LIMITS.appIdMax),
+        sanitizeString(`Unlocked: ${app.title}`, FIELD_LIMITS.titleMax),
+        'unlock',
+        -price,
+        now,
+      ]
+    );
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    console.warn('Diamond app unlock failed:', err);
+    return { unlocked: false, diamonds: currentBalance, reason: 'insufficient' };
+  }
+  await persistSqliteDb();
+  return { unlocked: true, diamonds: Math.max(0, currentBalance - price) };
+}
+
+export async function fetchDiamondsLeaderboard(
+  currentUser: StoreUser | null,
+  guestTotals: { diamonds: number; totalEarned: number }
+): Promise<DiamondRankEntry[]> {
+  const db = await getSqliteDb();
+  const rows = queryRows<Record<string, SqlValue>>(
+    db,
+    `SELECT
+      r.user_id AS uid,
+      COALESCE(u.display_name, '') AS display_name,
+      COALESCE(u.photo_url, '') AS photo_url,
+      r.diamonds AS diamonds,
+      r.total_earned AS total_earned
+    FROM reward_summaries r
+    LEFT JOIN users u ON u.uid = r.user_id
+    ORDER BY r.total_earned DESC, r.diamonds DESC
+    LIMIT 50`
+  );
+
+  const byUid = new Map<
+    string,
+    { uid: string; displayName: string; photoURL: string; diamonds: number; totalEarned: number }
+  >();
+
+  for (const r of rows) {
+    const uid = String(r.uid || '');
+    if (!uid) continue;
+    byUid.set(uid, {
+      uid,
+      displayName: String(r.display_name || 'Collector').trim() || 'Collector',
+      photoURL: String(r.photo_url || ''),
+      diamonds: Math.max(0, Number(r.diamonds || 0)),
+      totalEarned: Math.max(0, Number(r.total_earned || 0)),
+    });
+  }
+
+  const selfUid = currentUser?.uid || 'guest';
+  if (currentUser) {
+    const existing = byUid.get(currentUser.uid);
+    byUid.set(currentUser.uid, {
+      uid: currentUser.uid,
+      displayName: currentUser.displayName || existing?.displayName || 'You',
+      photoURL: currentUser.photoURL || existing?.photoURL || '',
+      diamonds: existing?.diamonds ?? 0,
+      totalEarned: existing?.totalEarned ?? 0,
+    });
+  } else {
+    byUid.set('guest', {
+      uid: 'guest',
+      displayName: 'You (Guest)',
+      photoURL: '',
+      diamonds: Math.max(0, guestTotals.diamonds),
+      totalEarned: Math.max(0, guestTotals.totalEarned),
+    });
+  }
+
+  const sorted = Array.from(byUid.values()).sort((a, b) => {
+    if (b.totalEarned !== a.totalEarned) return b.totalEarned - a.totalEarned;
+    if (b.diamonds !== a.diamonds) return b.diamonds - a.diamonds;
+    if (a.uid === selfUid) return -1;
+    if (b.uid === selfUid) return 1;
+    return a.displayName.localeCompare(b.displayName);
+  });
+
+  return sorted.map((entry, idx) => {
+    const tier = getDiamondTier(entry.totalEarned);
+    return {
+      uid: entry.uid,
+      displayName: entry.displayName,
+      photoURL: entry.photoURL,
+      diamonds: entry.diamonds,
+      totalEarned: entry.totalEarned,
+      tierName: tier.name,
+      tierNameAr: tier.nameAr,
+      rank: idx + 1,
+      isCurrentUser: entry.uid === selfUid,
+    };
+  });
+}
+
+// ---------------------------------------------------------
+// Notifications & Offers State + Claims
+// ---------------------------------------------------------
+export async function fetchUserOfferStates(
+  uid: string | null
+): Promise<Record<string, UserOfferState>> {
+  const userKey = uid || 'guest';
+  const db = await getSqliteDb();
+  const rows = queryRows<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM user_offer_states WHERE user_id = ?',
+    [userKey]
+  );
+  const map: Record<string, UserOfferState> = {};
+  for (const r of rows) {
+    const id = String(r.offer_id || '');
+    if (!id) continue;
+    map[id] = {
+      offerId: id,
+      saved: Number(r.saved) === 1,
+      read: Number(r.is_read) === 1,
+      dismissed: Number(r.dismissed) === 1,
+      updatedAt: String(r.updated_at || ''),
+    };
+  }
+  return map;
+}
+
+export async function setUserOfferState(
+  uid: string | null,
+  offerId: string,
+  patch: Partial<Pick<UserOfferState, 'saved' | 'read' | 'dismissed'>>
+): Promise<UserOfferState> {
+  const userKey = uid || 'guest';
+  const db = await getSqliteDb();
+  const existing = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT * FROM user_offer_states WHERE user_id = ? AND offer_id = ?',
+    [userKey, offerId]
+  );
+  const next: UserOfferState = {
+    offerId,
+    saved: patch.saved ?? (existing ? Number(existing.saved) === 1 : false),
+    read: patch.read ?? (existing ? Number(existing.is_read) === 1 : false),
+    dismissed: patch.dismissed ?? (existing ? Number(existing.dismissed) === 1 : false),
+    updatedAt: new Date().toISOString(),
+  };
+  db.run(
+    `INSERT OR REPLACE INTO user_offer_states (
+      user_id, offer_id, saved, is_read, dismissed, updated_at
+    ) VALUES (?,?,?,?,?,?)`,
+    [
+      userKey,
+      offerId,
+      next.saved ? 1 : 0,
+      next.read ? 1 : 0,
+      next.dismissed ? 1 : 0,
+      next.updatedAt,
+    ]
+  );
+  await persistSqliteDb();
+  return next;
+}
+
+export async function markAllOffersRead(
+  uid: string | null,
+  offerIds: string[]
+): Promise<void> {
+  if (offerIds.length === 0) return;
+  const userKey = uid || 'guest';
+  const db = await getSqliteDb();
+  const now = new Date().toISOString();
+  db.run('BEGIN TRANSACTION');
+  try {
+    for (const offerId of offerIds) {
+      const existing = queryOne<Record<string, SqlValue>>(
+        db,
+        'SELECT saved, dismissed FROM user_offer_states WHERE user_id = ? AND offer_id = ?',
+        [userKey, offerId]
+      );
+      db.run(
+        `INSERT OR REPLACE INTO user_offer_states (
+          user_id, offer_id, saved, is_read, dismissed, updated_at
+        ) VALUES (?,?,?,?,?,?)`,
+        [
+          userKey,
+          offerId,
+          existing ? Number(existing.saved) : 0,
+          1,
+          existing ? Number(existing.dismissed) : 0,
+          now,
+        ]
+      );
+    }
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+  await persistSqliteDb();
+}
+
+export async function claimOfferReward(
+  offer: StoreOfferItem,
+  user: StoreUser | null
+): Promise<{ awarded: boolean; diamonds: number; claimId: string; claim?: DiamondClaim }> {
+  await setUserOfferState(user?.uid ?? null, offer.id, { saved: true, read: true });
+  const bonus = Math.max(0, Math.floor(offer.rewardDiamonds || 0));
+  const claimId = buildDiamondClaimId(`offer-${offer.id}`, 'reward');
+  if (bonus <= 0) {
+    return { awarded: false, diamonds: 0, claimId };
+  }
+
+  if (!user) {
+    const res = awardGuestDiamonds(`offer-${offer.id}`, offer.title, 'reward', bonus);
+    return {
+      awarded: res.awarded,
+      diamonds: res.state.diamonds,
+      claimId,
+      claim: res.state.claims[0],
+    };
+  }
+
+  const db = await getSqliteDb();
+  const existingSum = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT diamonds FROM reward_summaries WHERE user_id = ?',
+    [user.uid]
+  );
+  const currentBalance = Number(existingSum?.diamonds || 0);
+  const existingClaim = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT id FROM diamond_claims WHERE user_id = ? AND id = ?',
+    [user.uid, claimId]
+  );
+  if (existingClaim) {
+    return { awarded: false, diamonds: currentBalance, claimId };
+  }
+
+  const now = new Date().toISOString();
+  db.run('BEGIN TRANSACTION');
+  try {
+    db.run(
+      `INSERT INTO diamond_claims (id, user_id, app_id, app_title, version, amount, claimed_at)
+       VALUES (?,?,?,?,?,?,?)`,
+      [
+        claimId,
+        user.uid,
+        sanitizeString(offer.appId || `offer-${offer.id}`, FIELD_LIMITS.appIdMax),
+        sanitizeString(offer.title, FIELD_LIMITS.titleMax),
+        'offer',
+        bonus,
+        now,
+      ]
+    );
+    if (existingSum) {
+      db.run(
+        `UPDATE reward_summaries SET
+          diamonds = diamonds + ?,
+          total_earned = total_earned + ?,
+          downloads_rewarded = downloads_rewarded + 1,
+          last_claim_id = ?,
+          updated_at = ?
+        WHERE user_id = ?`,
+        [bonus, bonus, claimId, now, user.uid]
+      );
+    } else {
+      db.run(
+        `INSERT INTO reward_summaries (
+          user_id, diamonds, total_earned, downloads_rewarded, last_claim_id, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?)`,
+        [user.uid, bonus, bonus, 1, claimId, now, now]
+      );
+    }
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    console.warn('Offer reward skipped:', err);
+    return { awarded: false, diamonds: currentBalance, claimId };
+  }
+  await persistSqliteDb();
+  return {
+    awarded: true,
+    diamonds: currentBalance + bonus,
+    claimId,
+    claim: {
+      id: claimId,
+      userId: user.uid,
+      appId: offer.appId || `offer-${offer.id}`,
+      appTitle: offer.title,
+      version: 'offer',
+      amount: bonus,
+      claimedAt: now,
+    },
+  };
+}
+
 export async function toggleBookmark(
   app: StoreApp,
   user: StoreUser,
@@ -1596,8 +2139,8 @@ export async function importSampleCatalog(user: StoreUser): Promise<void> {
           featured_bg_url, featured_gradient, featured_order, sha256,
           featured, status, download_count, changelog, package_name,
           min_android, apk_arch, age_rating_system, age_rating_value,
-          screenshots_json, tags_json, review_note, created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          screenshots_json, tags_json, review_note, diamond_price, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           app.id,
           app.title,
@@ -1637,6 +2180,7 @@ export async function importSampleCatalog(user: StoreUser): Promise<void> {
           JSON.stringify(app.screenshots || []),
           JSON.stringify(sanitizeTags(app.tags || [])),
           '',
+          Math.max(0, Math.floor(app.diamondPrice || 0)),
           now,
           now,
         ]

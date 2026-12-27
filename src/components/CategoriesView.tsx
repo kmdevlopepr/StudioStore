@@ -14,6 +14,7 @@ import { CategoryIconBadge, LISTING_CATEGORY_VISUALS } from './StoreIcons.tsx';
 interface CategoriesViewProps {
   apps: StoreApp[];
   installedMap: Record<string, boolean>;
+  unlockedMap?: Record<string, boolean>;
   userCountry: string;
   onOpenApp: (app: StoreApp) => void;
   onQuickDownload: (app: StoreApp) => void;
@@ -22,6 +23,7 @@ interface CategoriesViewProps {
 export function CategoriesView({
   apps,
   installedMap,
+  unlockedMap,
   userCountry,
   onOpenApp,
   onQuickDownload,
@@ -115,6 +117,7 @@ export function CategoriesView({
                   onOpen={onOpenApp}
                   onQuickDownload={onQuickDownload}
                   isInstalled={Boolean(installedMap[getAppPackageName(app)])}
+                  isUnlocked={Boolean(unlockedMap?.[app.id])}
                   unavailableLabel={avail.available ? undefined : avail.badge}
                 />
               );

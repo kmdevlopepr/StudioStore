@@ -1,4 +1,4 @@
-const CACHE_NAME = 'studiostore-shell-v4';
+const CACHE_NAME = 'studiostore-shell-v5';
 const SHELL_KEY = './index.html';
 const SHELL_ASSETS = [
   SHELL_KEY,
@@ -14,7 +14,6 @@ const DEV_PATH_PREFIXES = [
   '/@react-refresh',
   '/@fs/',
   '/@id/',
-  '/src/',
   '/node_modules/',
 ];
 
@@ -133,9 +132,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never intercept Vite dev/HMR module requests
+  // Never intercept Vite dev/HMR source or module requests
   if (
     DEV_PATH_PREFIXES.some((prefix) => url.pathname.includes(prefix)) ||
+    /\.(tsx?|jsx)$/i.test(url.pathname) ||
     url.searchParams.has('t') ||
     url.searchParams.has('v')
   ) {
@@ -152,11 +152,14 @@ self.addEventListener('fetch', (event) => {
             caches.open(CACHE_NAME).then((cache) => cache.put(SHELL_KEY, copy)).catch(() => undefined);
             return res;
           }
-          const cachedShell = await caches.match(SHELL_KEY);
-          if (isCacheableResponse(cachedShell, 'html')) {
-            return cachedShell;
+          if (res.status >= 500) {
+            const cachedShell = await caches.match(SHELL_KEY);
+            if (isCacheableResponse(cachedShell, 'html')) {
+              return cachedShell;
+            }
+            return recoveryResponse();
           }
-          return res.status >= 400 ? recoveryResponse() : res;
+          return res;
         })
         .catch(async () => {
           const cachedShell = await caches.match(SHELL_KEY);
@@ -185,6 +188,9 @@ self.addEventListener('fetch', (event) => {
           if (isCacheableResponse(res, expectedType)) {
             const copy = res.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => undefined);
+          } else if (expectedType === 'script' || expectedType === 'style') {
+            // Invalidate cached shell HTML if a referenced chunk returned 404/HTML
+            caches.open(CACHE_NAME).then((cache) => cache.delete(SHELL_KEY)).catch(() => undefined);
           }
           return res;
         })

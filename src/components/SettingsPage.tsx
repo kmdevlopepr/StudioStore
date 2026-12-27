@@ -4,7 +4,6 @@ import {
   Code2,
   Download,
   Folder,
-  Gem,
   Globe,
   Info,
   Laptop,
@@ -32,7 +31,6 @@ import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 interface SettingsPageProps {
   settings: UserSettings;
   user: StoreUser | null;
-  diamonds: number;
   developerProfile: DeveloperProfile | null;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onChooseFolder: () => Promise<void>;
@@ -83,7 +81,6 @@ function ToggleRow({
 export function SettingsPage({
   settings,
   user,
-  diamonds,
   developerProfile,
   onUpdateSettings,
   onChooseFolder,
@@ -155,10 +152,6 @@ export function SettingsPage({
                   {user.displayName || 'Studio Store Member'}
                 </p>
                 <p className="truncate text-xs text-slate-500 dark:text-slate-400">{user.email}</p>
-                <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-[#FCE8E6] px-2.5 py-0.5 text-[11px] font-semibold text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A80]">
-                  <Gem className="h-3 w-3" />
-                  {diamonds} {t.diamonds}
-                </span>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">

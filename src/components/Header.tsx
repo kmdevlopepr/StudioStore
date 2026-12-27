@@ -1,21 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Bell,
   Bookmark,
   Code2,
   Download,
   Gamepad2,
   Gem,
-  Globe,
   Grid2x2,
   History,
   Info,
   LogOut,
-  Moon,
   Package,
   Search,
   Settings,
   Shield,
-  Sun,
   UserCircle2,
   Wrench,
 } from 'lucide-react';
@@ -29,6 +27,7 @@ export type NavSection =
   | 'tools'
   | 'updates'
   | 'downloads'
+  | 'offers'
   | 'settings'
   | 'developer'
   | 'admin';
@@ -42,10 +41,9 @@ interface HeaderProps {
   onSignOut: () => void;
   onOpenLibrary: () => void;
   onOpenSearch: () => void;
-  darkMode: boolean;
-  onToggleTheme: () => void;
   updateCount?: number;
   activeDownloadCount?: number;
+  unreadOfferCount?: number;
   onOpenVersion?: () => void;
   diamonds: number;
   diamondPulse?: number;
@@ -82,15 +80,14 @@ export function Header({
   onSignOut,
   onOpenLibrary,
   onOpenSearch,
-  darkMode,
-  onToggleTheme,
   updateCount = 0,
   activeDownloadCount = 0,
+  unreadOfferCount = 0,
   onOpenVersion,
   diamonds,
   diamondPulse = 0,
 }: HeaderProps) {
-  const { t, toggleLang } = useLanguage();
+  const { t } = useLanguage();
   const [menuOpen, setMenuOpen] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
@@ -125,6 +122,7 @@ export function Header({
     tools: t.tools,
     updates: t.updates,
     downloads: t.downloads,
+    offers: t.notificationsAndOffers,
     settings: t.settings,
     developer: t.developerPortal,
     admin: t.adminPanel,
@@ -136,6 +134,7 @@ export function Header({
     tools: t.tools,
     updates: t.updates,
     downloads: t.downloads,
+    offers: t.notificationsAndOffers,
     settings: t.settings,
     developer: t.developer,
     admin: t.admin,
@@ -242,26 +241,6 @@ export function Header({
               {t.settings}
             </span>
           </button>
-          <button
-            type="button"
-            onClick={toggleLang}
-            className="w-full flex flex-col lg:flex-row items-center lg:gap-3.5 py-2.5 px-2 lg:px-4 rounded-full text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] transition-colors"
-          >
-            <Globe className="w-5 h-5" />
-            <span className="text-[11px] lg:text-sm mt-1 lg:mt-0 whitespace-nowrap">
-              {t.languageLabel}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            className="w-full flex flex-col lg:flex-row items-center lg:gap-3.5 py-2.5 px-2 lg:px-4 rounded-full text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] transition-colors"
-          >
-            {darkMode ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
-            <span className="text-[11px] lg:text-sm mt-1 lg:mt-0 whitespace-nowrap">
-              {darkMode ? t.lightMode : t.darkMode}
-            </span>
-          </button>
           {onOpenVersion && (
             <button
               type="button"
@@ -329,6 +308,25 @@ export function Header({
             >
               <Gem className="w-4 h-4 shrink-0" strokeWidth={2.2} />
               <span>{diamonds.toLocaleString()}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectSection('offers')}
+              aria-label={t.notificationsAndOffers}
+              title={t.notificationsAndOffers}
+              className={`relative min-w-[42px] min-h-[42px] flex items-center justify-center rounded-full active:scale-95 transition-all ${
+                activeSection === 'offers'
+                  ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]'
+                  : 'bg-[var(--md-surface-container-high)] text-[var(--md-on-surface-variant)] hover:bg-[var(--md-primary-container)] hover:text-[var(--md-on-primary-container)]'
+              }`}
+            >
+              <Bell className="w-[19px] h-[19px]" strokeWidth={2} />
+              {unreadOfferCount > 0 && (
+                <span className="absolute -top-0.5 -end-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)] text-[10px] font-bold leading-none flex items-center justify-center tabular-nums">
+                  {unreadOfferCount > 9 ? '9+' : unreadOfferCount}
+                </span>
+              )}
             </button>
 
             <button
@@ -416,24 +414,6 @@ export function Header({
                     }}
                     className="w-full px-3.5 py-2.5 text-start text-sm font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)] flex items-center gap-3"
                   >
-                    <span className="w-8 h-8 rounded-full bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] flex items-center justify-center shrink-0">
-                      <Gem className="w-4 h-4" strokeWidth={2.2} />
-                    </span>
-                    <span className="flex-1 truncate">{t.diamonds}</span>
-                    <span className="font-sans text-xs font-bold tabular-nums text-[var(--md-tertiary)]">
-                      {diamonds.toLocaleString()}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onOpenLibrary();
-                    }}
-                    className="w-full px-3.5 py-2.5 text-start text-sm font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)] flex items-center gap-3"
-                  >
                     <span className="w-8 h-8 rounded-full bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] flex items-center justify-center shrink-0">
                       <Bookmark className="w-4 h-4" strokeWidth={2.1} />
                     </span>
@@ -506,40 +486,6 @@ export function Header({
                       {t.adminPanel}
                     </button>
                   )}
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      toggleLang();
-                      setMenuOpen(false);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-start text-sm font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)] flex items-center gap-3"
-                  >
-                    <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] flex items-center justify-center shrink-0">
-                      <Globe className="w-4 h-4" strokeWidth={2.1} />
-                    </span>
-                    {t.languageLabel}
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onToggleTheme();
-                      setMenuOpen(false);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-start text-sm font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)] flex items-center gap-3"
-                  >
-                    <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] flex items-center justify-center shrink-0">
-                      {darkMode ? (
-                        <Sun className="w-4 h-4" strokeWidth={2.1} />
-                      ) : (
-                        <Moon className="w-4 h-4" strokeWidth={2.1} />
-                      )}
-                    </span>
-                    {darkMode ? t.lightMode : t.darkMode}
-                  </button>
 
                   {onOpenVersion && (
                     <button

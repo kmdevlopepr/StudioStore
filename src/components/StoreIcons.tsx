@@ -364,6 +364,22 @@ function UiShieldIcon({ className = '' }: { className?: string }) {
   );
 }
 
+function UiDiamondIcon({ className = '' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`shrink-0 ${className}`}>
+      <path
+        d="M6.5 4.5h11l3 4.8L12 19.5 3.5 9.3l3-4.8Z"
+        fill="currentColor"
+        opacity="0.2"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinejoin="round"
+      />
+      <path d="M3.5 9.3h17" stroke="currentColor" strokeWidth="1.8" />
+    </svg>
+  );
+}
+
 export type M3BadgeKind =
   | 'installed'
   | 'update'
@@ -374,10 +390,12 @@ export type M3BadgeKind =
   | 'downloaded'
   | 'date'
   | 'android'
+  | 'diamond_price'
+  | 'unlocked'
   | 'unavailable'
   | 'neutral';
 
-/** Material Design 3 tonal assistive badge (Installed, PEGI 3, Version, Downloaded, Size, etc.) */
+/** Material Design 3 tonal assistive badge (Installed, PEGI 3, Version, Downloaded, Size, Diamond Price, etc.) */
 export function M3Badge({
   kind,
   label,
@@ -392,6 +410,10 @@ export function M3Badge({
       'bg-emerald-500/14 text-emerald-700 dark:bg-emerald-400/18 dark:text-emerald-300 ring-1 ring-inset ring-emerald-600/20 dark:ring-emerald-400/25',
     downloaded:
       'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300',
+    unlocked:
+      'bg-emerald-500/14 text-emerald-700 dark:bg-emerald-400/18 dark:text-emerald-300 ring-1 ring-inset ring-emerald-600/20 dark:ring-emerald-400/25',
+    diamond_price:
+      'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] ring-1 ring-inset ring-[var(--md-tertiary)]/25',
     update:
       'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]',
     age:
@@ -416,8 +438,10 @@ export function M3Badge({
     <span
       className={`inline-flex items-center gap-1 rounded-[8px] px-1.5 py-[2px] text-[10.5px] leading-[1.35] font-sans font-semibold tracking-[0.01em] whitespace-nowrap tabular-nums ${styles[kind]} ${className}`}
     >
-      {kind === 'installed' || kind === 'downloaded' ? (
+      {kind === 'installed' || kind === 'downloaded' || kind === 'unlocked' ? (
         <UiInstalledIcon className="w-[12px] h-[12px]" />
+      ) : kind === 'diamond_price' ? (
+        <UiDiamondIcon className="w-[12px] h-[12px]" />
       ) : kind === 'version' || kind === 'update' ? (
         <UiVersionIcon className="w-[12px] h-[12px]" />
       ) : kind === 'size' ? (

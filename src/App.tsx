@@ -21,31 +21,44 @@ import {
 import { getReadableErrorMessage } from './utils/errors.ts';
 import {
   DEFAULT_STORE_CONFIG,
+  DIAMONDS_DAILY_BONUS,
   DIAMONDS_PER_DOWNLOAD,
   type DeveloperProfile,
   type DiamondClaim,
+  type DiamondRankEntry,
   type DownloadRecord,
   type StaffAccess,
   type StoreApp,
   type StoreConfig,
+  type StoreOfferItem,
   type StoreUser,
   type UserBookmark,
   type UserDownload,
+  type UserOfferState,
   type UserSettings,
 } from './types.ts';
 import { SHOWCASE_APPS } from './data/showcaseCatalog.ts';
+import { SHOWCASE_OFFERS } from './data/showcaseOffers.ts';
 import {
   awardDownloadDiamonds,
   checkStaffAccess,
+  claimDailyDiamonds,
+  claimOfferReward,
+  fetchDiamondsLeaderboard,
   fetchMyDeveloperProfile,
   fetchStoreApps,
   fetchStoreConfig,
+  fetchUnlockedAppIds,
   fetchUserDiamonds,
   fetchUserLibrary,
+  fetchUserOfferStates,
   getCurrentSessionUser,
   getSessionProvider,
+  markAllOffersRead,
+  purchaseAppWithDiamonds,
   readCachedPublicApps,
   recordUserDownload,
+  setUserOfferState,
   signOutLocalAccount,
   syncGoogleUserToSqlite,
   syncUserProfile,
@@ -55,6 +68,8 @@ import { onFirebaseAuthChanged } from './firebase.ts';
 import {
   awardGuestDiamonds,
   buildDiamondClaimId,
+  getTodayDateKey,
+  hasClaimedDailyToday,
   loadGuestDiamonds,
 } from './utils/diamonds.ts';
 import { isSafeDownloadUrl } from './utils/sqlExport.ts';
@@ -94,7 +109,9 @@ import { StoreVersionModal } from './components/StoreVersionModal.tsx';
 import { DownloadsPage } from './components/DownloadsPage.tsx';
 import { SettingsPage } from './components/SettingsPage.tsx';
 import { DeveloperPortal } from './components/DeveloperPortal.tsx';
+import { NotificationsOffersPage } from './components/NotificationsOffersPage.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
+import { DiamondsOfferPopupModal } from './components/DiamondsOfferPopupModal.tsx';
 import { useLanguage } from './i18n.tsx';
 import {
   evaluateDeviceUpdates,
@@ -180,12 +197,15 @@ function StudioStoreApp() {
   const [nativeVersionsMap, setNativeVersionsMap] = useState<InstalledVersionsMap>({});
 
   const [settings, setSettings] = useState<UserSettings>(() => loadUserSettings());
-  const [effectiveTheme, setEffectiveTheme] = useState<'light' | 'dark'>(() =>
-    applyThemeToDocument(loadUserSettings().theme)
-  );
   const [storeConfig, setStoreConfig] = useState<StoreConfig>(DEFAULT_STORE_CONFIG);
   const [announcementDismissed, setAnnouncementDismissed] = useState(false);
   const [developerProfile, setDeveloperProfile] = useState<DeveloperProfile | null>(null);
+  const [offerStates, setOfferStates] = useState<Record<string, UserOfferState>>({});
+  const [selectedOfferId, setSelectedOfferId] = useState<string | null>(null);
+  const [unlockedAppIds, setUnlockedAppIds] = useState<Record<string, boolean>>({});
+  const [leaderboard, setLeaderboard] = useState<DiamondRankEntry[]>([]);
+  const [claimingDaily, setClaimingDaily] = useState(false);
+  const [offerPopupOpen, setOfferPopupOpen] = useState(false);
 
   const [managedDownloads, setManagedDownloads] = useState<DownloadRecord[]>(() =>
     loadDownloadHistory()
@@ -195,11 +215,11 @@ function StudioStoreApp() {
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const pausedIdsRef = useRef<Set<string>>(new Set());
   const autoCheckedRef = useRef(false);
+  const offerPopupAutoShownRef = useRef(false);
 
   const [detectedCountry, setDetectedCountry] = useState<string>(() =>
     detectCountrySync(loadUserSettings().preferredCountry)
   );
-  const darkMode = effectiveTheme === 'dark';
   const userCountry = settings.preferredCountry || detectedCountry;
   const hasActiveDownload = managedDownloads.some(
     (d) => d.status === 'downloading' || d.status === 'paused'
@@ -220,8 +240,7 @@ function StudioStoreApp() {
   }, [settings.preferredCountry]);
 
   useEffect(() => {
-    const resolved = applyThemeToDocument(settings.theme);
-    setEffectiveTheme(resolved);
+    applyThemeToDocument(settings.theme);
     saveUserSettings(settings);
   }, [settings]);
 
@@ -231,7 +250,7 @@ function StudioStoreApp() {
     }
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = () => {
-      setEffectiveTheme(applyThemeToDocument('system'));
+      applyThemeToDocument('system');
     };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
@@ -345,6 +364,16 @@ function StudioStoreApp() {
       setDownloadsRewarded(guest.downloadsRewarded);
       setDiamondClaims(guest.claims);
     }
+    fetchUserOfferStates(currentUser?.uid ?? null)
+      .then((states) => {
+        if (gen === authGenRef.current) setOfferStates(states);
+      })
+      .catch(() => {});
+    fetchUnlockedAppIds(currentUser?.uid ?? null)
+      .then((unlocked) => {
+        if (gen === authGenRef.current) setUnlockedAppIds(unlocked);
+      })
+      .catch(() => {});
     if (gen === authGenRef.current) {
       authReadyRef.current = true;
       setAuthReady(true);
@@ -456,6 +485,50 @@ function StudioStoreApp() {
     () => displayApps.filter((a) => a.status === 'published'),
     [displayApps]
   );
+
+  const activeOffers = useMemo(
+    () =>
+      (storeConfig.offers && storeConfig.offers.length > 0
+        ? storeConfig.offers
+        : SHOWCASE_OFFERS
+      ).filter((o) => o.enabled),
+    [storeConfig.offers]
+  );
+
+  const specialDiamondApps = useMemo(
+    () => publicApps.filter((a) => Math.max(0, Math.floor(a.diamondPrice || 0)) > 0),
+    [publicApps]
+  );
+
+  const unreadOfferCount = useMemo(
+    () =>
+      activeOffers.filter((o) => !offerStates[o.id]?.dismissed && !offerStates[o.id]?.read)
+        .length,
+    [activeOffers, offerStates]
+  );
+
+  useEffect(() => {
+    if (!authReady) return;
+    fetchDiamondsLeaderboard(user, { diamonds, totalEarned })
+      .then((rows) => setLeaderboard(rows))
+      .catch(() => {});
+  }, [authReady, user, diamonds, totalEarned, libraryOpen]);
+
+  useEffect(() => {
+    if (showSplash || !authReady || loadingApps || offerPopupAutoShownRef.current) return;
+    if (specialDiamondApps.length === 0) return;
+    const todayKey = getTodayDateKey();
+    try {
+      if (localStorage.getItem('studiostore-diamond-offer-seen-v1') === todayKey) return;
+    } catch {
+      // Ignore storage read issues
+    }
+    offerPopupAutoShownRef.current = true;
+    const timer = window.setTimeout(() => {
+      setOfferPopupOpen((prev) => prev || (!selectedApp && !authModalOpen && !libraryOpen));
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [showSplash, authReady, loadingApps, specialDiamondApps.length, selectedApp, authModalOpen, libraryOpen]);
 
   const installedApps = useMemo<InstalledDeviceApp[]>(() => {
     if (!nativeAvailable) return [];
@@ -671,6 +744,132 @@ function StudioStoreApp() {
       }
     }
   };
+
+  const handleMarkOfferRead = useCallback(
+    async (offerId: string, read: boolean) => {
+      try {
+        const updated = await setUserOfferState(user?.uid ?? null, offerId, { read });
+        setOfferStates((prev) => ({ ...prev, [offerId]: updated }));
+      } catch {
+        // Ignore read state persistence errors
+      }
+    },
+    [user?.uid]
+  );
+
+  const handleDismissOffer = useCallback(
+    async (offerId: string, dismissed: boolean) => {
+      try {
+        const updated = await setUserOfferState(user?.uid ?? null, offerId, {
+          dismissed,
+          read: true,
+        });
+        setOfferStates((prev) => ({ ...prev, [offerId]: updated }));
+      } catch {
+        // Ignore dismiss persistence errors
+      }
+    },
+    [user?.uid]
+  );
+
+  const handleMarkAllOffersRead = useCallback(async () => {
+    const ids = activeOffers
+      .filter((o) => !offerStates[o.id]?.dismissed && !offerStates[o.id]?.read)
+      .map((o) => o.id);
+    if (ids.length === 0) return;
+    try {
+      await markAllOffersRead(user?.uid ?? null, ids);
+      const now = new Date().toISOString();
+      setOfferStates((prev) => {
+        const next = { ...prev };
+        for (const id of ids) {
+          const cur = next[id];
+          next[id] = {
+            offerId: id,
+            saved: cur?.saved ?? false,
+            read: true,
+            dismissed: cur?.dismissed ?? false,
+            updatedAt: now,
+          };
+        }
+        return next;
+      });
+    } catch {
+      // Ignore bulk read error
+    }
+  }, [activeOffers, offerStates, user?.uid]);
+
+  const handleClaimOffer = useCallback(
+    async (offer: StoreOfferItem) => {
+      try {
+        const result = await claimOfferReward(offer, user);
+        setOfferStates((prev) => ({
+          ...prev,
+          [offer.id]: {
+            offerId: offer.id,
+            saved: true,
+            read: true,
+            dismissed: prev[offer.id]?.dismissed ?? false,
+            updatedAt: new Date().toISOString(),
+          },
+        }));
+        if (result.awarded && offer.rewardDiamonds > 0) {
+          setDiamonds(result.diamonds);
+          setTotalEarned((prev) => prev + offer.rewardDiamonds);
+          setDownloadsRewarded((prev) => prev + 1);
+          if (result.claim) {
+            setDiamondClaims((prev) =>
+              prev.some((c) => c.id === result.claim!.id)
+                ? prev
+                : [result.claim!, ...prev].slice(0, 60)
+            );
+          }
+          setDiamondPulse((p) => p + 1);
+          showToast(`+${offer.rewardDiamonds} ${t.diamonds} · ${offer.title}`);
+        } else {
+          showToast(`${t.savedOffer} · ${offer.title}`);
+        }
+      } catch {
+        showToast('Could not save this offer right now.');
+      }
+    },
+    [user, showToast, t.diamonds, t.savedOffer]
+  );
+
+  const handleCloseOfferPopup = useCallback(() => {
+    setOfferPopupOpen(false);
+    try {
+      localStorage.setItem('studiostore-diamond-offer-seen-v1', getTodayDateKey());
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const handleClaimDailyDiamonds = useCallback(async () => {
+    if (claimingDaily) return;
+    setClaimingDaily(true);
+    try {
+      const res = await claimDailyDiamonds(user);
+      setDiamonds(res.diamonds);
+      setTotalEarned(res.totalEarned);
+      if (res.awarded) {
+        setDownloadsRewarded((prev) => prev + 1);
+        if (res.claim) {
+          setDiamondClaims((prev) =>
+            prev.some((c) => c.id === res.claim!.id) ? prev : [res.claim!, ...prev].slice(0, 80)
+          );
+        }
+        setDiamondPulse((p) => p + 1);
+        showToast(`+${DIAMONDS_DAILY_BONUS} ${t.diamonds} · ${t.dailyDiamondsTitle}`);
+      } else {
+        showToast(t.dailyClaimedToday);
+      }
+    } catch {
+      showToast('Could not claim daily Diamonds right now.');
+    } finally {
+      setClaimingDaily(false);
+    }
+  }, [claimingDaily, user, showToast, t.diamonds, t.dailyDiamondsTitle, t.dailyClaimedToday]);
 
   const handleUpdateSettings = useCallback((patch: Partial<UserSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -940,8 +1139,39 @@ function StudioStoreApp() {
     [showToast]
   );
 
+  const handleUnlockOrDownload = async (app: StoreApp) => {
+    const price = Math.max(0, Math.floor(app.diamondPrice || 0));
+    const pkg = getAppPackageName(app);
+    const isInstalled = Boolean(nativeInstalledMap[pkg]);
+    const isUnlocked = Boolean(unlockedAppIds[app.id]);
+
+    if (price > 0 && !isUnlocked && !isInstalled) {
+      const res = await purchaseAppWithDiamonds(app, user);
+      if (!res.unlocked) {
+        showToast(t.needMoreDiamonds);
+        setOfferPopupOpen(true);
+        return;
+      }
+      setUnlockedAppIds((prev) => ({ ...prev, [app.id]: true }));
+      if (res.reason !== 'already_unlocked') {
+        setDiamonds(res.diamonds);
+        setDiamondPulse((p) => p + 1);
+        if (user) {
+          fetchUserDiamonds(user.uid)
+            .then((rewards) => setDiamondClaims(rewards.claims))
+            .catch(() => {});
+        } else {
+          setDiamondClaims(loadGuestDiamonds().claims);
+        }
+        showToast(`${t.unlockSuccess}`);
+      }
+      setOfferPopupOpen(false);
+    }
+    await startManagedDownload(app);
+  };
+
   const handleQuickDownload = (app: StoreApp) => {
-    startManagedDownload(app);
+    void handleUnlockOrDownload(app);
   };
 
   const handleToggleBookmark = async (app: StoreApp) => {
@@ -1115,14 +1345,11 @@ function StudioStoreApp() {
         onSignOut={handleSignOut}
         onOpenLibrary={() => setLibraryOpen(true)}
         onOpenSearch={() => setSearchOpen(true)}
-        darkMode={darkMode}
-        onToggleTheme={() =>
-          handleUpdateSettings({ theme: darkMode ? 'light' : 'dark' })
-        }
         updateCount={deviceEvaluation.updatesAvailable.length}
         activeDownloadCount={
           managedDownloads.filter((d) => d.status === 'downloading' || d.status === 'paused').length
         }
+        unreadOfferCount={unreadOfferCount}
         onOpenVersion={() => setVersionOpen(true)}
         diamonds={diamonds}
         diamondPulse={diamondPulse}
@@ -1188,7 +1415,6 @@ function StudioStoreApp() {
           <SettingsPage
             settings={settings}
             user={user}
-            diamonds={diamonds}
             developerProfile={developerProfile}
             detectedCountry={detectedCountry}
             onUpdateSettings={handleUpdateSettings}
@@ -1244,6 +1470,24 @@ function StudioStoreApp() {
             onOpenApp={(item) => setSelectedApp(item)}
             onQuickDownload={handleQuickDownload}
             onOpenNativeApp={handleOpenNativeApp}
+          />
+        ) : activeSection === 'offers' ? (
+          <NotificationsOffersPage
+            offers={activeOffers}
+            offerStates={offerStates}
+            apps={publicApps}
+            installedMap={nativeInstalledMap}
+            userCountry={userCountry}
+            initialOfferId={selectedOfferId}
+            onClearInitialOffer={() => setSelectedOfferId(null)}
+            onBack={() => handleSelectSection('apps')}
+            onMarkRead={handleMarkOfferRead}
+            onDismiss={handleDismissOffer}
+            onMarkAllRead={handleMarkAllOffersRead}
+            onClaimOffer={handleClaimOffer}
+            onOpenApp={(item) => setSelectedApp(item)}
+            onQuickDownload={handleQuickDownload}
+            onNavigateSection={handleSelectSection}
           />
         ) : (
           <div>
@@ -1412,6 +1656,7 @@ function StudioStoreApp() {
                             onQuickDownload={handleQuickDownload}
                             installedMap={nativeInstalledMap}
                             updatesMap={updatesMap}
+                            unlockedMap={unlockedAppIds}
                           />
                         )}
                         <AppGroupedShelf
@@ -1423,6 +1668,7 @@ function StudioStoreApp() {
                           onQuickDownload={handleQuickDownload}
                           onSeeAll={() => setBrowseTab('top-charts')}
                           installedMap={nativeInstalledMap}
+                          unlockedMap={unlockedAppIds}
                         />
                         {shelves.map((shelf) => (
                           <AppShelf
@@ -1433,6 +1679,7 @@ function StudioStoreApp() {
                             apps={shelf.apps}
                             onOpenApp={(item) => setSelectedApp(item)}
                             onSeeAll={shelf.onSeeAll || (() => setBrowseTab('top-charts'))}
+                            unlockedMap={unlockedAppIds}
                           />
                         ))}
                       </>
@@ -1460,6 +1707,7 @@ function StudioStoreApp() {
                                 onQuickDownload={handleQuickDownload}
                                 installedMap={nativeInstalledMap}
                                 updatesMap={updatesMap}
+                                unlockedMap={unlockedAppIds}
                               />
                               {!renderedShortcuts && shortcutBar}
                             </div>
@@ -1492,6 +1740,7 @@ function StudioStoreApp() {
                                 onQuickDownload={handleQuickDownload}
                                 onSeeAll={() => setBrowseTab('top-charts')}
                                 installedMap={nativeInstalledMap}
+                                unlockedMap={unlockedAppIds}
                               />
                               {editorsShelf && (
                                 <AppShelf
@@ -1501,6 +1750,7 @@ function StudioStoreApp() {
                                   apps={editorsShelf.apps}
                                   onOpenApp={(item) => setSelectedApp(item)}
                                   onSeeAll={editorsShelf.onSeeAll || (() => setBrowseTab('top-charts'))}
+                                  unlockedMap={unlockedAppIds}
                                 />
                               )}
                             </div>
@@ -1519,6 +1769,7 @@ function StudioStoreApp() {
                             apps={s.apps}
                             onOpenApp={(item) => setSelectedApp(item)}
                             onSeeAll={s.onSeeAll || (() => setBrowseTab('top-charts'))}
+                            unlockedMap={unlockedAppIds}
                           />
                         );
                       })}
@@ -1578,6 +1829,7 @@ function StudioStoreApp() {
                           onOpen={(item) => setSelectedApp(item)}
                           onQuickDownload={handleQuickDownload}
                           isInstalled={Boolean(nativeInstalledMap[getAppPackageName(app)])}
+                          isUnlocked={Boolean(unlockedAppIds[app.id])}
                           unavailableLabel={avail.available ? undefined : avail.badge}
                         />
                       );
@@ -1589,6 +1841,7 @@ function StudioStoreApp() {
               <CategoriesView
                 apps={publicApps}
                 installedMap={nativeInstalledMap}
+                unlockedMap={unlockedAppIds}
                 userCountry={userCountry}
                 onOpenApp={(item) => setSelectedApp(item)}
                 onQuickDownload={handleQuickDownload}
@@ -1614,7 +1867,7 @@ function StudioStoreApp() {
           app={selectedApp}
           allApps={publicApps}
           onClose={() => setSelectedApp(null)}
-          onDownload={(app) => startManagedDownload(app)}
+          onDownload={(app) => void handleUnlockOrDownload(app)}
           activeDownload={
             managedDownloads.find(
               (d) =>
@@ -1632,6 +1885,7 @@ function StudioStoreApp() {
           hasEarnedDiamonds={diamondClaims.some(
             (c) => c.id === buildDiamondClaimId(selectedApp.id, selectedApp.currentVersion)
           )}
+          isUnlocked={Boolean(unlockedAppIds[selectedApp.id])}
           onSearchTag={(tag) => {
             setSelectedApp(null);
             setSearchQuery(tag);
@@ -1654,8 +1908,32 @@ function StudioStoreApp() {
         totalEarned={totalEarned}
         downloadsRewarded={downloadsRewarded}
         diamondClaims={diamondClaims}
+        leaderboard={leaderboard}
+        claimingDaily={claimingDaily}
+        onClaimDaily={handleClaimDailyDiamonds}
+        onOpenSpecialOfferPopup={() => setOfferPopupOpen(true)}
+        hasSpecialApps={specialDiamondApps.length > 0}
         isSignedIn={Boolean(user)}
         onSignIn={handleSignIn}
+        onOpenOffers={() => {
+          setSelectedOfferId(null);
+          handleSelectSection('offers');
+        }}
+        unreadOfferCount={unreadOfferCount}
+      />
+
+      <DiamondsOfferPopupModal
+        open={offerPopupOpen}
+        onClose={handleCloseOfferPopup}
+        specialApps={specialDiamondApps}
+        diamonds={diamonds}
+        dailyClaimedToday={hasClaimedDailyToday(diamondClaims)}
+        claimingDaily={claimingDaily}
+        onClaimDaily={handleClaimDailyDiamonds}
+        unlockedMap={unlockedAppIds}
+        installedMap={nativeInstalledMap}
+        onUnlockOrInstallApp={handleQuickDownload}
+        onInspectApp={(app) => setSelectedApp(app)}
       />
 
       <StoreVersionModal

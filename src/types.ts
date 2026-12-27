@@ -193,6 +193,11 @@ export const FIELD_LIMITS = {
   trendingTitleMax: 100,
   trendingSubtitleMax: 220,
   trendingCtaMax: 32,
+  offersMax: 20,
+  offerTitleMax: 120,
+  offerSummaryMax: 240,
+  offerDescMax: 1000,
+  offerTermsMax: 1000,
 } as const;
 
 export const FIELD_PATTERNS = {
@@ -210,6 +215,7 @@ export const FIELD_PATTERNS = {
 export const STORE_VERSION = '3.0.0';
 export const STORE_RELEASE_DATE = '2026-12-27';
 export const DIAMONDS_PER_DOWNLOAD = 25;
+export const DIAMONDS_DAILY_BONUS = 10;
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'khaleddzbessnes1@gmail.com';
 
@@ -261,6 +267,7 @@ export interface StoreApp {
   screenshots?: string[];
   tags?: string[];
   reviewNote?: string;
+  diamondPrice?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
   isSamplePreview?: boolean;
@@ -334,6 +341,36 @@ export interface TrendingItem {
   enabled: boolean;
 }
 
+export type OfferItemKind = 'offer' | 'notification';
+export type OfferBadgeKind = 'gift' | 'diamonds' | 'app' | 'store' | 'cleanup';
+
+export interface StoreOfferItem {
+  id: string;
+  kind: OfferItemKind;
+  badgeKind: OfferBadgeKind;
+  title: string;
+  summary: string;
+  description: string;
+  terms: string;
+  howToUse: string[];
+  endsAtLabel: string;
+  createdAt: string;
+  appId: string;
+  eligibleAppIds: string[];
+  rewardDiamonds: number;
+  bannerUrl: string;
+  targetSection?: 'apps' | 'games' | 'tools' | 'updates' | 'downloads';
+  enabled: boolean;
+}
+
+export interface UserOfferState {
+  offerId: string;
+  saved: boolean;
+  read: boolean;
+  dismissed: boolean;
+  updatedAt: string;
+}
+
 export interface StoreConfig {
   announcementEnabled: boolean;
   announcementText: string;
@@ -342,6 +379,7 @@ export interface StoreConfig {
   categories: AppCategory[];
   defaultTags: string[];
   trendingItems?: TrendingItem[];
+  offers?: StoreOfferItem[];
   updatedAt?: unknown;
 }
 
@@ -353,6 +391,7 @@ export const DEFAULT_STORE_CONFIG: StoreConfig = {
   categories: ['apps', 'tools', 'games'],
   defaultTags: ['offline', 'open-source', 'privacy', 'material-you', 'productivity', 'arcade', 'utilities', 'backup'],
   trendingItems: [],
+  offers: [],
 };
 
 export type StaffRole = 'admin' | 'moderator';
@@ -435,6 +474,7 @@ export interface AppFormInput {
   ageRatingValue: string;
   screenshots: string[];
   tags: string[];
+  diamondPrice?: number;
 }
 
 export interface DiamondSummary {
@@ -455,6 +495,18 @@ export interface DiamondClaim {
   version: string;
   amount: number;
   claimedAt?: unknown;
+}
+
+export interface DiamondRankEntry {
+  uid: string;
+  displayName: string;
+  photoURL: string;
+  diamonds: number;
+  totalEarned: number;
+  tierName: string;
+  tierNameAr: string;
+  rank: number;
+  isCurrentUser: boolean;
 }
 
 export type ManagedDownloadStatus =

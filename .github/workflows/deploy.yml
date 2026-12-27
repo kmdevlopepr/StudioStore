@@ -29,7 +29,9 @@ jobs:
 
       - run: npm install
 
-      - run: npm run build -- --base=/StudioStore/
+      - run: npm run build
+        env:
+          NODE_ENV: production
 
       - uses: actions/configure-pages@v5
 

@@ -62,6 +62,7 @@ interface AppDetailModalProps {
   user: StoreUser | null;
   onSignIn: () => void;
   hasEarnedDiamonds?: boolean;
+  isUnlocked?: boolean;
   onSearchTag?: (tag: string) => void;
   onOpenApp?: (app: StoreApp) => void;
   onNotify?: (msg: string, type?: 'info' | 'success' | 'error') => void;
@@ -82,6 +83,7 @@ export function AppDetailModal({
   user,
   onSignIn,
   hasEarnedDiamonds = false,
+  isUnlocked = false,
   onSearchTag,
   onOpenApp,
   onNotify,
@@ -248,6 +250,8 @@ export function AppDetailModal({
     deviceMatch?.status === 'up_to_date' || deviceMatch?.status === 'ahead';
   const pkgName = getAppPackageName(app);
   const isInstalledOnDevice = Boolean(isNativeInstalled || deviceMatch);
+  const diamondPrice = Math.max(0, Math.floor(app.diamondPrice || 0));
+  const requiresDiamondUnlock = diamondPrice > 0 && !isUnlocked && !isInstalledOnDevice;
   const availability = evaluateAppAvailability(app, userCountry, {
     notAvailable: t.notAvailable,
     notPublishedYet: t.notPublishedYet,
@@ -427,6 +431,16 @@ export function AppDetailModal({
               {availability.available && !hasUpdate && isUpToDate && (
                 <M3Badge kind="installed" label={t.installedBadge} />
               )}
+              {diamondPrice > 0 && (
+                <M3Badge
+                  kind={isUnlocked || isInstalledOnDevice ? 'unlocked' : 'diamond_price'}
+                  label={
+                    isUnlocked || isInstalledOnDevice
+                      ? t.unlockedBadge
+                      : `${diamondPrice} ${t.diamonds}`
+                  }
+                />
+              )}
               <M3Badge kind="age" label={ageLabel} />
               <M3Badge kind="version" label={`v${app.currentVersion}`} />
               <M3Badge kind="size" label={app.fileSize} />
@@ -450,6 +464,15 @@ export function AppDetailModal({
                   className="inline-flex h-11 min-w-[140px] items-center justify-center gap-2 rounded-full bg-emerald-600 px-6 text-sm font-semibold text-white transition hover:bg-emerald-700"
                 >
                   {t.open}
+                </button>
+              ) : requiresDiamondUnlock ? (
+                <button
+                  type="button"
+                  onClick={() => onDownload(app)}
+                  className="inline-flex h-11 min-w-[170px] items-center justify-center gap-2 rounded-full bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] px-6 text-sm font-semibold transition hover:brightness-95 active:scale-[0.98]"
+                >
+                  <Gem className="h-4 w-4" />
+                  {t.unlockWithDiamonds} · {diamondPrice} {t.diamonds}
                 </button>
               ) : (
                 <button
@@ -490,7 +513,7 @@ export function AppDetailModal({
                 </a>
               )}
 
-              {availability.available && !hasEarnedDiamonds && (
+              {availability.available && diamondPrice === 0 && !hasEarnedDiamonds && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#FCE8E6] px-3 py-1.5 text-xs font-semibold text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A85]">
                   <Gem className="h-3.5 w-3.5" />+{DIAMONDS_PER_DOWNLOAD}
                 </span>

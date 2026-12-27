@@ -5,6 +5,7 @@ import {
   type StoreConfig,
 } from '../types.ts';
 import { SHOWCASE_APPS, SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
+import { SHOWCASE_OFFERS } from '../data/showcaseOffers.ts';
 
 const IDB_NAME = 'studiostore-sqlite-v1';
 const IDB_STORE = 'databases';
@@ -210,6 +211,7 @@ CREATE TABLE IF NOT EXISTS store_config (
   categories_json      TEXT NOT NULL DEFAULT '["apps","tools","games"]',
   default_tags_json    TEXT NOT NULL DEFAULT '[]',
   trending_items_json  TEXT NOT NULL DEFAULT '[]',
+  offers_json          TEXT NOT NULL DEFAULT '[]',
   updated_at           TEXT NOT NULL DEFAULT ''
 );
 
@@ -252,6 +254,7 @@ CREATE TABLE IF NOT EXISTS apps (
   screenshots_json     TEXT NOT NULL DEFAULT '[]',
   tags_json            TEXT NOT NULL DEFAULT '[]',
   review_note          TEXT NOT NULL DEFAULT '',
+  diamond_price        INTEGER NOT NULL DEFAULT 0,
   created_at           TEXT NOT NULL DEFAULT '',
   updated_at           TEXT NOT NULL DEFAULT ''
 );
@@ -386,6 +389,24 @@ CREATE TABLE IF NOT EXISTS diamond_claims (
   PRIMARY KEY (user_id, id)
 );
 
+CREATE TABLE IF NOT EXISTS user_offer_states (
+  user_id    TEXT NOT NULL,
+  offer_id   TEXT NOT NULL,
+  saved      INTEGER NOT NULL DEFAULT 0,
+  is_read    INTEGER NOT NULL DEFAULT 0,
+  dismissed  INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (user_id, offer_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_unlocked_apps (
+  user_id     TEXT NOT NULL,
+  app_id      TEXT NOT NULL,
+  price_paid  INTEGER NOT NULL DEFAULT 0,
+  unlocked_at TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (user_id, app_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_apps_category ON apps(category);
 CREATE INDEX IF NOT EXISTS idx_apps_status ON apps(status);
 CREATE INDEX IF NOT EXISTS idx_apps_owner ON apps(owner_id);
@@ -395,6 +416,8 @@ CREATE INDEX IF NOT EXISTS idx_reports_owner ON reports(app_owner_id);
 CREATE INDEX IF NOT EXISTS idx_downloads_user ON user_downloads(user_id);
 CREATE INDEX IF NOT EXISTS idx_bookmarks_user ON user_bookmarks(user_id);
 CREATE INDEX IF NOT EXISTS idx_claims_user ON diamond_claims(user_id);
+CREATE INDEX IF NOT EXISTS idx_offer_states_user ON user_offer_states(user_id);
+CREATE INDEX IF NOT EXISTS idx_unlocked_user ON user_unlocked_apps(user_id);
 `;
 
 function ensureColumn(db: Database, table: string, column: string, definition: string): void {
@@ -421,7 +444,9 @@ function ensureSchema(db: Database): void {
   ensureColumn(db, 'apps', 'screenshots_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'apps', 'tags_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'apps', 'review_note', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'apps', 'diamond_price', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'store_config', 'trending_items_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'store_config', 'offers_json', "TEXT NOT NULL DEFAULT '[]'");
 }
 
 function scalarCount(db: Database, sql: string): number {
@@ -450,8 +475,8 @@ function seedStarterCatalog(db: Database, force = false): void {
           featured_bg_url, featured_gradient, featured_order, sha256,
           featured, status, download_count, changelog, package_name,
           min_android, apk_arch, age_rating_system, age_rating_value,
-          screenshots_json, tags_json, review_note, created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          screenshots_json, tags_json, review_note, diamond_price, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           app.id,
           app.title,
@@ -491,6 +516,7 @@ function seedStarterCatalog(db: Database, force = false): void {
           JSON.stringify(app.screenshots || []),
           JSON.stringify(app.tags || []),
           '',
+          Math.max(0, Math.floor(app.diamondPrice || 0)),
           now,
           now,
         ]
@@ -539,8 +565,8 @@ function seedStarterCatalog(db: Database, force = false): void {
         `INSERT INTO store_config (
           id, announcement_enabled, announcement_text, featured_ids_json,
           section_order_json, categories_json, default_tags_json,
-          trending_items_json, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?)`,
+          trending_items_json, offers_json, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?)`,
         [
           'main',
           DEFAULT_STORE_CONFIG.announcementEnabled ? 1 : 0,
@@ -552,18 +578,68 @@ function seedStarterCatalog(db: Database, force = false): void {
           JSON.stringify(DEFAULT_STORE_CONFIG.categories),
           JSON.stringify(DEFAULT_STORE_CONFIG.defaultTags),
           JSON.stringify(DEFAULT_STORE_CONFIG.trendingItems || []),
+          JSON.stringify(SHOWCASE_OFFERS),
           now,
         ]
       );
     }
 
     db.run(
-      "INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded', '1'), ('schema_version', '3'), ('store_name', 'Studio Store')"
+      "INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded', '1'), ('schema_version', '4'), ('store_name', 'Studio Store')"
     );
     db.run('COMMIT');
   } catch (err) {
     db.run('ROLLBACK');
     throw err;
+  }
+}
+
+function seedCommunityDiamondsMigration(db: Database): boolean {
+  const migRow = db.exec("SELECT value FROM meta WHERE key = 'diamonds_ranking_v1'");
+  if (migRow[0]?.values[0]?.[0] === '1') return false;
+
+  const now = new Date().toISOString();
+  const starterCollectors = [
+    { uid: 'seed_collector_elena', email: 'elena@studiostore.local', name: 'Elena Vance', diamonds: 640, total: 640, rewarded: 24 },
+    { uid: 'seed_collector_tariq', email: 'tariq@studiostore.local', name: 'Tariq Mansour', diamonds: 345, total: 345, rewarded: 13 },
+    { uid: 'seed_collector_kaito', email: 'kaito@studiostore.local', name: 'Kaito Sato', diamonds: 185, total: 185, rewarded: 7 },
+    { uid: 'seed_collector_maya', email: 'maya@studiostore.local', name: 'Maya Lin', diamonds: 75, total: 75, rewarded: 3 },
+  ];
+
+  db.run('BEGIN TRANSACTION');
+  try {
+    for (const c of starterCollectors) {
+      db.run(
+        `INSERT OR IGNORE INTO users (
+          uid, email, display_name, photo_url, password_salt, password_hash, is_owner, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?)`,
+        [c.uid, c.email, c.name, '', '', '', 0, now, now]
+      );
+      db.run(
+        `INSERT OR IGNORE INTO reward_summaries (
+          user_id, diamonds, total_earned, downloads_rewarded, last_claim_id, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?)`,
+        [c.uid, c.diamonds, c.total, c.rewarded, 'starter-rank', now, now]
+      );
+    }
+
+    // Apply special Diamond prices on starter showcase apps if none are priced yet
+    const pricedCount = scalarCount(db, 'SELECT COUNT(*) FROM apps WHERE diamond_price > 0');
+    if (pricedCount === 0) {
+      for (const app of SHOWCASE_APPS) {
+        if (app.diamondPrice && app.diamondPrice > 0) {
+          db.run('UPDATE apps SET diamond_price = ? WHERE id = ?', [app.diamondPrice, app.id]);
+        }
+      }
+    }
+
+    db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('diamonds_ranking_v1', '1')");
+    db.run('COMMIT');
+    return true;
+  } catch (err) {
+    db.run('ROLLBACK');
+    console.warn('Diamonds ranking migration skipped:', err);
+    return false;
   }
 }
 
@@ -608,9 +684,10 @@ export async function getSqliteDb(): Promise<Database> {
 
       ensureSchema(db);
       seedStarterCatalog(db);
+      const migratedRanking = seedCommunityDiamondsMigration(db);
       dbInstance = db;
 
-      if (currentDbSource === 'fresh' || currentDbSource === 'repo') {
+      if (currentDbSource === 'fresh' || currentDbSource === 'repo' || migratedRanking) {
         await persistSqliteDb();
       }
 
@@ -741,8 +818,8 @@ export async function resetSqliteDatabase(includeStarterCatalog = true): Promise
       `INSERT INTO store_config (
         id, announcement_enabled, announcement_text, featured_ids_json,
         section_order_json, categories_json, default_tags_json,
-        trending_items_json, updated_at
-      ) VALUES (?,?,?,?,?,?,?,?,?)`,
+        trending_items_json, offers_json, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?)`,
       [
         'main',
         0,
@@ -752,6 +829,7 @@ export async function resetSqliteDatabase(includeStarterCatalog = true): Promise
         JSON.stringify(DEFAULT_STORE_CONFIG.categories as AppCategory[]),
         JSON.stringify(DEFAULT_STORE_CONFIG.defaultTags),
         '[]',
+        JSON.stringify(SHOWCASE_OFFERS),
         now,
       ]
     );
@@ -811,6 +889,10 @@ export function readStoreConfigRow(db: Database): StoreConfig {
     row.categories_json,
     DEFAULT_STORE_CONFIG.categories
   );
+  const parsedOffers = safeJsonParse<NonNullable<StoreConfig['offers']>>(
+    row.offers_json,
+    []
+  );
   return {
     announcementEnabled: Number(row.announcement_enabled) === 1,
     announcementText: typeof row.announcement_text === 'string' ? row.announcement_text : '',
@@ -822,6 +904,7 @@ export function readStoreConfigRow(db: Database): StoreConfig {
       row.trending_items_json,
       []
     ),
+    offers: parsedOffers.length > 0 ? parsedOffers : SHOWCASE_OFFERS,
     updatedAt: typeof row.updated_at === 'string' ? row.updated_at : undefined,
   };
 }

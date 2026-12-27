@@ -103,6 +103,7 @@ export function AdminAppForm({
   const [fileSize, setFileSize] = useState(initialApp?.fileSize || '12.0 MB');
   const [fileSizeBytes, setFileSizeBytes] = useState(initialApp?.fileSizeBytes || 0);
   const [license, setLicense] = useState(initialApp?.license || 'Free');
+  const [diamondPrice, setDiamondPrice] = useState(Math.max(0, Math.floor(initialApp?.diamondPrice || 0)));
   const [platforms, setPlatforms] = useState<Platform[]>(initialApp?.platforms || ['Android']);
   const [downloadUrl, setDownloadUrl] = useState(initialApp?.downloadUrl || '');
   const [githubRepoUrl, setGithubRepoUrl] = useState(initialApp?.githubRepoUrl || '');
@@ -290,6 +291,7 @@ export function AdminAppForm({
           ageRatingValue,
           screenshots,
           tags,
+          diamondPrice,
         },
         isEditing
       );
@@ -338,6 +340,7 @@ export function AdminAppForm({
     ageRatingValue,
     screenshots,
     tags,
+    diamondPrice,
   };
 
   const inputClass =
@@ -655,7 +658,7 @@ export function AdminAppForm({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label htmlFor="app-author" className={labelClass}>
                 Developer name *
@@ -683,6 +686,23 @@ export function AdminAppForm({
                 value={license}
                 onChange={(e) => setLicense(e.target.value)}
                 placeholder="Free, MIT, Open Source"
+                className={inputClass}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="app-diamond-price" className={labelClass}>
+                Diamond price (0 = Free)
+              </label>
+              <input
+                id="app-diamond-price"
+                type="number"
+                min={0}
+                max={10000}
+                value={diamondPrice}
+                onChange={(e) =>
+                  setDiamondPrice(Math.max(0, Math.min(10000, Math.floor(Number(e.target.value) || 0))))
+                }
                 className={inputClass}
               />
             </div>

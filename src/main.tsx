@@ -90,4 +90,10 @@ if (rootEl) {
     </ErrorBoundary>
   );
   (window as unknown as { __buildshelfMounted?: boolean }).__buildshelfMounted = true;
+  try {
+    sessionStorage.removeItem('studiostore-boot-recover-v1');
+    sessionStorage.removeItem(RELOAD_GUARD_KEY);
+  } catch {
+    // Ignore storage issues
+  }
 }
