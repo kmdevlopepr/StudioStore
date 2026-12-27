@@ -1,644 +1,1167 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
-  ArrowDownToLine,
-  ArrowRight,
-  BadgeCheck,
+  ArrowLeft,
   Bookmark,
-  Calendar,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
-  Cpu,
   Download,
   ExternalLink,
-  FileBox,
+  Flag,
   Gem,
-  HardDrive,
-  History,
-  Package,
   Pencil,
   RefreshCw,
-  Scale,
-  Share2,
   ShieldCheck,
   Smartphone,
-  Sparkles,
+  Star,
   Tag,
+  Trash2,
   X,
 } from 'lucide-react';
-import { CATEGORY_LABELS, DIAMONDS_PER_DOWNLOAD, type Release, type StoreApp } from '../types.ts';
-import type { DeviceUpdateMatch } from '../utils/deviceUpdates.ts';
-import { useLanguage } from '../i18n.tsx';
-import { fetchAppReleases } from '../services/storeService.ts';
-import { SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
 import {
-  buildReleaseManifestText,
-  isSafeDownloadUrl,
-  isSafeGithubUrl,
-  triggerTextDownload,
-} from '../utils/sqlExport.ts';
-import { resolveImageUrl } from '../utils/imageUrl.ts';
+  CATEGORY_LABELS,
+  DIAMONDS_PER_DOWNLOAD,
+  REPORT_REASON_LABELS,
+  type AppReview,
+  type DownloadRecord,
+  type Release,
+  type ReportReason,
+  type StoreApp,
+} from '../types.ts';
+import {
+  deleteAppReview,
+  fetchAppReleases,
+  fetchAppReviews,
+  saveAppReview,
+  submitAppReport,
+  submitReviewReport,
+} from '../services/storeService.ts';
+import { getReadableErrorMessage } from '../firebase.ts';
+import { SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
+import { formatDownloads } from './StoreIcons.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
-import { CATEGORY_VISUALS, formatDownloads, MetaItem } from './StoreIcons.tsx';
+import { isSafeGithubUrl } from '../utils/sqlExport.ts';
+import { getAppPackageName, type DeviceUpdateMatch } from '../utils/deviceUpdates.ts';
+import { useLanguage } from '../i18n.tsx';
 
 interface AppDetailModalProps {
-  app: StoreApp;
-  relatedApps?: StoreApp[];
-  onSelectApp?: (app: StoreApp) => void;
+  app: StoreApp | null;
+  allApps: StoreApp[];
   onClose: () => void;
-  onDownload: (app: StoreApp, release?: Release) => void;
+  onDownload: (app: StoreApp) => void;
+  activeDownload?: DownloadRecord | null;
   isBookmarked: boolean;
   onToggleBookmark: (app: StoreApp) => void;
-  isSignedIn: boolean;
-  isAdmin: boolean;
-  onEditApp: (app: StoreApp) => void;
-  onNewRelease: (app: StoreApp) => void;
-  onNotify: (message: string) => void;
   deviceMatch?: DeviceUpdateMatch;
-  isOnline?: boolean;
-  diamondClaimed?: boolean;
-  isInstalled?: boolean;
+  isNativeInstalled?: boolean;
+  onOpenNativeApp?: (app: StoreApp) => void;
+  user: User | null;
+  onSignIn: () => void;
+  hasEarnedDiamonds?: boolean;
+  onSearchTag?: (tag: string) => void;
+  onOpenApp?: (app: StoreApp) => void;
+  onNotify?: (msg: string, type?: 'info' | 'success' | 'error') => void;
 }
 
 export function AppDetailModal({
   app,
-  relatedApps = [],
-  onSelectApp,
+  allApps,
   onClose,
   onDownload,
+  activeDownload,
   isBookmarked,
   onToggleBookmark,
-  isSignedIn,
-  isAdmin,
-  onEditApp,
-  onNewRelease,
-  onNotify,
   deviceMatch,
-  isOnline = true,
-  diamondClaimed = false,
-  isInstalled = false,
+  isNativeInstalled,
+  onOpenNativeApp,
+  user,
+  onSignIn,
+  hasEarnedDiamonds = false,
+  onSearchTag,
+  onOpenApp,
+  onNotify,
 }: AppDetailModalProps) {
   const { t } = useLanguage();
   const [releases, setReleases] = useState<Release[]>([]);
-  const [loadingReleases, setLoadingReleases] = useState(true);
-  const [copiedHash, setCopiedHash] = useState(false);
-  const [bannerFailed, setBannerFailed] = useState(false);
+  const [loadingReleases, setLoadingReleases] = useState(false);
+  const [reviews, setReviews] = useState<AppReview[]>([]);
+  const [loadingReviews, setLoadingReviews] = useState(false);
+  const [copiedSha, setCopiedSha] = useState(false);
 
-  useEffect(() => {
-    setBannerFailed(false);
-  }, [app.coverUrl]);
+  // Screenshot lightbox
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
 
-  const catVisual = CATEGORY_VISUALS[app.category];
-  const CatIcon = catVisual.icon;
+  // Review form
+  const [editingReview, setEditingReview] = useState(false);
+  const [draftRating, setDraftRating] = useState(5);
+  const [draftComment, setDraftComment] = useState('');
+  const [savingReview, setSavingReview] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    async function load() {
-      setLoadingReleases(true);
-      if (app.isSamplePreview) {
-        const list = SHOWCASE_RELEASES[app.id] || [
-          {
-            id: `v-${app.currentVersion}`,
-            appId: app.id,
-            version: app.currentVersion,
-            releaseDate: app.releaseDate,
-            notes: app.changelog,
-            fileName: app.fileName,
-            fileSize: app.fileSize,
-            downloadUrl: app.downloadUrl,
-            sha256: app.sha256,
-            ownerId: app.ownerId,
-          },
-        ];
-        if (active) {
-          setReleases(list);
-          setLoadingReleases(false);
-        }
-        return;
-      }
-      try {
-        const list = await fetchAppReleases(app.id);
-        if (active) setReleases(list);
-      } catch (err) {
-        console.warn('Could not load releases:', err);
-        if (active) setReleases([]);
-      } finally {
-        if (active) setLoadingReleases(false);
-      }
+  // Report modal (app OR individual review)
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportTargetReview, setReportTargetReview] = useState<AppReview | null>(null);
+  const [reportReason, setReportReason] = useState<ReportReason>('suspicious_behavior');
+  const [reportDetails, setReportDetails] = useState('');
+  const [submittingReport, setSubmittingReport] = useState(false);
+  const [reportSuccess, setReportSuccess] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [promoImgFailed, setPromoImgFailed] = useState(false);
+  const [reviewsLoadFailed, setReviewsLoadFailed] = useState(false);
+  const [failedAvatars, setFailedAvatars] = useState<Record<string, boolean>>({});
+  const [failedShots, setFailedShots] = useState<Record<number, boolean>>({});
+
+  const loadReviews = (targetApp: StoreApp, isActive?: () => boolean) => {
+    if (targetApp.isSamplePreview) {
+      setReviews([]);
+      setReviewsLoadFailed(false);
+      setLoadingReviews(false);
+      return;
     }
-    load();
+    setLoadingReviews(true);
+    setReviewsLoadFailed(false);
+    fetchAppReviews(targetApp.id)
+      .then((list) => {
+        if (!isActive || isActive()) setReviews(list);
+      })
+      .catch(() => {
+        if (!isActive || isActive()) {
+          setReviews([]);
+          setReviewsLoadFailed(true);
+        }
+      })
+      .finally(() => {
+        if (!isActive || isActive()) setLoadingReviews(false);
+      });
+  };
+
+  useEffect(() => {
+    if (!app) return;
+    let active = true;
+    setLightboxIdx(null);
+    setEditingReview(false);
+    setReviewError(null);
+    setReportOpen(false);
+    setReportTargetReview(null);
+    setReportSuccess(false);
+    setReportError(null);
+    setPromoImgFailed(false);
+    setFailedAvatars({});
+    setFailedShots({});
+
+    if (app.isSamplePreview) {
+      setReleases(SHOWCASE_RELEASES[app.id] || []);
+      setLoadingReleases(false);
+    } else {
+      setLoadingReleases(true);
+      fetchAppReleases(app.id)
+        .then((list) => {
+          if (active) setReleases(list);
+        })
+        .catch(() => {
+          if (active) setReleases([]);
+        })
+        .finally(() => {
+          if (active) setLoadingReleases(false);
+        });
+    }
+
+    loadReviews(app, () => active);
+
     return () => {
       active = false;
     };
-  }, [
-    app.id,
-    app.isSamplePreview,
-    app.currentVersion,
-    app.releaseDate,
-    app.changelog,
-    app.fileName,
-    app.fileSize,
-    app.downloadUrl,
-    app.sha256,
-    app.ownerId,
-  ]);
+  }, [app]);
 
   useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        if (lightboxIdx !== null) setLightboxIdx(null);
+        else if (reportOpen) setReportOpen(false);
+        else onClose();
+      }
     }
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    if (app) {
+      document.addEventListener('keydown', onKeyDown);
+      document.body.style.overflow = 'hidden';
+    }
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = '';
+    };
+  }, [app, lightboxIdx, reportOpen, onClose]);
 
-  const handleCopyHash = async () => {
+  const myReview = useMemo(
+    () => (user ? reviews.find((r) => r.userId === user.uid) || null : null),
+    [reviews, user]
+  );
+
+  const ratingStats = useMemo(() => {
+    const counts = [0, 0, 0, 0, 0]; // index 0 -> 1 star, index 4 -> 5 stars
+    let sum = 0;
+    for (const r of reviews) {
+      const idx = Math.max(1, Math.min(5, Math.round(r.rating))) - 1;
+      counts[idx] += 1;
+      sum += idx + 1;
+    }
+    const total = reviews.length;
+    const avg = total > 0 ? sum / total : 0;
+    return { avg, total, counts };
+  }, [reviews]);
+
+  const relatedApps = useMemo(() => {
+    if (!app) return [];
+    const appTags = new Set(app.tags || []);
+    return allApps
+      .filter((a) => a.id !== app.id && a.status === 'published')
+      .map((candidate) => {
+        let score = 0;
+        if (candidate.category === app.category) score += 2;
+        if (candidate.authorName === app.authorName) score += 1;
+        for (const tg of candidate.tags || []) {
+          if (appTags.has(tg)) score += 1;
+        }
+        return { app: candidate, score };
+      })
+      .sort((a, b) => b.score - a.score || b.app.downloadCount - a.app.downloadCount)
+      .slice(0, 6)
+      .map((x) => x.app);
+  }, [app, allApps]);
+
+  if (!app) return null;
+
+  const screenshots = (app.screenshots || []).filter(Boolean);
+  const tags = (app.tags || []).filter(Boolean);
+  const ageLabel =
+    app.ageRatingValue && app.ageRatingValue !== 'Unrated'
+      ? `${app.ageRatingSystem || 'PEGI'} ${app.ageRatingValue}`
+      : 'Unrated';
+
+  const hasUpdate = deviceMatch?.status === 'update_available';
+  const isUpToDate =
+    deviceMatch?.status === 'up_to_date' || deviceMatch?.status === 'ahead';
+  const pkgName = getAppPackageName(app);
+  const isInstalledOnDevice = Boolean(isNativeInstalled || deviceMatch);
+
+  const handleSaveReview = async () => {
+    if (!user) {
+      onSignIn();
+      return;
+    }
+    if (app.isSamplePreview) {
+      setReviewError('Reviews are saved for catalog listings published in the live store.');
+      return;
+    }
+    setSavingReview(true);
+    setReviewError(null);
+    try {
+      await saveAppReview(app.id, user, draftRating, draftComment);
+      const updated = await fetchAppReviews(app.id);
+      setReviews(updated);
+      setReviewsLoadFailed(false);
+      setEditingReview(false);
+      onNotify?.('Your review has been saved.', 'success');
+    } catch (err) {
+      setReviewError(
+        getReadableErrorMessage(err, 'Could not save your review. Please try again.')
+      );
+    } finally {
+      setSavingReview(false);
+    }
+  };
+
+  const handleDeleteReview = async () => {
+    if (!user || !myReview) return;
+    setSavingReview(true);
+    setReviewError(null);
+    try {
+      await deleteAppReview(app.id, user.uid);
+      setReviews((prev) => prev.filter((r) => r.userId !== user.uid));
+      setEditingReview(false);
+      onNotify?.('Review deleted.', 'info');
+    } catch (err) {
+      setReviewError(
+        getReadableErrorMessage(err, 'Could not delete your review. Please try again.')
+      );
+    } finally {
+      setSavingReview(false);
+    }
+  };
+
+  const handleSubmitReport = async () => {
+    if (!user) {
+      onSignIn();
+      return;
+    }
+    setSubmittingReport(true);
+    setReportError(null);
+    try {
+      if (reportTargetReview) {
+        await submitReviewReport(app, reportTargetReview, user, reportDetails);
+      } else {
+        await submitAppReport(app, user, reportReason, reportDetails);
+      }
+      setReportSuccess(true);
+      setReportDetails('');
+      onNotify?.('Report submitted to moderators.', 'success');
+    } catch (err) {
+      const msg = getReadableErrorMessage(err, 'Could not submit report. Please try again.');
+      setReportError(msg);
+      onNotify?.(msg, 'error');
+    } finally {
+      setSubmittingReport(false);
+    }
+  };
+
+  const copySha = async () => {
     if (!app.sha256) return;
     try {
       await navigator.clipboard.writeText(app.sha256);
-      setCopiedHash(true);
-      onNotify('SHA-256 checksum copied.');
-      setTimeout(() => setCopiedHash(false), 1800);
+      setCopiedSha(true);
+      window.setTimeout(() => setCopiedSha(false), 1800);
     } catch {
-      onNotify('Unable to copy checksum.');
+      // Ignore clipboard failures
     }
   };
 
-  const handleDownloadClick = (targetRelease?: Release) => {
-    const url = targetRelease ? targetRelease.downloadUrl : app.downloadUrl;
-    const targetFile = targetRelease ? targetRelease.fileName : app.fileName;
-    const targetVersion = targetRelease ? targetRelease.version : app.currentVersion;
-    if (isSafeDownloadUrl(url)) {
-      if (!isOnline) {
-        onNotify('Download could not start. Check your connection or try again.');
-        return;
-      }
-      try {
-        const a = document.createElement('a');
-        a.href = url;
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        a.download = targetFile;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        onNotify(`Downloading ${targetFile}`);
-      } catch {
-        onNotify('Download could not start. Check your connection or try again.');
-        return;
-      }
-    } else {
-      const manifestApp: StoreApp = targetRelease
-        ? {
-            ...app,
-            currentVersion: targetRelease.version,
-            releaseDate: targetRelease.releaseDate,
-            fileName: targetRelease.fileName,
-            fileSize: targetRelease.fileSize,
-            downloadUrl: targetRelease.downloadUrl,
-            sha256: targetRelease.sha256,
-            changelog: targetRelease.notes || app.changelog,
-          }
-        : app;
-      const manifest = buildReleaseManifestText(manifestApp);
-      triggerTextDownload(
-        `${app.id}-v${targetVersion}-info.txt`,
-        manifest,
-        'text/plain'
-      );
-      onNotify(`Saved info sheet for ${app.title} v${targetVersion}.`);
-    }
-    onDownload(app, targetRelease);
-  };
-
-  const handleShare = async () => {
-    const shareText = `${app.title} v${app.currentVersion} (${app.fileSize}) on BuildShelf`;
-    try {
-      await navigator.clipboard.writeText(`${shareText} — ${window.location.href}`);
-      onNotify('App link copied to clipboard.');
-    } catch {
-      onNotify('Could not copy share link.');
-    }
-  };
+  const isDownloading =
+    activeDownload?.status === 'downloading' || activeDownload?.status === 'paused';
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-6 bg-black/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 overflow-y-auto bg-[var(--md-surface)] animate-modal-reveal"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="detail-modal-title"
-      onClick={onClose}
+      aria-label={app.title}
     >
-      <div
-        className="w-full max-w-xl max-h-[92vh] md:max-h-[86vh] overflow-y-auto bg-[var(--md-surface-container-low)] border-t md:border border-[var(--md-outline-variant)]/30 rounded-t-[28px] md:rounded-[28px] shadow-2xl animate-sheet-up md:animate-modal-reveal"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="md:hidden pt-3 pb-1 flex justify-center">
-          <span className="w-10 h-1 rounded-full bg-[var(--md-outline-variant)]" />
-        </div>
+      {/* Top Sticky App Bar */}
+      <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-[var(--md-outline-variant)]/25 bg-[var(--md-surface)]/92 px-3 backdrop-blur-md sm:px-6">
+        <button
+          type="button"
+          onClick={onClose}
+          className="inline-flex h-10 items-center gap-2 rounded-full px-3 text-sm font-semibold text-[var(--md-on-surface)] transition hover:bg-[var(--md-surface-container-high)]"
+        >
+          <ArrowLeft className="h-5 w-5 rtl:rotate-180" />
+          <span className="hidden sm:inline">{t.back}</span>
+        </button>
 
-        <div className="sticky top-0 z-10 flex items-center justify-between px-5 sm:px-6 py-3 bg-[var(--md-surface-container-low)]/95 backdrop-blur-sm border-b border-[var(--md-outline-variant)]/30">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--md-on-surface-variant)]">
-            <CatIcon className={`w-3.5 h-3.5 ${catVisual.accentText}`} strokeWidth={2.2} />
-            {CATEGORY_LABELS[app.category]}
-          </span>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={handleShare}
-              aria-label="Share app"
-              title="Copy link"
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800"
-            >
-              <Share2 className="w-[18px] h-[18px]" />
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close app details"
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
+        <span className="truncate text-sm font-semibold text-[var(--md-on-surface)]">
+          {app.title}
+        </span>
 
-        <div className="p-5 sm:p-6 space-y-6">
-          {/* App Header */}
-          <div className="flex items-start gap-4">
-            <AppIconTile
-              title={app.title}
-              category={app.category}
-              coverUrl={app.coverUrl}
-              coverPreset={app.coverPreset}
-              sizeClass="w-[76px] h-[76px] sm:w-[84px] sm:h-[84px]"
-            />
-            <div className="min-w-0 flex-1">
-              <h2
-                id="detail-modal-title"
-                className="font-display text-2xl font-bold tracking-tight text-[#111318] dark:text-white leading-tight"
-              >
-                {app.title}
-              </h2>
-              <p className="mt-1 inline-flex items-center gap-1 text-sm font-semibold text-[#D91E18] dark:text-[#FF8A85]">
-                {app.authorName}
-                <BadgeCheck className="w-4 h-4 shrink-0" aria-label="Verified developer" />
-              </p>
-              <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-zinc-400 font-mono truncate max-w-full">
-                <Package className="w-3.5 h-3.5 shrink-0 opacity-75" />
-                <span className="truncate">
-                  {app.packageName || `com.buildshelf.${app.id.replace(/[^a-z0-9]/gi, '')}`}
-                </span>
-              </p>
-            </div>
-          </div>
-
-          {/* Icon-Backed 4-Column Store Spec Strip */}
-          <div className="grid grid-cols-4 divide-x divide-slate-200/80 dark:divide-zinc-800 py-3.5 rounded-2xl bg-[#F7F8FA] dark:bg-[#0F1115] border border-slate-200/60 dark:border-zinc-800/80 text-center">
-            <div className="px-1.5 flex flex-col items-center">
-              <Tag className="w-4 h-4 text-[#D91E18] dark:text-[#FF8A85] mb-1" strokeWidth={2.1} />
-              <p className="font-mono text-[13px] font-semibold text-[#111318] dark:text-white tabular-nums">
-                v{app.currentVersion}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">Version</p>
-            </div>
-            <div className="px-1.5 flex flex-col items-center">
-              <HardDrive className="w-4 h-4 text-slate-600 dark:text-zinc-300 mb-1" strokeWidth={2.1} />
-              <p className="font-mono text-[13px] font-semibold text-[#111318] dark:text-white tabular-nums">
-                {app.fileSize}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">Size</p>
-            </div>
-            <div className="px-1.5 flex flex-col items-center">
-              <Smartphone className="w-4 h-4 text-slate-600 dark:text-zinc-300 mb-1" strokeWidth={2.1} />
-              <p className="text-[13px] font-semibold text-[#111318] dark:text-white truncate max-w-full">
-                {(app.minAndroid || 'Android 8.0+').replace('Android ', '')}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">Android</p>
-            </div>
-            <div className="px-1.5 flex flex-col items-center">
-              <ArrowDownToLine className="w-4 h-4 text-slate-600 dark:text-zinc-300 mb-1" strokeWidth={2.1} />
-              <p className="font-mono text-[13px] font-semibold text-[#111318] dark:text-white tabular-nums">
-                {formatDownloads(app.downloadCount)}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">Downloads</p>
-            </div>
-          </div>
-
-          {/* Live Device Update Notice */}
-          {deviceMatch?.status === 'update_available' && (
-            <div className="px-3.5 py-2.5 rounded-2xl bg-[#FDECEC] dark:bg-[#D91E18]/15 border border-[#D91E18]/25 flex items-center justify-between gap-3 text-xs">
-              <span className="inline-flex items-center gap-2 font-semibold text-[#B31410] dark:text-[#FF8A85]">
-                <RefreshCw className="w-3.5 h-3.5 shrink-0" strokeWidth={2.3} />
-                Newer version detected for your phone
-              </span>
-              <span className="inline-flex items-center gap-1 font-mono font-semibold text-[#B31410] dark:text-[#FF8A85] shrink-0">
-                v{deviceMatch.installed.version}
-                <ArrowRight className="w-3 h-3" />
-                v{app.currentVersion}
-              </span>
-            </div>
-          )}
-
-          {/* Primary Actions */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                if (isInstalled && deviceMatch?.status !== 'update_available') {
-                  onNotify(`${app.title} is installed on this device.`);
-                  return;
-                }
-                handleDownloadClick();
-              }}
-              className={`flex-1 min-w-[200px] min-h-[48px] px-5 py-2.5 rounded-full text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors active:scale-[0.985] ${
-                isInstalled && deviceMatch?.status !== 'update_available'
-                  ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
-                  : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
-              }`}
-            >
-              {deviceMatch?.status === 'update_available' ? (
-                <>
-                  <RefreshCw className="w-4 h-4" strokeWidth={2.2} />
-                  {`Update to v${app.currentVersion} (${app.fileSize})`}
-                </>
-              ) : isInstalled ? (
-                <>
-                  <ExternalLink className="w-4 h-4" strokeWidth={2.2} />
-                  {t.open}
-                </>
-              ) : (
-                <>
-                  <Download className="w-4 h-4" strokeWidth={2.2} />
-                  {isSafeDownloadUrl(app.downloadUrl)
-                    ? `Install APK (${app.fileSize})`
-                    : `Download info`}
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onToggleBookmark(app)}
-              disabled={app.isSamplePreview || !isSignedIn}
-              title={
-                !isSignedIn
-                  ? 'Sign in to save to library'
-                  : app.isSamplePreview
-                  ? 'Available once published'
-                  : ''
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onToggleBookmark(app)}
+            aria-label={isBookmarked ? t.saved : t.save}
+            className={`inline-flex h-10 w-10 items-center justify-center rounded-full transition ${
+              isBookmarked
+                ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]'
+                : 'text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)]'
+            }`}
+          >
+            <Bookmark className="h-5 w-5" fill={isBookmarked ? 'currentColor' : 'none'} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!user) {
+                onSignIn();
+                return;
               }
-              className={`min-h-[48px] px-4 rounded-full text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-                isBookmarked
-                  ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]'
-                  : 'bg-[var(--md-surface-container-high)] text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)]'
-              }`}
-            >
-              <Bookmark className="w-4 h-4" />
-              {isBookmarked ? t.saved : t.save}
-            </button>
+              setReportTargetReview(null);
+              setReportSuccess(false);
+              setReportError(null);
+              setReportOpen(true);
+            }}
+            aria-label={t.reportApp}
+            title={t.reportApp}
+            className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[var(--md-on-surface-variant)] transition hover:bg-rose-100 hover:text-rose-700 dark:hover:bg-rose-950/40 dark:hover:text-rose-300"
+          >
+            <Flag className="h-4.5 w-4.5" />
+          </button>
+        </div>
+      </header>
 
-            {isSafeGithubUrl(app.githubRepoUrl) && (
-              <a
-                href={app.githubRepoUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[48px] px-4 rounded-full bg-[var(--md-surface-container-high)] text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-              >
-                <ExternalLink className="w-4 h-4" />
-                {t.source}
-              </a>
+      <main className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6 lg:px-8 pb-16">
+        {/* Hero Header */}
+        <section className="flex flex-col gap-5 sm:flex-row sm:items-start">
+          <AppIconTile
+            title={app.title}
+            category={app.category}
+            coverUrl={app.coverUrl}
+            coverPreset={app.coverPreset}
+            sizeClass="w-20 h-20 sm:w-24 sm:h-24"
+          />
+
+          <div className="min-w-0 flex-1">
+            <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--md-on-surface)] sm:text-3xl">
+              {app.title}
+            </h1>
+            <p className="mt-1 text-sm font-semibold text-[#B81D18] dark:text-[#FF8A80]">
+              {app.authorName}
+            </p>
+            <p className="mt-1.5 text-sm text-[var(--md-on-surface-variant)]">
+              {app.tagline}
+            </p>
+
+            {/* Primary Actions */}
+            <div className="mt-4 flex flex-wrap items-center gap-2.5">
+              {isInstalledOnDevice && !hasUpdate && onOpenNativeApp ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenNativeApp(app)}
+                  className="inline-flex h-11 min-w-[140px] items-center justify-center gap-2 rounded-full bg-emerald-600 px-6 text-sm font-semibold text-white transition hover:bg-emerald-700"
+                >
+                  {t.open}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onDownload(app)}
+                  className="inline-flex h-11 min-w-[150px] items-center justify-center gap-2 rounded-full bg-[#D91E18] px-6 text-sm font-semibold text-white transition hover:bg-[#B81D18] active:scale-[0.98]"
+                >
+                  {isDownloading ? (
+                    <span>Downloading {activeDownload?.progress ?? 0}%</span>
+                  ) : hasUpdate ? (
+                    <>
+                      <RefreshCw className="h-4 w-4" />
+                      {t.update}
+                    </>
+                  ) : isUpToDate ? (
+                    <>
+                      <Check className="h-4 w-4" />
+                      {t.latest}
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-4 w-4" />
+                      {t.install}
+                    </>
+                  )}
+                </button>
+              )}
+
+              {app.githubRepoUrl && isSafeGithubUrl(app.githubRepoUrl) && (
+                <a
+                  href={app.githubRepoUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-11 items-center gap-2 rounded-full bg-[var(--md-surface-container-high)] px-5 text-sm font-semibold text-[var(--md-on-surface)] transition hover:bg-[var(--md-surface-container-highest)]"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  {t.source}
+                </a>
+              )}
+
+              {!hasEarnedDiamonds && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#FCE8E6] px-3 py-1.5 text-xs font-semibold text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A80]">
+                  <Gem className="h-3.5 w-3.5" />+{DIAMONDS_PER_DOWNLOAD}
+                </span>
+              )}
+            </div>
+
+            {isDownloading && activeDownload && (
+              <div className="mt-3 max-w-sm">
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
+                  <div
+                    className="h-full rounded-full bg-[#D91E18] transition-all duration-200"
+                    style={{ width: `${Math.max(4, activeDownload.progress)}%` }}
+                  />
+                </div>
+              </div>
             )}
           </div>
+        </section>
 
-          {/* Diamond Reward Hint */}
-          <div className="flex items-center gap-2 text-xs font-medium text-[var(--md-on-tertiary-container)] bg-[var(--md-tertiary-container)]/70 px-3.5 py-2.5 rounded-2xl">
-            <Gem className="w-4 h-4 text-[var(--md-tertiary)] shrink-0" strokeWidth={2.2} />
-            <span className="flex-1">
-              {diamondClaimed
-                ? t.diamondsClaimed
-                : `+${DIAMONDS_PER_DOWNLOAD} ${t.diamonds} · ${t.diamondsHint}`}
-            </span>
-            {diamondClaimed && <Check className="w-4 h-4 text-[var(--md-tertiary)] shrink-0" strokeWidth={2.4} />}
-          </div>
-
-          {/* Store Preview Artwork Banner */}
-          {app.coverUrl && !bannerFailed && (
-            <div className="relative h-36 sm:h-44 rounded-2xl overflow-hidden border border-slate-200/70 dark:border-zinc-800 bg-slate-100 dark:bg-zinc-900">
-              <img
-                src={resolveImageUrl(app.coverUrl)}
-                alt={`${app.title} preview banner`}
-                referrerPolicy="no-referrer"
-                onError={() => setBannerFailed(true)}
-                className="w-full h-full object-cover"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent" />
-              <div className="absolute bottom-3 left-3.5 right-3.5 flex items-center justify-between text-xs text-white/95 font-medium">
-                <span className="truncate">{app.tagline}</span>
+        {/* Large Promotional Artwork Banner (separate from screenshot gallery) */}
+        <section
+          className={`relative aspect-[16/9] w-full overflow-hidden rounded-[24px] bg-gradient-to-br ${
+            app.featuredGradient ||
+            (app.category === 'tools'
+              ? 'from-[#0F172A] via-[#1E293B] to-[#334155]'
+              : app.category === 'games'
+              ? 'from-[#7C2D12] via-[#B45309] to-[#451A03]'
+              : 'from-[#9E1410] via-[#B81D18] to-[#3F0B09]')
+          } ring-1 ring-black/5 dark:ring-white/10`}
+        >
+          {app.featuredBgUrl && !promoImgFailed ? (
+            <img
+              src={app.featuredBgUrl}
+              alt={`${app.title} promotional artwork`}
+              referrerPolicy="no-referrer"
+              onError={() => setPromoImgFailed(true)}
+              className="h-full w-full object-cover object-center"
+            />
+          ) : (
+            <div className="flex h-full w-full flex-col items-start justify-end p-6 sm:p-8 text-white">
+              <div className="flex items-center gap-3.5">
+                <AppIconTile
+                  title={app.title}
+                  category={app.category}
+                  coverUrl={app.coverUrl}
+                  coverPreset={app.coverPreset}
+                  sizeClass="w-14 h-14 ring-white/25"
+                />
+                <div className="min-w-0">
+                  <p className="font-display text-lg sm:text-2xl font-bold leading-tight">
+                    {app.title}
+                  </p>
+                  <p className="mt-0.5 text-xs sm:text-sm text-white/85 line-clamp-2 max-w-lg">
+                    {app.tagline}
+                  </p>
+                </div>
               </div>
             </div>
           )}
+        </section>
 
-          {/* Direct APK Trust Strip */}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3.5 py-2.5 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/25 border border-emerald-200/60 dark:border-emerald-900/40 text-xs text-emerald-800 dark:text-emerald-300">
-            <span className="inline-flex items-center gap-1.5 font-medium">
-              <ShieldCheck className="w-4 h-4 shrink-0" />
-              {app.sha256 ? 'Checksum verified APK' : 'Direct Android package'}
-            </span>
-            <span className="inline-flex items-center gap-1.5 text-emerald-700/90 dark:text-emerald-300/80">
-              <Cpu className="w-3.5 h-3.5 shrink-0" />
-              {app.apkArch || 'universal'}
-            </span>
-          </div>
-
-          {/* About */}
-          <div>
-            <h3 className="font-display text-base font-bold text-[#111318] dark:text-white">
-              About this {app.category === 'games' ? 'game' : app.category === 'tools' ? 'tool' : 'app'}
-            </h3>
-            <p className="mt-2 text-sm text-slate-600 dark:text-zinc-400 leading-relaxed whitespace-pre-line">
-              {app.description}
-            </p>
-          </div>
-
-          {/* What's new */}
-          <div className="pt-4 border-t border-slate-100 dark:border-zinc-800">
-            <div className="flex items-center justify-between gap-4">
-              <h3 className="font-display text-base font-bold text-[#111318] dark:text-white inline-flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[#D91E18] dark:text-[#FF8A85]" />
-                What&apos;s new
-              </h3>
-              <MetaItem kind="date" value={app.releaseDate} className="text-xs font-mono text-slate-500 dark:text-zinc-400" />
+        {/* Key Stats Strip */}
+        <section className="grid grid-cols-2 divide-x divide-[var(--md-outline-variant)]/30 overflow-hidden rounded-[22px] bg-[var(--md-surface-container)] sm:grid-cols-4 rtl:divide-x-reverse">
+          <div className="flex flex-col items-center justify-center px-3 py-4 text-center">
+            <div className="flex items-center gap-1 text-base font-bold text-[var(--md-on-surface)]">
+              <span>{ratingStats.total > 0 ? ratingStats.avg.toFixed(1) : '—'}</span>
+              <Star className="h-4 w-4 text-amber-500" fill="currentColor" />
             </div>
-            <p className="mt-2 text-sm text-slate-600 dark:text-zinc-400 leading-relaxed whitespace-pre-line">
-              {app.changelog || 'Initial release.'}
-            </p>
+            <span className="mt-0.5 text-[11px] text-[var(--md-on-surface-variant)]">
+              {ratingStats.total} {ratingStats.total === 1 ? 'review' : 'reviews'}
+            </span>
           </div>
+          <div className="flex flex-col items-center justify-center px-3 py-4 text-center">
+            <span className="text-base font-bold text-[var(--md-on-surface)] tabular-nums">
+              {formatDownloads(app.downloadCount)}
+            </span>
+            <span className="mt-0.5 text-[11px] text-[var(--md-on-surface-variant)]">
+              {t.completedCount}
+            </span>
+          </div>
+          <div className="flex flex-col items-center justify-center border-t border-[var(--md-outline-variant)]/30 px-3 py-4 text-center sm:border-t-0">
+            <span className="inline-flex h-6 items-center rounded-md border border-[var(--md-on-surface-variant)]/40 px-2 text-xs font-bold text-[var(--md-on-surface)]">
+              {ageLabel}
+            </span>
+            <span className="mt-1 text-[11px] text-[var(--md-on-surface-variant)]">
+              {t.ageRating}
+            </span>
+          </div>
+          <div className="flex flex-col items-center justify-center border-t border-[var(--md-outline-variant)]/30 px-3 py-4 text-center sm:border-t-0">
+            <span className="text-base font-bold text-[var(--md-on-surface)] font-mono">
+              {app.fileSize}
+            </span>
+            <span className="mt-0.5 text-[11px] text-[var(--md-on-surface-variant)]">
+              v{app.currentVersion}
+            </span>
+          </div>
+        </section>
 
-          {/* Technical App Info with icons */}
-          <div className="pt-4 border-t border-slate-100 dark:border-zinc-800">
-            <h3 className="font-display text-base font-bold text-[#111318] dark:text-white mb-2">
-              App info
-            </h3>
-            <dl className="divide-y divide-slate-100 dark:divide-zinc-800 text-sm">
-              <div className="py-2.5 flex items-center justify-between gap-4">
-                <dt className="inline-flex items-center gap-2.5 text-slate-600 dark:text-zinc-300 font-medium">
-                  <span className="w-7 h-7 rounded-lg bg-[#F5F6F9] dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
-                    <FileBox className="w-3.5 h-3.5" strokeWidth={2.2} />
-                  </span>
-                  APK file
-                </dt>
-                <dd className="font-mono text-xs text-slate-900 dark:text-zinc-200 truncate max-w-[230px]">
-                  {app.fileName}
-                </dd>
-              </div>
-              <div className="py-2.5 flex items-center justify-between gap-4">
-                <dt className="inline-flex items-center gap-2.5 text-slate-600 dark:text-zinc-300 font-medium">
-                  <span className="w-7 h-7 rounded-lg bg-[#F5F6F9] dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
-                    <Cpu className="w-3.5 h-3.5" strokeWidth={2.2} />
-                  </span>
-                  Architecture
-                </dt>
-                <dd className="font-mono text-xs text-slate-900 dark:text-zinc-200">
-                  {app.apkArch || 'universal'}
-                </dd>
-              </div>
-              <div className="py-2.5 flex items-center justify-between gap-4">
-                <dt className="inline-flex items-center gap-2.5 text-slate-600 dark:text-zinc-300 font-medium">
-                  <span className="w-7 h-7 rounded-lg bg-[#F5F6F9] dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
-                    <Scale className="w-3.5 h-3.5" strokeWidth={2.2} />
-                  </span>
-                  License
-                </dt>
-                <dd className="text-slate-900 dark:text-zinc-200 font-medium">{app.license}</dd>
-              </div>
-              <div className="py-2.5 flex items-center justify-between gap-4">
-                <dt className="inline-flex items-center gap-2.5 text-slate-600 dark:text-zinc-300 font-medium">
-                  <span className="w-7 h-7 rounded-lg bg-[#F5F6F9] dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
-                    <Calendar className="w-3.5 h-3.5" strokeWidth={2.2} />
-                  </span>
-                  Updated on
-                </dt>
-                <dd className="font-mono text-xs text-slate-900 dark:text-zinc-200 tabular-nums">
-                  {app.releaseDate}
-                </dd>
-              </div>
-            </dl>
-
-            {app.sha256 && (
-              <div className="mt-3">
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                    <ShieldCheck className="w-4 h-4" />
-                    SHA-256 verified signature
-                  </span>
+        {/* Screenshot Gallery */}
+        {screenshots.length > 0 && (
+          <section className="space-y-3">
+            <h2 className="text-base font-bold text-[var(--md-on-surface)]">{t.screenshots}</h2>
+            <div className="flex gap-3 overflow-x-auto pb-2 no-scrollbar snap-x snap-mandatory">
+              {screenshots.map((shot, idx) =>
+                failedShots[idx] ? null : (
                   <button
+                    key={`${shot.slice(0, 24)}-${idx}`}
                     type="button"
-                    onClick={handleCopyHash}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#D91E18] dark:text-[#FF8A85] hover:underline"
+                    onClick={() => setLightboxIdx(idx)}
+                    className="group relative h-52 sm:h-64 w-auto min-w-[240px] shrink-0 snap-start overflow-hidden rounded-[20px] bg-[var(--md-surface-container-high)] ring-1 ring-black/5 dark:ring-white/10"
                   >
-                    {copiedHash ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    {copiedHash ? 'Copied' : 'Copy'}
+                    <img
+                      src={shot}
+                      alt={`${app.title} screenshot ${idx + 1}`}
+                      referrerPolicy="no-referrer"
+                      onError={() => setFailedShots((prev) => ({ ...prev, [idx]: true }))}
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                    />
                   </button>
-                </div>
-                <p className="font-mono text-[11px] text-slate-600 dark:text-zinc-400 break-all bg-[#F7F8FA] dark:bg-[#0F1115] border border-slate-200/80 dark:border-zinc-800 rounded-xl p-3">
-                  {app.sha256}
+                )
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* What's New */}
+        {app.changelog && (
+          <section className="rounded-[24px] bg-[var(--md-surface-container)] p-5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-[var(--md-on-surface)]">{t.whatsNew}</h2>
+              <span className="font-mono text-xs text-[var(--md-on-surface-variant)]">
+                {app.releaseDate}
+              </span>
+            </div>
+            <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-[var(--md-on-surface-variant)]">
+              {app.changelog}
+            </p>
+          </section>
+        )}
+
+        {/* About this app & Tags */}
+        <section className="rounded-[24px] bg-[var(--md-surface-container)] p-5 space-y-4">
+          <h2 className="text-base font-bold text-[var(--md-on-surface)]">{t.aboutThis}</h2>
+          <p className="whitespace-pre-line text-sm leading-relaxed text-[var(--md-on-surface-variant)]">
+            {app.description}
+          </p>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--md-secondary-container)] px-3 py-1 text-xs font-semibold text-[var(--md-on-secondary-container)]">
+              {CATEGORY_LABELS[app.category]}
+            </span>
+            {tags.map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                onClick={() => {
+                  onSearchTag?.(tag);
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--md-surface-container-high)] px-3 py-1 text-xs font-medium text-[var(--md-on-surface-variant)] transition hover:bg-[var(--md-primary-container)] hover:text-[var(--md-on-primary-container)]"
+              >
+                <Tag className="h-3 w-3" />
+                {tag}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {/* Technical App Info */}
+        <section className="rounded-[24px] bg-[var(--md-surface-container)] p-5">
+          <h2 className="mb-3 text-base font-bold text-[var(--md-on-surface)]">{t.appInfo}</h2>
+          <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-3">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--md-on-surface-variant)]">
+                Version
+              </p>
+              <p className="mt-0.5 font-mono font-semibold text-[var(--md-on-surface)]">
+                {app.currentVersion}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--md-on-surface-variant)]">
+                Updated on
+              </p>
+              <p className="mt-0.5 font-mono font-semibold text-[var(--md-on-surface)]">
+                {app.releaseDate}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--md-on-surface-variant)]">
+                Download size
+              </p>
+              <p className="mt-0.5 font-mono font-semibold text-[var(--md-on-surface)]">
+                {app.fileSize}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--md-on-surface-variant)]">
+                Requires Android
+              </p>
+              <p className="mt-0.5 flex items-center gap-1 font-semibold text-[var(--md-on-surface)]">
+                <Smartphone className="h-3.5 w-3.5 opacity-70" />
+                {app.minAndroid || 'Android 8.0+'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--md-on-surface-variant)]">
+                Architecture
+              </p>
+              <p className="mt-0.5 font-mono font-semibold text-[var(--md-on-surface)]">
+                {app.apkArch || 'universal'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--md-on-surface-variant)]">
+                License
+              </p>
+              <p className="mt-0.5 font-semibold text-[var(--md-on-surface)]">{app.license}</p>
+            </div>
+            {pkgName && (
+              <div className="col-span-2 sm:col-span-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--md-on-surface-variant)]">
+                  Package name
+                </p>
+                <p className="mt-0.5 break-all font-mono text-xs text-[var(--md-on-surface)]">
+                  {pkgName}
                 </p>
               </div>
             )}
-          </div>
-
-          {/* Version History */}
-          <div className="pt-4 border-t border-slate-100 dark:border-zinc-800">
-            <h3 className="font-display text-base font-bold text-[#111318] dark:text-white inline-flex items-center gap-2 mb-2">
-              <History className="w-4 h-4 text-slate-500 dark:text-zinc-400" />
-              Version history
-            </h3>
-            {loadingReleases ? (
-              <div className="h-12 rounded-xl bg-slate-100 dark:bg-zinc-800 animate-pulse" />
-            ) : releases.length === 0 ? (
-              <p className="text-sm text-slate-500 dark:text-zinc-400">
-                v{app.currentVersion} is the latest release.
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-zinc-800">
-                {releases.map((rel) => (
-                  <div key={rel.id} className="py-3 flex items-start justify-between gap-4">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-mono text-slate-900 dark:text-zinc-100 font-semibold">
-                        <MetaItem kind="version" value={`v${rel.version}`} iconClassName="text-[#D91E18] dark:text-[#FF8A85]" />
-                        <MetaItem kind="size" value={rel.fileSize} className="text-slate-600 dark:text-zinc-300 font-normal" />
-                        <MetaItem kind="date" value={rel.releaseDate} className="text-slate-500 dark:text-zinc-400 font-normal" />
-                      </div>
-                      <p className="mt-1 text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
-                        {rel.notes}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadClick(rel)}
-                      className="shrink-0 px-3.5 py-1.5 text-xs font-semibold rounded-full bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[#B31410] dark:text-[#FF8A85] hover:bg-[#D91E18] hover:text-white inline-flex items-center gap-1 transition-colors"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      Get
-                    </button>
-                  </div>
-                ))}
+            {app.sha256 && (
+              <div className="col-span-2 sm:col-span-3">
+                <p className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--md-on-surface-variant)]">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  SHA-256 Checksum
+                </p>
+                <div className="mt-1 flex items-center gap-2 rounded-xl bg-[var(--md-surface-container-high)] px-3 py-2">
+                  <code className="flex-1 truncate font-mono text-[11px] text-[var(--md-on-surface)]">
+                    {app.sha256}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={copySha}
+                    className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--md-surface)] px-2.5 text-[11px] font-semibold text-[var(--md-on-surface)]"
+                  >
+                    {copiedSha ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                    {copiedSha ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
               </div>
             )}
           </div>
+        </section>
 
-          {relatedApps.length > 0 && onSelectApp && (
-            <div className="pt-4 border-t border-slate-100 dark:border-zinc-800 space-y-3">
-              <h3 className="font-display text-base font-bold text-[#111318] dark:text-white">
-                More {CATEGORY_LABELS[app.category].toLowerCase()}
-              </h3>
-              <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-1">
-                {relatedApps.slice(0, 5).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onSelectApp(item)}
-                    className="w-[74px] shrink-0 text-left group"
-                  >
-                    <AppIconTile
-                      title={item.title}
-                      category={item.category}
-                      coverUrl={item.coverUrl}
-                      coverPreset={item.coverPreset}
-                      sizeClass="w-[74px] h-[74px]"
-                    />
-                    <span className="mt-1.5 block text-[11.5px] font-medium text-[#111318] dark:text-zinc-200 line-clamp-2 leading-tight group-hover:text-[#D91E18]">
-                      {item.title}
-                    </span>
-                  </button>
+        {/* Ratings & Reviews */}
+        <section className="rounded-[24px] bg-[var(--md-surface-container)] p-5 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-base font-bold text-[var(--md-on-surface)]">
+              {t.ratingsAndReviews}
+            </h2>
+            {!app.isSamplePreview && (
+              user ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftRating(myReview?.rating ?? 5);
+                    setDraftComment(myReview?.comment ?? '');
+                    setEditingReview(true);
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D91E18] px-4 text-xs font-semibold text-white transition hover:bg-[#B81D18]"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  {myReview ? t.editReview : t.writeReview}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onSignIn}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--md-surface-container-high)] px-4 text-xs font-semibold text-[var(--md-on-surface)]"
+                >
+                  {t.signInToReview}
+                </button>
+              )
+            )}
+          </div>
+
+          {/* Distribution Histogram */}
+          <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+            <div className="flex flex-col items-center justify-center sm:w-32">
+              <span className="font-display text-4xl font-bold text-[var(--md-on-surface)]">
+                {ratingStats.total > 0 ? ratingStats.avg.toFixed(1) : '0.0'}
+              </span>
+              <div className="mt-1 flex items-center gap-0.5 text-amber-500">
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <Star
+                    key={star}
+                    className="h-4 w-4"
+                    fill={star <= Math.round(ratingStats.avg) ? 'currentColor' : 'none'}
+                  />
                 ))}
+              </div>
+              <span className="mt-1 text-xs text-[var(--md-on-surface-variant)]">
+                {ratingStats.total} {ratingStats.total === 1 ? 'review' : 'reviews'}
+              </span>
+            </div>
+
+            <div className="flex-1 space-y-1.5">
+              {[5, 4, 3, 2, 1].map((star) => {
+                const count = ratingStats.counts[star - 1] || 0;
+                const pct = ratingStats.total > 0 ? Math.round((count / ratingStats.total) * 100) : 0;
+                return (
+                  <div key={star} className="flex items-center gap-2.5 text-xs">
+                    <span className="w-3 font-mono font-semibold text-[var(--md-on-surface)]">
+                      {star}
+                    </span>
+                    <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--md-surface-container-high)]">
+                      <div
+                        className="h-full rounded-full bg-[#D91E18]"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <span className="w-7 text-end font-mono text-[11px] text-[var(--md-on-surface-variant)]">
+                      {count}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Review Editor */}
+          {editingReview && (
+            <div className="rounded-2xl bg-[var(--md-surface)] p-4 space-y-3 ring-1 ring-[var(--md-outline-variant)]/40">
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-bold text-[var(--md-on-surface)]">
+                  {myReview ? t.editReview : t.writeReview}
+                </p>
+                <div className="flex items-center gap-1">
+                  {[1, 2, 3, 4, 5].map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() => setDraftRating(s)}
+                      aria-label={`Rate ${s} stars`}
+                      className="p-0.5 text-amber-500 transition hover:scale-110"
+                    >
+                      <Star className="h-6 w-6" fill={s <= draftRating ? 'currentColor' : 'none'} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <textarea
+                value={draftComment}
+                onChange={(e) => setDraftComment(e.target.value)}
+                rows={3}
+                maxLength={1200}
+                placeholder="Share your experience with performance, stability, and updates..."
+                className="w-full rounded-xl border border-[var(--md-outline-variant)]/60 bg-transparent px-3 py-2 text-sm text-[var(--md-on-surface)] focus:border-[#D91E18] focus:outline-none"
+              />
+              {reviewError && <p className="text-xs text-rose-600">{reviewError}</p>}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  {myReview && (
+                    <button
+                      type="button"
+                      disabled={savingReview}
+                      onClick={handleDeleteReview}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {t.deleteReview}
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingReview(false)}
+                    className="h-9 rounded-full px-4 text-xs font-semibold text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)]"
+                  >
+                    {t.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingReview}
+                    onClick={handleSaveReview}
+                    className="h-9 rounded-full bg-[#D91E18] px-5 text-xs font-semibold text-white hover:bg-[#B81D18] disabled:opacity-60"
+                  >
+                    {savingReview ? 'Saving…' : t.save}
+                  </button>
+                </div>
               </div>
             </div>
           )}
 
-          {isAdmin && (
-            <div className="pt-4 border-t border-slate-100 dark:border-zinc-800 flex gap-2.5">
+          {/* Review List */}
+          {loadingReviews ? (
+            <p className="text-xs text-[var(--md-on-surface-variant)]">Loading reviews…</p>
+          ) : reviewsLoadFailed ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 px-4 py-3 text-sm text-rose-800 dark:text-rose-200">
+              <span>{t.reviewsLoadError}</span>
               <button
                 type="button"
-                onClick={() => onEditApp(app)}
-                className="flex-1 min-h-[42px] px-3 rounded-full border border-slate-300 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 inline-flex items-center justify-center gap-1.5"
+                onClick={() => loadReviews(app)}
+                className="rounded-full bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
               >
-                <Pencil className="w-3.5 h-3.5" />
-                {app.isSamplePreview ? 'Edit & publish' : 'Edit listing'}
+                {t.retry}
               </button>
-              {!app.isSamplePreview && (
-                <button
-                  type="button"
-                  onClick={() => onNewRelease(app)}
-                  className="flex-1 min-h-[42px] px-3 rounded-full border border-slate-300 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 inline-flex items-center justify-center gap-1.5"
-                >
-                  <Tag className="w-3.5 h-3.5" />
-                  Push update
-                </button>
-              )}
+            </div>
+          ) : reviews.length === 0 ? (
+            <p className="text-sm text-[var(--md-on-surface-variant)]">{t.noReviewsYet}</p>
+          ) : (
+            <div className="divide-y divide-[var(--md-outline-variant)]/25">
+              {reviews.map((rev) => {
+                const isMine = Boolean(user && rev.userId === user.uid);
+                const showPhoto = Boolean(rev.userPhoto) && !failedAvatars[rev.id];
+                return (
+                  <div key={rev.id} className="py-3.5 first:pt-0 last:pb-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {showPhoto ? (
+                          <img
+                            src={rev.userPhoto}
+                            alt={rev.userName}
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setFailedAvatars((prev) => ({ ...prev, [rev.id]: true }))
+                            }
+                            className="h-8 w-8 rounded-full object-cover shrink-0"
+                          />
+                        ) : (
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#D91E18]/15 text-xs font-bold text-[#B81D18] dark:text-[#FF8A80]">
+                            {rev.userName.charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                        <span className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
+                          {rev.userName}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-0.5 text-amber-500">
+                          {[1, 2, 3, 4, 5].map((s) => (
+                            <Star
+                              key={s}
+                              className="h-3.5 w-3.5"
+                              fill={s <= rev.rating ? 'currentColor' : 'none'}
+                            />
+                          ))}
+                        </div>
+                        {!isMine && !app.isSamplePreview && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!user) {
+                                onSignIn();
+                                return;
+                              }
+                              setReportTargetReview(rev);
+                              setReportReason('abusive_review');
+                              setReportDetails('');
+                              setReportSuccess(false);
+                              setReportError(null);
+                              setReportOpen(true);
+                            }}
+                            title={t.reportReview}
+                            aria-label={t.reportReview}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:bg-rose-100 hover:text-rose-700 dark:hover:bg-rose-950/40 dark:hover:text-rose-300 transition-colors"
+                          >
+                            <Flag className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {rev.comment && (
+                      <p className="mt-2 text-sm leading-relaxed text-[var(--md-on-surface-variant)]">
+                        {rev.comment}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
+        </section>
+
+        {/* Version History */}
+        <section className="rounded-[24px] bg-[var(--md-surface-container)] p-5 space-y-3">
+          <h2 className="text-base font-bold text-[var(--md-on-surface)]">{t.versionHistory}</h2>
+          {loadingReleases ? (
+            <p className="text-xs text-[var(--md-on-surface-variant)]">Loading versions…</p>
+          ) : releases.length === 0 ? (
+            <div className="text-sm text-[var(--md-on-surface-variant)]">
+              <span className="font-mono font-semibold text-[var(--md-on-surface)]">
+                v{app.currentVersion}
+              </span>{' '}
+              · {app.releaseDate} · {app.fileSize}
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--md-outline-variant)]/25">
+              {releases.map((rel) => (
+                <div key={rel.id} className="py-3 first:pt-0 last:pb-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-sm font-bold text-[var(--md-on-surface)]">
+                      v{rel.version}
+                    </span>
+                    <span className="font-mono text-xs text-[var(--md-on-surface-variant)]">
+                      {rel.releaseDate} · {rel.fileSize}
+                    </span>
+                  </div>
+                  {rel.notes && (
+                    <p className="mt-1 text-xs text-[var(--md-on-surface-variant)]">{rel.notes}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Related Apps */}
+        {relatedApps.length > 0 && (
+          <section className="space-y-3">
+            <h2 className="px-1 text-base font-bold text-[var(--md-on-surface)]">
+              {t.relatedApps}
+            </h2>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {relatedApps.map((relApp) => (
+                <button
+                  key={relApp.id}
+                  type="button"
+                  onClick={() => onOpenApp?.(relApp)}
+                  className="flex items-center gap-3 rounded-2xl bg-[var(--md-surface-container)] p-3 text-start transition hover:bg-[var(--md-surface-container-high)]"
+                >
+                  <AppIconTile
+                    title={relApp.title}
+                    category={relApp.category}
+                    coverUrl={relApp.coverUrl}
+                    coverPreset={relApp.coverPreset}
+                    sizeClass="w-12 h-12"
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-[var(--md-on-surface)]">
+                      {relApp.title}
+                    </p>
+                    <p className="truncate text-xs text-[var(--md-on-surface-variant)]">
+                      {relApp.authorName}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* Enlargeable Screenshot Lightbox */}
+      {lightboxIdx !== null && screenshots[lightboxIdx] && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/90 p-4"
+          onClick={() => setLightboxIdx(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxIdx(null)}
+            aria-label={t.close}
+            className="absolute right-4 top-4 inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          {screenshots.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightboxIdx((lightboxIdx - 1 + screenshots.length) % screenshots.length);
+                }}
+                aria-label="Previous screenshot"
+                className="absolute left-3 inline-flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+              >
+                <ChevronLeft className="h-6 w-6" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightboxIdx((lightboxIdx + 1) % screenshots.length);
+                }}
+                aria-label="Next screenshot"
+                className="absolute right-3 inline-flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+              >
+                <ChevronRight className="h-6 w-6" />
+              </button>
+            </>
+          )}
+          <img
+            src={screenshots[lightboxIdx]}
+            alt={`${app.title} screenshot enlarged`}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88vh] max-w-[92vw] rounded-2xl object-contain"
+          />
         </div>
-      </div>
+      )}
+
+      {/* Report App or Review Modal */}
+      {reportOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          onClick={() => setReportOpen(false)}
+        >
+          <div
+            className="w-full max-w-md max-h-[88dvh] overflow-y-auto rounded-[24px] bg-white p-6 shadow-2xl dark:bg-[#1B1D23]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+              {reportTargetReview ? t.reportReview : t.reportApp}
+            </h3>
+            {reportTargetReview && !reportSuccess && (
+              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                Review by {reportTargetReview.userName} ({reportTargetReview.rating}/5)
+              </p>
+            )}
+            {reportSuccess ? (
+              <div className="mt-4 space-y-4">
+                <p className="text-sm text-emerald-700 dark:text-emerald-300">
+                  Thank you. Your report has been added to our moderation queue for review.
+                </p>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReportOpen(false);
+                      setReportTargetReview(null);
+                    }}
+                    className="h-10 rounded-full bg-[#D91E18] px-5 text-sm font-semibold text-white"
+                  >
+                    {t.close}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-4">
+                {!reportTargetReview && (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                      Reason
+                    </label>
+                    <select
+                      value={reportReason}
+                      onChange={(e) => setReportReason(e.target.value as ReportReason)}
+                      className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-white/20 dark:bg-[#23262E] dark:text-white"
+                    >
+                      {(Object.keys(REPORT_REASON_LABELS) as ReportReason[]).map((key) => (
+                        <option key={key} value={key}>
+                          {REPORT_REASON_LABELS[key]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                    Details (optional)
+                  </label>
+                  <textarea
+                    value={reportDetails}
+                    onChange={(e) => setReportDetails(e.target.value)}
+                    rows={3}
+                    maxLength={1000}
+                    placeholder={
+                      reportTargetReview
+                        ? 'Why is this review abusive, spam, or misleading?'
+                        : 'Describe what seems wrong with this listing or download...'
+                    }
+                    className="w-full rounded-xl border border-slate-300 bg-transparent px-3 py-2 text-sm text-slate-900 dark:border-white/20 dark:text-white"
+                  />
+                </div>
+                {reportError && (
+                  <p role="alert" className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                    {reportError}
+                  </p>
+                )}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReportOpen(false);
+                      setReportTargetReview(null);
+                    }}
+                    className="h-10 rounded-full px-4 text-sm font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10"
+                  >
+                    {t.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submittingReport}
+                    onClick={handleSubmitReport}
+                    className="h-10 rounded-full bg-[#D91E18] px-5 text-sm font-semibold text-white hover:bg-[#B81D18] disabled:opacity-60"
+                  >
+                    {submittingReport ? 'Submitting…' : 'Submit report'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

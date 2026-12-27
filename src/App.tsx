@@ -3,37 +3,45 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   ChevronRight,
   Clock,
+  Code2,
   Feather,
   Flame,
   Gamepad2,
   Gem,
   Grid2x2,
   History,
-  Search,
+  Megaphone,
   Shapes,
   Sparkles,
   TrendingUp,
   Trophy,
   WifiOff,
   Wrench,
+  X,
   type LucideIcon,
 } from 'lucide-react';
 import { auth, getReadableErrorMessage, signInWithGoogle, signOutUser } from './firebase.ts';
 import {
-  CATEGORY_LABELS,
+  DEFAULT_STORE_CONFIG,
   DIAMONDS_PER_DOWNLOAD,
   type AppCategory,
+  type DeveloperProfile,
   type DiamondClaim,
+  type DownloadRecord,
   type StaffAccess,
   type StoreApp,
+  type StoreConfig,
   type UserBookmark,
   type UserDownload,
+  type UserSettings,
 } from './types.ts';
 import { SHOWCASE_APPS } from './data/showcaseCatalog.ts';
 import {
   awardDownloadDiamonds,
   checkStaffAccess,
+  fetchMyDeveloperProfile,
   fetchStoreApps,
+  fetchStoreConfig,
   fetchUserDiamonds,
   fetchUserLibrary,
   recordUserDownload,
@@ -45,11 +53,22 @@ import {
   buildDiamondClaimId,
   loadGuestDiamonds,
 } from './utils/diamonds.ts';
+import { isSafeDownloadUrl } from './utils/sqlExport.ts';
 import {
-  buildReleaseManifestText,
-  isSafeDownloadUrl,
-  triggerTextDownload,
-} from './utils/sqlExport.ts';
+  applyThemeToDocument,
+  loadUserSettings,
+  saveUserSettings,
+  supportsDirectoryPicker,
+} from './utils/settingsStorage.ts';
+import {
+  clearDownloadHistoryStorage,
+  createManagedRecord,
+  loadDownloadHistory,
+  pickDownloadFolder,
+  runManagedTransfer,
+  saveDownloadHistory,
+  triggerBrowserSave,
+} from './utils/downloadManager.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { SplashScreen } from './components/SplashScreen.tsx';
 import { Header, type NavSection } from './components/Header.tsx';
@@ -67,26 +86,26 @@ import { SearchOverlay } from './components/SearchOverlay.tsx';
 import { AdminStudio } from './components/AdminStudio.tsx';
 import { UpdatesPanel } from './components/UpdatesPanel.tsx';
 import { StoreVersionModal } from './components/StoreVersionModal.tsx';
+import { DownloadsPage } from './components/DownloadsPage.tsx';
+import { SettingsPage } from './components/SettingsPage.tsx';
+import { DeveloperPortal } from './components/DeveloperPortal.tsx';
 import { useLanguage } from './i18n.tsx';
 import {
-  clearDeviceScanStorage,
   evaluateDeviceUpdates,
   getAppPackageName,
-  loadInstalledApps,
   loadLastScanTime,
-  mergeScannedApps,
-  parseSyncAppsFromHash,
-  saveInstalledApps,
   saveLastScanTime,
-  upsertInstalledApp,
   type InstalledDeviceApp,
-  type ParsedPhoneApp,
 } from './utils/deviceUpdates.ts';
 import {
   NATIVE_INSTALLED_APPS_EVENT,
+  hasNativeAppDetector,
+  launchNativeApp,
   normalizeInstalledAppsMap,
-  requestNativeInstalledApps,
+  normalizeInstalledVersionsMap,
+  requestNativeInstalledScan,
   type InstalledAppsMap,
+  type InstalledVersionsMap,
 } from './utils/nativeInstalledApps.ts';
 
 type BrowseTab = 'for-you' | 'top-charts' | 'categories';
@@ -139,36 +158,65 @@ function BuildShelfApp() {
   const [adminEditApp, setAdminEditApp] = useState<StoreApp | null>(null);
   const [adminReleaseApp, setAdminReleaseApp] = useState<StoreApp | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [installedApps, setInstalledApps] = useState<InstalledDeviceApp[]>(() =>
-    loadInstalledApps()
-  );
-  const installedAppsRef = useRef<InstalledDeviceApp[]>(installedApps);
-  installedAppsRef.current = installedApps;
   const authGenRef = useRef(0);
   const [lastScanTime, setLastScanTime] = useState<string | null>(() => loadLastScanTime());
-  const [hashHandled, setHashHandled] = useState(false);
+  const [nativeAvailable, setNativeAvailable] = useState<boolean>(() => hasNativeAppDetector());
   const [nativeInstalledMap, setNativeInstalledMap] = useState<InstalledAppsMap>({});
+  const [nativeVersionsMap, setNativeVersionsMap] = useState<InstalledVersionsMap>({});
 
-  const [darkMode, setDarkMode] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('buildshelf-theme') === 'dark';
-    } catch {
-      return false;
-    }
-  });
+  const [settings, setSettings] = useState<UserSettings>(() => loadUserSettings());
+  const [effectiveTheme, setEffectiveTheme] = useState<'light' | 'dark'>(() =>
+    applyThemeToDocument(loadUserSettings().theme)
+  );
+  const [storeConfig, setStoreConfig] = useState<StoreConfig>(DEFAULT_STORE_CONFIG);
+  const [announcementDismissed, setAnnouncementDismissed] = useState(false);
+  const [developerProfile, setDeveloperProfile] = useState<DeveloperProfile | null>(null);
+
+  const [managedDownloads, setManagedDownloads] = useState<DownloadRecord[]>(() =>
+    loadDownloadHistory()
+  );
+  const [highlightedDownloadId, setHighlightedDownloadId] = useState<string | null>(null);
+  const folderHandleRef = useRef<FileSystemDirectoryHandle | null>(null);
+  const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const pausedIdsRef = useRef<Set<string>>(new Set());
+  const autoCheckedRef = useRef(false);
+
+  const darkMode = effectiveTheme === 'dark';
 
   useEffect(() => {
-    const root = document.documentElement;
-    if (darkMode) root.classList.add('dark');
-    else root.classList.remove('dark');
-    try {
-      localStorage.setItem('buildshelf-theme', darkMode ? 'dark' : 'light');
-    } catch {
-      // Ignore storage restrictions
-    }
-  }, [darkMode]);
+    const resolved = applyThemeToDocument(settings.theme);
+    setEffectiveTheme(resolved);
+    saveUserSettings(settings);
+  }, [settings]);
 
-  const showToast = useCallback((message: string) => setToast(message), []);
+  useEffect(() => {
+    if (settings.theme !== 'system' || typeof window === 'undefined' || !window.matchMedia) {
+      return;
+    }
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => {
+      setEffectiveTheme(applyThemeToDocument('system'));
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [settings.theme]);
+
+  useEffect(() => {
+    if (settings.saveDownloadHistory) {
+      saveDownloadHistory(managedDownloads);
+    }
+  }, [managedDownloads, settings.saveDownloadHistory]);
+
+  useEffect(() => {
+    fetchStoreConfig()
+      .then((cfg) => setStoreConfig(cfg))
+      .catch(() => {});
+  }, []);
+
+  const showToast = useCallback(
+    (message: string, _type?: 'info' | 'success' | 'error') => setToast(message),
+    []
+  );
 
   useEffect(() => {
     if (!toast) return;
@@ -179,12 +227,36 @@ function BuildShelfApp() {
   useEffect(() => {
     const goOnline = () => setIsOnline(true);
     const goOffline = () => setIsOnline(false);
+    const onGlobalError = (event: ErrorEvent) => {
+      console.error('BuildShelf runtime error:', event.error || event.message);
+    };
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      console.error('BuildShelf unhandled promise rejection:', event.reason);
+    };
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
+    window.addEventListener('error', onGlobalError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
     return () => {
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
+      window.removeEventListener('error', onGlobalError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
     };
+  }, []);
+
+  const refreshDeveloperProfile = useCallback(async (uid?: string) => {
+    const targetUid = uid || auth.currentUser?.uid;
+    if (!targetUid) {
+      setDeveloperProfile(null);
+      return;
+    }
+    try {
+      const prof = await fetchMyDeveloperProfile(targetUid);
+      setDeveloperProfile(prof);
+    } catch {
+      setDeveloperProfile(null);
+    }
   }, []);
 
   useEffect(() => {
@@ -199,6 +271,11 @@ function BuildShelfApp() {
           setActiveSection((prev) => (prev === 'admin' ? 'apps' : prev));
         }
         syncUserProfile(currentUser).catch((err) => console.warn('Profile sync skipped:', err));
+        fetchMyDeveloperProfile(currentUser.uid)
+          .then((prof) => {
+            if (gen === authGenRef.current) setDeveloperProfile(prof);
+          })
+          .catch(() => {});
         fetchUserLibrary(currentUser.uid)
           .then((lib) => {
             if (gen !== authGenRef.current) return;
@@ -217,6 +294,7 @@ function BuildShelfApp() {
           .catch((err) => console.warn('Diamonds fetch skipped:', err));
       } else {
         setStaffAccess(NO_STAFF_ACCESS);
+        setDeveloperProfile(null);
         setActiveSection((prev) => (prev === 'admin' ? 'apps' : prev));
         setBookmarks([]);
         setDownloads([]);
@@ -259,80 +337,120 @@ function BuildShelfApp() {
     [displayApps]
   );
 
+  const installedApps = useMemo<InstalledDeviceApp[]>(() => {
+    if (!nativeAvailable) return [];
+    const now = lastScanTime || new Date().toISOString();
+    const list: InstalledDeviceApp[] = [];
+    for (const app of publicApps) {
+      const pkg = getAppPackageName(app);
+      if (nativeInstalledMap[pkg]) {
+        const version = nativeVersionsMap[pkg] || app.currentVersion;
+        list.push({
+          packageName: pkg,
+          version,
+          appId: app.id,
+          source: 'native',
+          detectedAt: now,
+        });
+      }
+    }
+    return list;
+  }, [nativeAvailable, publicApps, nativeInstalledMap, nativeVersionsMap, lastScanTime]);
+
   const deviceEvaluation = useMemo(
     () => evaluateDeviceUpdates(publicApps, installedApps),
     [publicApps, installedApps]
   );
 
-  // Sync installed-app map from Android WebView bridge (`window.BuildShelfNative`) if present
+  const updatesMap = useMemo<Record<string, boolean>>(() => {
+    if (!nativeAvailable) return {};
+    const out: Record<string, boolean> = {};
+    for (const match of deviceEvaluation.updatesAvailable) {
+      out[match.app.id] = true;
+    }
+    return out;
+  }, [nativeAvailable, deviceEvaluation.updatesAvailable]);
+
+  const updatesMapRef = useRef<Record<string, boolean>>(updatesMap);
+  updatesMapRef.current = updatesMap;
+
+  // Automatic update notification check once catalog finishes loading
+  useEffect(() => {
+    if (!authReady || loadingApps || autoCheckedRef.current) return;
+    if (!settings.autoUpdateCheck) return;
+    autoCheckedRef.current = true;
+    const count = deviceEvaluation.updatesAvailable.length;
+    if (count > 0 && settings.updateNotifications) {
+      showToast(
+        `${count} app update${count === 1 ? '' : 's'} available in Updates.`
+      );
+    }
+  }, [
+    authReady,
+    loadingApps,
+    settings.autoUpdateCheck,
+    settings.updateNotifications,
+    deviceEvaluation.updatesAvailable.length,
+    showToast,
+  ]);
+
+  // Sync installed-app map and versions from Android WebView bridge (`window.BuildShelfNative`)
   useEffect(() => {
     const packageNames = publicApps.map(getAppPackageName);
     const runScan = () => {
-      const immediate = requestNativeInstalledApps(packageNames);
-      if (Object.keys(immediate).length > 0) {
-        setNativeInstalledMap((prev) => ({ ...prev, ...immediate }));
+      const available = hasNativeAppDetector();
+      setNativeAvailable(available);
+      if (!available) return;
+      const result = requestNativeInstalledScan(packageNames);
+      const hasInstalled = Object.keys(result.installed).length > 0;
+      const hasVersions = Object.keys(result.versions).length > 0;
+      if (hasInstalled) {
+        setNativeInstalledMap((prev) => ({ ...prev, ...result.installed }));
+      }
+      if (hasVersions) {
+        setNativeVersionsMap((prev) => ({ ...prev, ...result.versions }));
+      }
+      if (hasInstalled || hasVersions) {
+        const now = new Date().toISOString();
+        setLastScanTime(now);
+        saveLastScanTime(now);
       }
     };
     const onNativeResult = (event: Event) => {
+      setNativeAvailable(true);
       const custom = event as CustomEvent<unknown>;
       const map = normalizeInstalledAppsMap(custom.detail);
+      const versions = normalizeInstalledVersionsMap(custom.detail);
       if (Object.keys(map).length > 0) {
         setNativeInstalledMap((prev) => ({ ...prev, ...map }));
+      }
+      if (Object.keys(versions).length > 0) {
+        setNativeVersionsMap((prev) => ({ ...prev, ...versions }));
+      }
+      if (Object.keys(map).length > 0 || Object.keys(versions).length > 0) {
+        const now = new Date().toISOString();
+        setLastScanTime(now);
+        saveLastScanTime(now);
       }
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') runScan();
     };
+    const onFocus = () => runScan();
 
     window.addEventListener(NATIVE_INSTALLED_APPS_EVENT, onNativeResult);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('pageshow', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
     runScan();
 
     return () => {
       window.removeEventListener(NATIVE_INSTALLED_APPS_EVENT, onNativeResult);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('pageshow', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [publicApps]);
-
-  // Automatically import phone scan payload when opened via #sync-apps=<base64url> link
-  useEffect(() => {
-    if (hashHandled || !authReady || (loadingApps && !hasCloudApps)) return;
-    const scanned = parseSyncAppsFromHash(window.location.hash);
-    setHashHandled(true);
-    if (!scanned) return;
-
-    const now = new Date().toISOString();
-    const { nextList, matchedCount, updatedCount } = mergeScannedApps(
-      installedAppsRef.current,
-      scanned,
-      publicApps
-    );
-    setInstalledApps(nextList);
-    installedAppsRef.current = nextList;
-    saveInstalledApps(nextList);
-    saveLastScanTime(now);
-    setLastScanTime(now);
-    setActiveSection('updates');
-    if (updatedCount > 0) {
-      showToast(
-        `Detected ${updatedCount} update${updatedCount === 1 ? '' : 's'} from your phone scan.`
-      );
-    } else if (matchedCount > 0) {
-      showToast(`Synced ${matchedCount} app${matchedCount === 1 ? '' : 's'} — all up to date.`);
-    } else {
-      showToast(`Imported ${scanned.length} app${scanned.length === 1 ? '' : 's'} from scan.`);
-    }
-
-    try {
-      window.history.replaceState(
-        null,
-        '',
-        `${window.location.pathname}${window.location.search}`
-      );
-    } catch {
-      // Ignore history restrictions
-    }
-  }, [hashHandled, authReady, loadingApps, hasCloudApps, publicApps, showToast]);
 
   const handleSelectSection = useCallback(
     (section: NavSection) => {
@@ -369,18 +487,7 @@ function BuildShelfApp() {
   };
 
   const handleRecordDownload = async (app: StoreApp, targetVersion?: string) => {
-    // Track installed version locally so future store updates trigger the Updates badge
     const ver = targetVersion || app.currentVersion;
-    setInstalledApps((prev) => {
-      const next = upsertInstalledApp(prev, {
-        packageName: getAppPackageName(app),
-        version: ver,
-        appId: app.id,
-        source: 'download',
-      });
-      saveInstalledApps(next);
-      return next;
-    });
 
     // Award +25 Diamonds once per unique appId + version
     if (user && user.emailVerified) {
@@ -442,39 +549,267 @@ function BuildShelfApp() {
     }
   };
 
-  const handleQuickDownload = (app: StoreApp) => {
-    if (nativeInstalledMap[getAppPackageName(app)]) {
-      showToast(`${app.title} is installed on this device.`);
+  const handleUpdateSettings = useCallback((patch: Partial<UserSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleChooseDownloadFolder = useCallback(async () => {
+    if (!supportsDirectoryPicker()) {
+      showToast('Your browser manages downloads in the default Downloads folder.');
+      return;
+    }
+    try {
+      const picked = await pickDownloadFolder();
+      if (picked) {
+        folderHandleRef.current = picked.handle;
+        setSettings((prev) => ({ ...prev, downloadFolderLabel: picked.folderName }));
+        showToast(`Download folder set to ${picked.folderName}.`);
+      }
+    } catch {
+      showToast('Could not select download folder.');
+    }
+  }, [showToast]);
+
+  const handleOpenNativeApp = useCallback(
+    (app: StoreApp) => {
+      const pkg = getAppPackageName(app);
+      if (launchNativeApp(pkg)) return;
+      showToast(`${app.title} is installed on this device (${pkg}).`);
+    },
+    [showToast]
+  );
+
+  const startManagedDownload = async (app: StoreApp) => {
+    const pkg = getAppPackageName(app);
+    if (nativeAvailable && nativeInstalledMap[pkg] && !updatesMapRef.current[app.id]) {
+      handleOpenNativeApp(app);
       return;
     }
     if (!isOnline && isSafeDownloadUrl(app.downloadUrl)) {
       showToast(t.downloadFailed);
       return;
     }
+
+    let targetFolder = settings.downloadFolderLabel || 'Downloads/BuildShelf';
+    let targetHandle = folderHandleRef.current;
+
+    if (settings.askFolderPerDownload && supportsDirectoryPicker()) {
+      try {
+        const picked = await pickDownloadFolder();
+        if (picked) {
+          targetFolder = picked.folderName;
+          targetHandle = picked.handle;
+          folderHandleRef.current = picked.handle;
+        }
+      } catch {
+        // Proceed with default destination
+      }
+    }
+
+    const record = createManagedRecord(app, targetFolder);
+    const controller = new AbortController();
+    abortControllersRef.current.set(record.id, controller);
+    pausedIdsRef.current.delete(record.id);
+
+    setManagedDownloads((prev) => [record, ...prev]);
+    if (settings.downloadNotifications) {
+      showToast(`Downloading ${record.fileName}…`);
+    }
+
     try {
-      if (isSafeDownloadUrl(app.downloadUrl)) {
+      const result = await runManagedTransfer({
+        record,
+        app,
+        signal: controller.signal,
+        isPaused: () => pausedIdsRef.current.has(record.id),
+        directoryHandle: targetHandle,
+        onProgress: (patch) => {
+          setManagedDownloads((prev) =>
+            prev.map((item) => (item.id === record.id ? { ...item, ...patch } : item))
+          );
+        },
+      });
+
+      if (!result.savedToFolder && !record.isManifestFallback && result.blob.size > 0) {
+        triggerBrowserSave(result.blob, result.fileName);
+      } else if (record.isManifestFallback && !result.savedToFolder) {
+        triggerBrowserSave(result.blob, result.fileName);
+      }
+
+      setManagedDownloads((prev) =>
+        prev.map((item) =>
+          item.id === record.id
+            ? {
+                ...item,
+                status: 'completed',
+                progress: 100,
+                downloadedBytes: result.totalBytes,
+                totalBytes: result.totalBytes,
+                etaSeconds: 0,
+                completedAt: Date.now(),
+                objectUrl: result.objectUrl,
+                blobStored: true,
+              }
+            : item
+        )
+      );
+
+      setHighlightedDownloadId(record.id);
+      setSelectedApp(null);
+      setActiveSection('downloads');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (settings.downloadNotifications) {
+        showToast(`${app.title} download complete.`);
+      }
+      handleRecordDownload(app, record.version);
+    } catch (err) {
+      if ((err as DOMException)?.name === 'AbortError') {
+        setManagedDownloads((prev) =>
+          prev.map((item) =>
+            item.id === record.id
+              ? { ...item, status: 'cancelled', etaSeconds: null, speedBps: 0 }
+              : item
+          )
+        );
+        showToast(`Cancelled ${app.title} download.`);
+      } else {
+        const message = err instanceof Error ? err.message : t.downloadFailed;
+        setManagedDownloads((prev) =>
+          prev.map((item) =>
+            item.id === record.id
+              ? { ...item, status: 'failed', error: message, etaSeconds: null, speedBps: 0 }
+              : item
+          )
+        );
+        showToast(message);
+      }
+    } finally {
+      abortControllersRef.current.delete(record.id);
+      pausedIdsRef.current.delete(record.id);
+    }
+  };
+
+  const handlePauseToggle = useCallback((id: string) => {
+    const paused = pausedIdsRef.current.has(id);
+    if (paused) {
+      pausedIdsRef.current.delete(id);
+      setManagedDownloads((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, status: 'downloading' } : item))
+      );
+    } else {
+      pausedIdsRef.current.add(id);
+      setManagedDownloads((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, status: 'paused', etaSeconds: null, speedBps: 0 } : item
+        )
+      );
+    }
+  }, []);
+
+  const handleCancelDownload = useCallback((id: string) => {
+    const ctrl = abortControllersRef.current.get(id);
+    if (ctrl) ctrl.abort();
+    pausedIdsRef.current.delete(id);
+  }, []);
+
+  const handleRetryDownload = (record: DownloadRecord) => {
+    const targetApp = displayApps.find((a) => a.id === record.appId);
+    if (!targetApp) {
+      showToast('Listing is no longer available.');
+      return;
+    }
+    setManagedDownloads((prev) => prev.filter((item) => item.id !== record.id));
+    startManagedDownload(targetApp);
+  };
+
+  const handleRemoveDownload = useCallback((id: string) => {
+    setManagedDownloads((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.objectUrl && target.objectUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(target.objectUrl);
+      }
+      return prev.filter((item) => item.id !== id);
+    });
+    setHighlightedDownloadId((prev) => (prev === id ? null : prev));
+  }, []);
+
+  const handleClearCompletedDownloads = useCallback(() => {
+    setManagedDownloads((prev) => {
+      prev.forEach((item) => {
+        if (
+          item.status === 'completed' &&
+          item.objectUrl &&
+          item.objectUrl.startsWith('blob:')
+        ) {
+          URL.revokeObjectURL(item.objectUrl);
+        }
+      });
+      return prev.filter((item) => item.status === 'downloading' || item.status === 'paused');
+    });
+    clearDownloadHistoryStorage();
+    setHighlightedDownloadId(null);
+    showToast('Cleared download history.');
+  }, [showToast]);
+
+  const handleOpenDownloadedFile = useCallback(
+    (record: DownloadRecord) => {
+      if (record.objectUrl) {
         const a = document.createElement('a');
-        a.href = app.downloadUrl;
-        a.target = '_blank';
+        a.href = record.objectUrl;
+        a.download = record.fileName;
         a.rel = 'noopener noreferrer';
-        a.download = app.fileName;
         document.body.appendChild(a);
         a.click();
-        document.body.removeChild(a);
-        showToast(`Downloading ${app.fileName}`);
-        handleRecordDownload(app);
-      } else {
-        triggerTextDownload(
-          `${app.id}-v${app.currentVersion}-info.txt`,
-          buildReleaseManifestText(app),
-          'text/plain'
-        );
-        showToast(`Saved release info for ${app.title}.`);
-        handleRecordDownload(app);
+        a.remove();
+        return;
       }
-    } catch {
-      showToast(t.downloadFailed);
-    }
+      if (record.downloadUrl && isSafeDownloadUrl(record.downloadUrl)) {
+        const a = document.createElement('a');
+        a.href = record.downloadUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return;
+      }
+      showToast('File is no longer cached in browser memory. Download again to reopen.');
+    },
+    [showToast]
+  );
+
+  const handleInstallDownloadedApk = useCallback(
+    (record: DownloadRecord) => {
+      if (record.objectUrl) {
+        const a = document.createElement('a');
+        a.href = record.objectUrl;
+        a.download = record.fileName;
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        showToast('Open the downloaded APK from your Android notifications to install.');
+        return;
+      }
+      if (record.downloadUrl && isSafeDownloadUrl(record.downloadUrl)) {
+        const a = document.createElement('a');
+        a.href = record.downloadUrl;
+        a.download = record.fileName;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        showToast('Open the APK from your Android Downloads folder to install.');
+        return;
+      }
+      showToast('Tap Download again to fetch this APK before installing.');
+    },
+    [showToast]
+  );
+
+  const handleQuickDownload = (app: StoreApp) => {
+    startManagedDownload(app);
   };
 
   const handleToggleBookmark = async (app: StoreApp) => {
@@ -524,10 +859,18 @@ function BuildShelfApp() {
 
   const featuredSlides = useMemo(() => {
     const pool = activeSection === 'games' || activeSection === 'tools' ? scopedApps : publicApps;
-    const featured = pool.filter((a) => a.featured);
+    if (storeConfig.featuredIds.length > 0 && activeSection === 'apps') {
+      const ordered = storeConfig.featuredIds
+        .map((id) => pool.find((a) => a.id === id))
+        .filter((a): a is StoreApp => Boolean(a));
+      if (ordered.length > 0) return ordered.slice(0, 6);
+    }
+    const featured = pool
+      .filter((a) => a.featured)
+      .sort((a, b) => (a.featuredOrder ?? 99) - (b.featuredOrder ?? 99));
     const rest = pool.filter((a) => !a.featured);
-    return [...featured, ...rest].slice(0, 4);
-  }, [activeSection, scopedApps, publicApps]);
+    return [...featured, ...rest].slice(0, 5);
+  }, [activeSection, scopedApps, publicApps, storeConfig.featuredIds]);
 
   const suggestedForYou = useMemo(() => {
     return [...scopedApps].sort((a, b) => b.downloadCount - a.downloadCount).slice(0, 9);
@@ -539,84 +882,47 @@ function BuildShelfApp() {
     const freshPublic = (freshList.length > 0 ? freshList : SHOWCASE_APPS).filter(
       (a) => a.status === 'published'
     );
-    const freshEval = evaluateDeviceUpdates(freshPublic, installedAppsRef.current);
+
+    const available = hasNativeAppDetector();
+    setNativeAvailable(available);
+    if (!available) {
+      setCheckingUpdates(false);
+      showToast(t.detectionUnavailableTitle);
+      return;
+    }
+
+    const result = requestNativeInstalledScan(freshPublic.map(getAppPackageName));
+    const mergedInstalled = { ...nativeInstalledMap, ...result.installed };
+    const mergedVersions = { ...nativeVersionsMap, ...result.versions };
+    setNativeInstalledMap(mergedInstalled);
+    setNativeVersionsMap(mergedVersions);
+
+    const now = new Date().toISOString();
+    setLastScanTime(now);
+    saveLastScanTime(now);
+
+    const detectedApps: InstalledDeviceApp[] = freshPublic
+      .filter((a) => mergedInstalled[getAppPackageName(a)])
+      .map((a) => {
+        const pkg = getAppPackageName(a);
+        return {
+          packageName: pkg,
+          version: mergedVersions[pkg] || a.currentVersion,
+          appId: a.id,
+          source: 'native',
+          detectedAt: now,
+        };
+      });
+
+    const freshEval = evaluateDeviceUpdates(freshPublic, detectedApps);
     setCheckingUpdates(false);
     const count = freshEval.updatesAvailable.length;
     showToast(
       count > 0
-        ? `${count} update${count === 1 ? '' : 's'} available for your phone.`
-        : 'You are viewing the latest releases.'
+        ? `${count} update${count === 1 ? '' : 's'} available on this device.`
+        : t.upToDate
     );
   };
-
-  const handleImportScan = useCallback(
-    (parsed: ParsedPhoneApp[]) => {
-      const now = new Date().toISOString();
-      const { nextList, matchedCount, updatedCount } = mergeScannedApps(
-        installedAppsRef.current,
-        parsed,
-        publicApps
-      );
-      installedAppsRef.current = nextList;
-      setInstalledApps(nextList);
-      saveInstalledApps(nextList);
-      setLastScanTime(now);
-      saveLastScanTime(now);
-      if (updatedCount > 0) {
-        showToast(
-          `Found ${updatedCount} newer version${updatedCount === 1 ? '' : 's'} available.`
-        );
-      } else if (matchedCount > 0) {
-        showToast(`Matched ${matchedCount} app${matchedCount === 1 ? '' : 's'} — all up to date.`);
-      } else {
-        showToast(`Saved ${parsed.length} scanned app${parsed.length === 1 ? '' : 's'}.`);
-      }
-    },
-    [publicApps, showToast]
-  );
-
-  const handleTrackManual = useCallback(
-    (app: StoreApp, version: string) => {
-      const now = new Date().toISOString();
-      setInstalledApps((prev) => {
-        const next = upsertInstalledApp(prev, {
-          packageName: getAppPackageName(app),
-          version,
-          appId: app.id,
-          source: 'manual',
-          detectedAt: now,
-        });
-        saveInstalledApps(next);
-        return next;
-      });
-      setLastScanTime(now);
-      saveLastScanTime(now);
-      showToast(`Tracking ${app.title} v${version}.`);
-    },
-    [showToast]
-  );
-
-  const handleRemoveInstalled = useCallback(
-    (packageName: string, appId?: string) => {
-      const key = packageName.toLowerCase();
-      setInstalledApps((prev) => {
-        const next = prev.filter(
-          (item) => item.packageName.toLowerCase() !== key && (!appId || item.appId !== appId)
-        );
-        saveInstalledApps(next);
-        return next;
-      });
-      showToast('Removed from device list.');
-    },
-    [showToast]
-  );
-
-  const handleClearAllInstalled = useCallback(() => {
-    setInstalledApps([]);
-    setLastScanTime(null);
-    clearDeviceScanStorage();
-    showToast('Cleared detected device apps.');
-  }, [showToast]);
 
   const shelves: { title: string; icon: LucideIcon; apps: StoreApp[]; onSeeAll?: () => void }[] = useMemo(() => {
     if (activeSection === 'games') {
@@ -642,14 +948,23 @@ function BuildShelfApp() {
     const gamesShelf = publicApps.filter((a) => a.category === 'games');
     const recentShelf = [...publicApps].sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)).slice(0, 7);
 
+    const map: Record<string, { title: string; icon: LucideIcon; apps: StoreApp[]; onSeeAll?: () => void }> = {
+      apps: { title: t.everydayApps, icon: Grid2x2, apps: commApps, onSeeAll: () => setBrowseTab('top-charts') },
+      tools: { title: t.toolsAndUtilities, icon: Wrench, apps: toolsShelf, onSeeAll: () => handleSelectSection('tools') },
+      games: { title: t.games, icon: Gamepad2, apps: gamesShelf, onSeeAll: () => handleSelectSection('games') },
+      recent: { title: t.recentlyUpdated, icon: History, apps: recentShelf, onSeeAll: () => handleSelectSection('updates') },
+    };
+
+    const shelfIds =
+      storeConfig.sectionOrder.length > 0
+        ? storeConfig.sectionOrder.filter((id) => id in map)
+        : ['apps', 'tools', 'games', 'recent'];
+    const remaining = Object.keys(map).filter((id) => !shelfIds.includes(id));
     return [
       { title: t.editorsChoice, icon: Sparkles, apps: editors },
-      { title: t.everydayApps, icon: Grid2x2, apps: commApps, onSeeAll: () => setBrowseTab('top-charts') },
-      { title: t.toolsAndUtilities, icon: Wrench, apps: toolsShelf, onSeeAll: () => handleSelectSection('tools') },
-      { title: t.games, icon: Gamepad2, apps: gamesShelf, onSeeAll: () => handleSelectSection('games') },
-      { title: t.recentlyUpdated, icon: History, apps: recentShelf, onSeeAll: () => handleSelectSection('updates') },
+      ...[...shelfIds, ...remaining].map((id) => map[id]),
     ];
-  }, [activeSection, publicApps, handleSelectSection, t]);
+  }, [activeSection, publicApps, handleSelectSection, t, storeConfig.sectionOrder]);
 
   const categoryCards: { id: AppCategory; subtitle: string; items: StoreApp[] }[] = useMemo(
     () => [
@@ -688,15 +1003,22 @@ function BuildShelfApp() {
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
         onOpenLibrary={() => setLibraryOpen(true)}
+        onOpenSearch={() => setSearchOpen(true)}
         darkMode={darkMode}
-        onToggleTheme={() => setDarkMode((d) => !d)}
+        onToggleTheme={() =>
+          handleUpdateSettings({ theme: darkMode ? 'light' : 'dark' })
+        }
         updateCount={deviceEvaluation.updatesAvailable.length}
+        activeDownloadCount={
+          managedDownloads.filter((d) => d.status === 'downloading' || d.status === 'paused').length
+        }
         onOpenVersion={() => setVersionOpen(true)}
         diamonds={diamonds}
         diamondPulse={diamondPulse}
       />
 
       <main className="flex-1 md:ps-24 lg:ps-64 pb-28 md:pb-24">
+        <ErrorBoundary compact onReset={() => handleSelectSection('apps')}>
         {!isOnline && (
           <div
             role="status"
@@ -724,6 +1046,8 @@ function BuildShelfApp() {
             staffAccess={staffAccess}
             apps={displayApps}
             hasCloudApps={hasCloudApps}
+            storeConfig={storeConfig}
+            onSaveStoreConfig={(cfg) => setStoreConfig(cfg)}
             onRefresh={async () => {
               await refreshApps();
             }}
@@ -732,21 +1056,82 @@ function BuildShelfApp() {
             initialReleaseApp={adminReleaseApp}
             onClearInitialIntent={clearAdminIntent}
           />
+        ) : activeSection === 'downloads' ? (
+          <DownloadsPage
+            downloads={managedDownloads}
+            apps={publicApps}
+            settings={settings}
+            highlightedId={highlightedDownloadId}
+            onPauseToggle={handlePauseToggle}
+            onCancel={handleCancelDownload}
+            onRetry={handleRetryDownload}
+            onRemove={handleRemoveDownload}
+            onClearCompleted={handleClearCompletedDownloads}
+            onOpenFile={handleOpenDownloadedFile}
+            onInstallApk={handleInstallDownloadedApk}
+            onChooseFolder={handleChooseDownloadFolder}
+            onSelectApp={(item) => setSelectedApp(item)}
+            onDismissHighlight={() => setHighlightedDownloadId(null)}
+          />
+        ) : activeSection === 'settings' ? (
+          <SettingsPage
+            settings={settings}
+            user={user}
+            diamonds={diamonds}
+            developerProfile={developerProfile}
+            onUpdateSettings={handleUpdateSettings}
+            onChooseFolder={handleChooseDownloadFolder}
+            onClearHistory={handleClearCompletedDownloads}
+            onSignIn={handleSignIn}
+            onSignOut={handleSignOut}
+            onOpenStoreVersion={() => setVersionOpen(true)}
+            onOpenDeveloperPortal={() => handleSelectSection('developer')}
+          />
+        ) : activeSection === 'developer' ? (
+          user ? (
+            <div className="max-w-5xl px-4 sm:px-6 lg:px-8 py-6">
+              <DeveloperPortal
+                user={user}
+                profile={developerProfile}
+                onRefreshProfile={() => refreshDeveloperProfile(user.uid)}
+                onRefreshStore={async () => {
+                  await refreshApps();
+                }}
+                onNotify={showToast}
+              />
+            </div>
+          ) : (
+            <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
+              <div className="w-16 h-16 rounded-3xl bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] flex items-center justify-center mx-auto">
+                <Code2 className="w-8 h-8" />
+              </div>
+              <h2 className="font-display text-2xl font-bold text-[var(--md-on-surface)]">
+                {t.developerPortal}
+              </h2>
+              <p className="text-sm text-[var(--md-on-surface-variant)]">
+                Sign in with your Google account to apply for developer access, publish your own APKs, and track releases and reviews.
+              </p>
+              <button
+                type="button"
+                onClick={handleSignIn}
+                className="px-6 py-3 rounded-full bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)] text-sm font-semibold transition-colors"
+              >
+                {t.signInGoogle}
+              </button>
+            </div>
+          )
         ) : activeSection === 'updates' ? (
           <UpdatesPanel
             catalogApps={sortedByNewest}
-            installedApps={installedApps}
             evaluation={deviceEvaluation}
+            nativeAvailable={nativeAvailable}
+            installedMap={nativeInstalledMap}
             lastScanTime={lastScanTime}
             checkingUpdates={checkingUpdates}
             onCheckUpdates={handleCheckUpdates}
-            onImportScan={handleImportScan}
-            onTrackManual={handleTrackManual}
-            onRemoveInstalled={handleRemoveInstalled}
-            onClearAllInstalled={handleClearAllInstalled}
             onOpenApp={(item) => setSelectedApp(item)}
             onQuickDownload={handleQuickDownload}
-            onNotify={showToast}
+            onOpenNativeApp={handleOpenNativeApp}
           />
         ) : (
           <div>
@@ -789,8 +1174,18 @@ function BuildShelfApp() {
             )}
 
             {loadError && (
-              <div className="mx-4 sm:mx-6 lg:mx-8 mt-4 px-4 py-3 rounded-2xl border border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-950/30 text-sm text-amber-800 dark:text-amber-200">
-                {loadError}
+              <div
+                role="alert"
+                className="mx-4 sm:mx-6 lg:mx-8 mt-4 px-4 py-3 rounded-2xl border border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-950/30 text-sm text-amber-800 dark:text-amber-200 flex items-center justify-between gap-3"
+              >
+                <span className="min-w-0">{loadError}</span>
+                <button
+                  type="button"
+                  onClick={() => refreshApps()}
+                  className="shrink-0 px-3.5 py-1.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors"
+                >
+                  {t.retry}
+                </button>
               </div>
             )}
 
@@ -813,81 +1208,188 @@ function BuildShelfApp() {
               </div>
             ) : browseTab === 'for-you' ? (
               <div className="py-5 sm:py-7 space-y-7 sm:space-y-9 max-w-7xl">
-                {featuredSlides.length > 0 && (
-                  <AppCarouselBanner
-                    apps={featuredSlides}
-                    onOpen={(item) => setSelectedApp(item)}
-                    onQuickDownload={handleQuickDownload}
-                    installedMap={nativeInstalledMap}
-                  />
-                )}
-
-                {/* Quick App Store Category Bar */}
-                {activeSection === 'apps' && (
-                  <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar px-4 sm:px-6 lg:px-8">
-                    {(
-                      [
+                {publicApps.length === 0 ? (
+                  <div className="mx-4 sm:mx-6 lg:mx-8 rounded-[28px] bg-[var(--md-surface-container)] p-10 text-center space-y-2">
+                    <h2 className="font-display text-lg font-bold text-[var(--md-on-surface)]">
+                      No published apps yet
+                    </h2>
+                    <p className="text-sm text-[var(--md-on-surface-variant)]">
+                      Published apps, tools, and games will appear here as soon as they go live.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                {storeConfig.announcementEnabled &&
+                  storeConfig.announcementText.trim() &&
+                  !announcementDismissed && (
+                    <div className="mx-4 sm:mx-6 lg:mx-8 rounded-2xl bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] px-4 py-3 flex items-center gap-3">
+                      <Megaphone className="w-4 h-4 shrink-0" strokeWidth={2.2} />
+                      <p className="text-xs sm:text-sm font-medium flex-1">
+                        {storeConfig.announcementText}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setAnnouncementDismissed(true)}
+                        aria-label="Dismiss announcement"
+                        className="p-1 rounded-full hover:bg-black/10 transition-colors"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                {(() => {
+                  const defaultOrder = ['featured', 'suggested', 'apps', 'tools', 'games', 'recent'];
+                  const effectiveOrder =
+                    activeSection === 'apps' && storeConfig.sectionOrder.length > 0
+                      ? storeConfig.sectionOrder
+                      : defaultOrder;
+                  const shortcutBar = activeSection === 'apps' && (
+                    <div
+                      key="shortcuts"
+                      className="flex items-center gap-2.5 overflow-x-auto no-scrollbar px-4 sm:px-6 lg:px-8"
+                    >
+                      {[
                         { id: 'apps', label: t.apps, onClick: () => setBrowseTab('categories'), icon: Grid2x2, tint: 'bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[#B31410] dark:text-[#FF8A85]' },
                         { id: 'tools', label: t.tools, onClick: () => handleSelectSection('tools'), icon: Wrench, tint: 'bg-slate-100 dark:bg-zinc-800 text-slate-800 dark:text-zinc-200' },
                         { id: 'games', label: t.games, onClick: () => handleSelectSection('games'), icon: Gamepad2, tint: 'bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300' },
                         { id: 'charts', label: t.topCharts, onClick: () => setBrowseTab('top-charts'), icon: Trophy, tint: 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300' },
                         { id: 'updates', label: t.updates, onClick: () => handleSelectSection('updates'), icon: History, tint: 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300' },
-                      ]
-                    ).map((shortcut) => {
-                      const SIcon = shortcut.icon;
-                      const updateBadge =
-                        shortcut.id === 'updates' && deviceEvaluation.updatesAvailable.length > 0
-                          ? deviceEvaluation.updatesAvailable.length
-                          : 0;
-                      return (
-                        <button
-                          key={shortcut.id}
-                          type="button"
-                          onClick={shortcut.onClick}
-                          className="shrink-0 inline-flex items-center gap-2 ps-2 pe-4 py-2 rounded-2xl bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] text-xs sm:text-sm font-semibold text-[var(--md-on-surface)] transition-colors"
-                        >
-                          <span className={`w-7 h-7 rounded-xl flex items-center justify-center ${shortcut.tint}`}>
-                            <SIcon className="w-4 h-4" strokeWidth={2.2} />
-                          </span>
-                          <span>{shortcut.label}</span>
-                          {updateBadge > 0 && (
-                            <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)] text-[10px] font-bold flex items-center justify-center tabular-nums">
-                              {updateBadge}
+                      ].map((shortcut) => {
+                        const SIcon = shortcut.icon;
+                        const updateBadge =
+                          shortcut.id === 'updates' && deviceEvaluation.updatesAvailable.length > 0
+                            ? deviceEvaluation.updatesAvailable.length
+                            : 0;
+                        return (
+                          <button
+                            key={shortcut.id}
+                            type="button"
+                            onClick={shortcut.onClick}
+                            className="shrink-0 inline-flex items-center gap-2 ps-2 pe-4 py-2 rounded-2xl bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] text-xs sm:text-sm font-semibold text-[var(--md-on-surface)] transition-colors"
+                          >
+                            <span className={`w-7 h-7 rounded-xl flex items-center justify-center ${shortcut.tint}`}>
+                              <SIcon className="w-4 h-4" strokeWidth={2.2} />
                             </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                            <span>{shortcut.label}</span>
+                            {updateBadge > 0 && (
+                              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)] text-[10px] font-bold flex items-center justify-center tabular-nums">
+                                {updateBadge}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
 
-                {/* Signature Google Play 3-row grouped shelf */}
-                <AppGroupedShelf
-                  title={
-                    activeSection === 'games'
-                      ? t.recommendedGames
-                      : activeSection === 'tools'
-                      ? t.topUtilities
-                      : t.suggestedForYou
+                  if (activeSection !== 'apps') {
+                    return (
+                      <>
+                        {featuredSlides.length > 0 && (
+                          <AppCarouselBanner
+                            apps={featuredSlides}
+                            onOpen={(item) => setSelectedApp(item)}
+                            onQuickDownload={handleQuickDownload}
+                            installedMap={nativeInstalledMap}
+                            updatesMap={updatesMap}
+                          />
+                        )}
+                        <AppGroupedShelf
+                          title={activeSection === 'games' ? t.recommendedGames : t.topUtilities}
+                          icon={Trophy}
+                          apps={suggestedForYou}
+                          onOpenApp={(item) => setSelectedApp(item)}
+                          onQuickDownload={handleQuickDownload}
+                          onSeeAll={() => setBrowseTab('top-charts')}
+                          installedMap={nativeInstalledMap}
+                        />
+                        {shelves.map((shelf) => (
+                          <AppShelf
+                            key={shelf.title}
+                            title={shelf.title}
+                            icon={shelf.icon}
+                            apps={shelf.apps}
+                            onOpenApp={(item) => setSelectedApp(item)}
+                            onSeeAll={shelf.onSeeAll || (() => setBrowseTab('top-charts'))}
+                          />
+                        ))}
+                      </>
+                    );
                   }
-                  icon={Trophy}
-                  apps={suggestedForYou}
-                  onOpenApp={(item) => setSelectedApp(item)}
-                  onQuickDownload={handleQuickDownload}
-                  onSeeAll={() => setBrowseTab('top-charts')}
-                  installedMap={nativeInstalledMap}
-                />
 
-                {shelves.map((shelf) => (
-                  <AppShelf
-                    key={shelf.title}
-                    title={shelf.title}
-                    icon={shelf.icon}
-                    apps={shelf.apps}
-                    onOpenApp={(item) => setSelectedApp(item)}
-                    onSeeAll={shelf.onSeeAll || (() => setBrowseTab('top-charts'))}
-                  />
-                ))}
+                  const editorsShelf = shelves.find((s) => s.title === t.editorsChoice);
+                  const shelfById: Record<string, (typeof shelves)[number] | undefined> = {
+                    apps: shelves.find((s) => s.title === t.everydayApps),
+                    tools: shelves.find((s) => s.title === t.toolsAndUtilities),
+                    games: shelves.find((s) => s.title === t.games),
+                    recent: shelves.find((s) => s.title === t.recentlyUpdated),
+                  };
+
+                  let renderedShortcuts = false;
+                  return (
+                    <>
+                      {effectiveOrder.map((secId) => {
+                        if (secId === 'featured' && featuredSlides.length > 0) {
+                          const node = (
+                            <div key="featured" className="space-y-5">
+                              <AppCarouselBanner
+                                apps={featuredSlides}
+                                onOpen={(item) => setSelectedApp(item)}
+                                onQuickDownload={handleQuickDownload}
+                                installedMap={nativeInstalledMap}
+                                updatesMap={updatesMap}
+                              />
+                              {!renderedShortcuts && shortcutBar}
+                            </div>
+                          );
+                          renderedShortcuts = true;
+                          return node;
+                        }
+                        if (secId === 'suggested') {
+                          const node = (
+                            <div key="suggested" className="space-y-7 sm:space-y-9">
+                              {!renderedShortcuts && shortcutBar}
+                              <AppGroupedShelf
+                                title={t.suggestedForYou}
+                                icon={Trophy}
+                                apps={suggestedForYou}
+                                onOpenApp={(item) => setSelectedApp(item)}
+                                onQuickDownload={handleQuickDownload}
+                                onSeeAll={() => setBrowseTab('top-charts')}
+                                installedMap={nativeInstalledMap}
+                              />
+                              {editorsShelf && (
+                                <AppShelf
+                                  title={editorsShelf.title}
+                                  icon={editorsShelf.icon}
+                                  apps={editorsShelf.apps}
+                                  onOpenApp={(item) => setSelectedApp(item)}
+                                  onSeeAll={editorsShelf.onSeeAll || (() => setBrowseTab('top-charts'))}
+                                />
+                              )}
+                            </div>
+                          );
+                          renderedShortcuts = true;
+                          return node;
+                        }
+                        const s = shelfById[secId];
+                        if (!s) return null;
+                        return (
+                          <AppShelf
+                            key={secId}
+                            title={s.title}
+                            icon={s.icon}
+                            apps={s.apps}
+                            onOpenApp={(item) => setSelectedApp(item)}
+                            onSeeAll={s.onSeeAll || (() => setBrowseTab('top-charts'))}
+                          />
+                        );
+                      })}
+                    </>
+                  );
+                })()}
+                  </>
+                )}
               </div>
             ) : browseTab === 'top-charts' ? (
               <div className="max-w-5xl px-2 sm:px-6 lg:px-8 py-4 space-y-3">
@@ -919,72 +1421,76 @@ function BuildShelfApp() {
                   })}
                 </div>
 
-                <div className="space-y-2.5 px-2">
-                  {sortedCharts.map((app, index) => (
-                    <AppChartRow
-                      key={app.id}
-                      app={app}
-                      rank={index + 1}
-                      onOpen={(item) => setSelectedApp(item)}
-                      onQuickDownload={handleQuickDownload}
-                      isInstalled={Boolean(nativeInstalledMap[getAppPackageName(app)])}
-                    />
-                  ))}
-                </div>
+                {sortedCharts.length === 0 ? (
+                  <div className="mx-2 rounded-[24px] bg-[var(--md-surface-container)] p-10 text-center text-sm text-[var(--md-on-surface-variant)]">
+                    No apps found in this category yet.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 px-2">
+                    {sortedCharts.map((app, index) => (
+                      <AppChartRow
+                        key={app.id}
+                        app={app}
+                        rank={index + 1}
+                        onOpen={(item) => setSelectedApp(item)}
+                        onQuickDownload={handleQuickDownload}
+                        isInstalled={Boolean(nativeInstalledMap[getAppPackageName(app)])}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
-              <div className="max-w-5xl px-4 sm:px-6 lg:px-8 py-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {categoryCards.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => handleSelectSection(cat.id)}
-                    className="group p-5 rounded-[28px] bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] text-left transition-colors duration-200"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <CategoryIconBadge category={cat.id} size="lg" />
-                      <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container-lowest)] flex items-center justify-center text-[var(--md-primary)] transition-transform group-hover:translate-x-0.5">
-                        <ChevronRight className="w-4 h-4" strokeWidth={2.4} />
-                      </span>
-                    </div>
-                    <h3 className="mt-4 font-display text-lg font-bold text-[var(--md-on-surface)]">
-                      {CATEGORY_LABELS[cat.id]}
-                    </h3>
-                    <p className="mt-1 text-xs text-[var(--md-on-surface-variant)] leading-relaxed">
-                      {cat.subtitle}
-                    </p>
-                    <div className="mt-4 flex items-center gap-2.5">
-                      {cat.items.slice(0, 4).map((item) => (
-                        <AppIconTile
-                          key={item.id}
-                          title={item.title}
-                          category={item.category}
-                          coverUrl={item.coverUrl}
-                          coverPreset={item.coverPreset}
-                          sizeClass="w-11 h-11"
-                        />
-                      ))}
-                    </div>
-                  </button>
-                ))}
+              <div className="max-w-5xl px-4 sm:px-6 lg:px-8 py-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                {categoryCards.map((cat) => {
+                  const label =
+                    cat.id === 'apps' ? t.apps : cat.id === 'tools' ? t.tools : t.games;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => handleSelectSection(cat.id)}
+                      className="group p-5 rounded-[28px] bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] border border-[var(--md-outline-variant)]/30 text-start transition-colors duration-200 flex flex-col"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <CategoryIconBadge category={cat.id} size="lg" />
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="px-2.5 py-1 rounded-full bg-[var(--md-surface-container-lowest)] text-[11px] font-semibold text-[var(--md-on-surface-variant)] tabular-nums">
+                            {cat.items.length} {t.appsCount}
+                          </span>
+                          <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container-lowest)] flex items-center justify-center text-[var(--md-primary)] transition-transform group-hover:translate-x-0.5 rtl:group-hover:-translate-x-0.5">
+                            <ChevronRight className="w-4 h-4 rtl:rotate-180" strokeWidth={2.4} />
+                          </span>
+                        </span>
+                      </div>
+                      <h3 className="mt-4 font-display text-lg font-bold text-[var(--md-on-surface)]">
+                        {label}
+                      </h3>
+                      <p className="mt-1 text-xs text-[var(--md-on-surface-variant)] leading-relaxed flex-1">
+                        {cat.subtitle}
+                      </p>
+                      <div className="mt-4 flex items-center gap-2.5">
+                        {cat.items.slice(0, 4).map((item) => (
+                          <div key={item.id} className="w-11 h-11 aspect-square shrink-0">
+                            <AppIconTile
+                              title={item.title}
+                              category={item.category}
+                              coverUrl={item.coverUrl}
+                              coverPreset={item.coverPreset}
+                              sizeClass="w-11 h-11"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
         )}
+        </ErrorBoundary>
       </main>
-
-      {/* Material Design 3 Search FAB */}
-      {!isAdminView && (
-        <button
-          type="button"
-          onClick={() => setSearchOpen(true)}
-          aria-label={t.searchApps}
-          title={t.searchApps}
-          className="fixed bottom-[88px] md:bottom-7 end-4 sm:end-6 z-30 w-14 h-14 rounded-[16px] bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] shadow-[0_6px_18px_rgba(0,0,0,0.16)] hover:brightness-95 active:scale-[0.96] flex items-center justify-center transition-all"
-        >
-          <Search className="w-6 h-6" strokeWidth={2.2} />
-        </button>
-      )}
 
       <SearchOverlay
         open={searchOpen}
@@ -999,32 +1505,32 @@ function BuildShelfApp() {
       {selectedApp && (
         <AppDetailModal
           app={selectedApp}
-          relatedApps={publicApps.filter(
-            (a) => a.category === selectedApp.category && a.id !== selectedApp.id
-          )}
-          onSelectApp={(item) => setSelectedApp(item)}
+          allApps={publicApps}
           onClose={() => setSelectedApp(null)}
-          onDownload={(app, rel) => handleRecordDownload(app, rel?.version)}
+          onDownload={(app) => startManagedDownload(app)}
+          activeDownload={
+            managedDownloads.find(
+              (d) =>
+                d.appId === selectedApp.id &&
+                (d.status === 'downloading' || d.status === 'paused')
+            ) || null
+          }
           isBookmarked={bookmarks.some((b) => b.appId === selectedApp.id)}
           onToggleBookmark={handleToggleBookmark}
-          isSignedIn={Boolean(user)}
-          isAdmin={staffAccess.isStaff}
           deviceMatch={deviceEvaluation.byAppId[selectedApp.id]}
-          isOnline={isOnline}
-          diamondClaimed={diamondClaims.some(
+          isNativeInstalled={Boolean(nativeInstalledMap[getAppPackageName(selectedApp)])}
+          onOpenNativeApp={handleOpenNativeApp}
+          user={user}
+          onSignIn={handleSignIn}
+          hasEarnedDiamonds={diamondClaims.some(
             (c) => c.id === buildDiamondClaimId(selectedApp.id, selectedApp.currentVersion)
           )}
-          isInstalled={Boolean(nativeInstalledMap[getAppPackageName(selectedApp)])}
-          onEditApp={(app) => {
+          onSearchTag={(tag) => {
             setSelectedApp(null);
-            setAdminEditApp(app);
-            setActiveSection('admin');
+            setSearchQuery(tag);
+            setSearchOpen(true);
           }}
-          onNewRelease={(app) => {
-            setSelectedApp(null);
-            setAdminReleaseApp(app);
-            setActiveSection('admin');
-          }}
+          onOpenApp={(item) => setSelectedApp(item)}
           onNotify={showToast}
         />
       )}

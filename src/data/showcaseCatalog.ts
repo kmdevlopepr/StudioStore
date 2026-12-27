@@ -1,7 +1,12 @@
 import type { Release, StoreApp } from '../types.ts';
-import { localImageUrl } from '../utils/imageUrl.ts';
+import heroShowcaseImg from '../assets/images/hero_showcase_1798281667486.jpg';
+import appNoteStudioImg from '../assets/images/app_note_studio_1798281666896.jpg';
+import toolGitDeckImg from '../assets/images/tool_git_deck_1798281669159.jpg';
+import toolPixelForgeImg from '../assets/images/tool_pixel_forge_1798281668108.jpg';
+import gameDriftCircuitImg from '../assets/images/game_drift_circuit_1798281670159.jpg';
+import gameCitadelTacticsImg from '../assets/images/game_citadel_tactics_1798281668966.jpg';
 
-export const HERO_IMAGE_PATH = localImageUrl('hero_showcase_1798281667486.jpg');
+export const HERO_IMAGE_PATH = heroShowcaseImg;
 
 export interface CoverPresetOption {
   id: string;
@@ -14,31 +19,31 @@ export const COVER_PRESETS: CoverPresetOption[] = [
   {
     id: 'note-studio',
     label: 'Frosted Notebook (App)',
-    url: localImageUrl('app_note_studio_1798281666896.jpg'),
+    url: appNoteStudioImg,
     gradient: 'from-blue-100 via-sky-50 to-slate-200 dark:from-blue-950/60 dark:via-slate-900 dark:to-slate-900',
   },
   {
     id: 'git-deck',
     label: 'Modular Tracks (Tool)',
-    url: localImageUrl('tool_git_deck_1798281669159.jpg'),
+    url: toolGitDeckImg,
     gradient: 'from-slate-200 via-slate-100 to-zinc-300 dark:from-slate-900 dark:via-slate-800 dark:to-zinc-900',
   },
   {
     id: 'pixel-forge',
     label: 'Color Dial (Tool)',
-    url: localImageUrl('tool_pixel_forge_1798281668108.jpg'),
+    url: toolPixelForgeImg,
     gradient: 'from-stone-200 via-slate-100 to-zinc-200 dark:from-slate-800 dark:via-zinc-900 dark:to-slate-900',
   },
   {
     id: 'drift-circuit',
     label: 'Alpine Rally (Game)',
-    url: localImageUrl('game_drift_circuit_1798281670159.jpg'),
+    url: gameDriftCircuitImg,
     gradient: 'from-amber-100 via-slate-200 to-slate-300 dark:from-slate-900 dark:via-amber-950/40 dark:to-slate-950',
   },
   {
     id: 'citadel-tactics',
     label: 'Stone Citadel (Game)',
-    url: localImageUrl('game_citadel_tactics_1798281668966.jpg'),
+    url: gameCitadelTacticsImg,
     gradient: 'from-slate-700 via-slate-800 to-slate-900 dark:from-slate-800 dark:via-slate-900 dark:to-black',
   },
   {
@@ -85,14 +90,14 @@ export const COVER_PRESETS: CoverPresetOption[] = [
   },
 ];
 
-// Extended read-only showcase catalog giving Aurora-style shelves lush density on first load.
+// Showcase catalog with per-app age ratings, tags, screenshots, and banner gradients
 export const SHOWCASE_APPS: StoreApp[] = [
   {
     id: 'folio-notes',
     title: 'Folio Notes',
     tagline: 'Fast offline Markdown notebook with checklists, tags, and instant PDF export.',
     description:
-      'Folio Notes is a lightweight Android notebook built for fast writing and offline project planning. Store notes directly inside phone storage as plain Markdown with zero trackers.',
+      'Folio Notes is a lightweight Android notebook built for fast writing and offline project planning. Organize journals, code snippets, and checklists directly inside phone storage as plain Markdown with zero trackers, instant search, and clean PDF export.',
     category: 'apps',
     authorName: 'BuildShelf Studio',
     ownerId: 'showcase',
@@ -105,8 +110,11 @@ export const SHOWCASE_APPS: StoreApp[] = [
     platforms: ['Android'],
     downloadUrl: '',
     githubRepoUrl: '',
-    coverUrl: localImageUrl('app_note_studio_1798281666896.jpg'),
+    coverUrl: appNoteStudioImg,
     coverPreset: 'note-studio',
+    featuredBgUrl: appNoteStudioImg,
+    featuredGradient: 'from-[#1E3A8A] via-[#1D4ED8] to-[#0F172A]',
+    featuredOrder: 1,
     sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     featured: true,
     status: 'published',
@@ -115,6 +123,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.folionotes',
     minAndroid: 'Android 9.0+',
     apkArch: 'universal',
+    ageRatingSystem: 'PEGI',
+    ageRatingValue: '3',
+    screenshots: [appNoteStudioImg, heroShowcaseImg],
+    tags: ['offline', 'markdown', 'productivity', 'privacy'],
     isSamplePreview: true,
   },
   {
@@ -122,9 +134,9 @@ export const SHOWCASE_APPS: StoreApp[] = [
     title: 'GitDeck Mobile',
     tagline: 'Inspect commits, browse branches, and grab GitHub Release APKs on the go.',
     description:
-      'GitDeck Mobile helps solo developers review issues, check diffs, and verify SHA-256 release hashes straight from Android.',
+      'GitDeck Mobile helps indie developers review issues, inspect diffs, track workflow runs, and verify SHA-256 release hashes straight from Android without needing a laptop open.',
     category: 'tools',
-    authorName: 'BuildShelf Studio',
+    authorName: 'Northline Tools',
     ownerId: 'showcase',
     currentVersion: '1.9.0',
     releaseDate: '2026-12-19',
@@ -135,8 +147,11 @@ export const SHOWCASE_APPS: StoreApp[] = [
     platforms: ['Android'],
     downloadUrl: '',
     githubRepoUrl: '',
-    coverUrl: localImageUrl('tool_git_deck_1798281669159.jpg'),
+    coverUrl: toolGitDeckImg,
     coverPreset: 'git-deck',
+    featuredBgUrl: toolGitDeckImg,
+    featuredGradient: 'from-[#0F172A] via-[#1E293B] to-[#334155]',
+    featuredOrder: 2,
     sha256: '8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4',
     featured: true,
     status: 'published',
@@ -145,6 +160,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.gitdeck',
     minAndroid: 'Android 8.0+',
     apkArch: 'arm64-v8a',
+    ageRatingSystem: 'PEGI',
+    ageRatingValue: '3',
+    screenshots: [toolGitDeckImg, toolPixelForgeImg],
+    tags: ['open-source', 'developer', 'git', 'utilities'],
     isSamplePreview: true,
   },
   {
@@ -152,9 +171,9 @@ export const SHOWCASE_APPS: StoreApp[] = [
     title: 'Alpine Apex',
     tagline: '60fps rally time-attack racing across sunlit mountain hairpins.',
     description:
-      'Alpine Apex delivers crisp touch and controller racing across 18 handcrafted mountain stages with offline ghost replays.',
+      'Alpine Apex delivers crisp touch and Bluetooth controller racing across 18 handcrafted mountain stages. Race offline ghost replays, tune suspension presets, and chase gold times across snow, gravel, and wet tarmac.',
     category: 'games',
-    authorName: 'BuildShelf Studio',
+    authorName: 'Redline Interactive',
     ownerId: 'showcase',
     currentVersion: '1.3.2',
     releaseDate: '2026-12-16',
@@ -165,8 +184,11 @@ export const SHOWCASE_APPS: StoreApp[] = [
     platforms: ['Android'],
     downloadUrl: '',
     githubRepoUrl: '',
-    coverUrl: localImageUrl('game_drift_circuit_1798281670159.jpg'),
+    coverUrl: gameDriftCircuitImg,
     coverPreset: 'drift-circuit',
+    featuredBgUrl: gameDriftCircuitImg,
+    featuredGradient: 'from-[#7C2D12] via-[#B45309] to-[#451A03]',
+    featuredOrder: 3,
     sha256: '4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a',
     featured: true,
     status: 'published',
@@ -175,6 +197,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.alpineapex',
     minAndroid: 'Android 10+',
     apkArch: 'arm64-v8a',
+    ageRatingSystem: 'PEGI',
+    ageRatingValue: '7',
+    screenshots: [gameDriftCircuitImg, heroShowcaseImg],
+    tags: ['racing', 'offline', 'controller', '60fps'],
     isSamplePreview: true,
   },
   {
@@ -182,9 +208,9 @@ export const SHOWCASE_APPS: StoreApp[] = [
     title: 'Bastion Grid',
     tagline: 'Turn-based isometric siege tactics playable offline in 10 minutes.',
     description:
-      'Command stone keeps, brass artillery, and mobile banners across compact tactical dioramas tuned for portrait or tablet play.',
+      'Command stone keeps, brass artillery, and mobile banners across compact tactical dioramas tuned for portrait or tablet play. Every battle rewards smart elevation, flanking, and supply management.',
     category: 'games',
-    authorName: 'BuildShelf Studio',
+    authorName: 'Clockwork Keep',
     ownerId: 'showcase',
     currentVersion: '0.9.5',
     releaseDate: '2026-12-12',
@@ -195,8 +221,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     platforms: ['Android'],
     downloadUrl: '',
     githubRepoUrl: '',
-    coverUrl: localImageUrl('game_citadel_tactics_1798281668966.jpg'),
+    coverUrl: gameCitadelTacticsImg,
     coverPreset: 'citadel-tactics',
+    featuredGradient: 'from-[#1E293B] via-[#334155] to-[#0F172A]',
+    featuredOrder: 5,
     sha256: 'ef2d127de37b942baad06145e54b0c619a1f22327b2ebbcfbec78f5564afe39d',
     featured: false,
     status: 'published',
@@ -205,6 +233,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.bastiongrid',
     minAndroid: 'Android 9.0+',
     apkArch: 'universal',
+    ageRatingSystem: 'PEGI',
+    ageRatingValue: '12',
+    screenshots: [gameCitadelTacticsImg],
+    tags: ['strategy', 'offline', 'tactics', 'tablet'],
     isSamplePreview: true,
   },
   {
@@ -212,9 +244,9 @@ export const SHOWCASE_APPS: StoreApp[] = [
     title: 'Swatch Dial',
     tagline: 'Color palette picker, WCAG contrast tester, and token exporter.',
     description:
-      'Sample colors with your camera, check contrast ratios, and copy HEX, RGB, or Material 3 palette tokens.',
+      'Sample colors with your camera, check WCAG contrast ratios live, and copy HEX, RGB, or Material 3 tonal palette tokens straight to your clipboard.',
     category: 'tools',
-    authorName: 'BuildShelf Studio',
+    authorName: 'Chroma Lab',
     ownerId: 'showcase',
     currentVersion: '3.1.0',
     releaseDate: '2026-12-09',
@@ -225,8 +257,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     platforms: ['Android'],
     downloadUrl: '',
     githubRepoUrl: '',
-    coverUrl: localImageUrl('tool_pixel_forge_1798281668108.jpg'),
+    coverUrl: toolPixelForgeImg,
     coverPreset: 'pixel-forge',
+    featuredGradient: 'from-[#3B0764] via-[#6B21A8] to-[#1E1B4B]',
+    featuredOrder: 6,
     sha256: '2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae',
     featured: false,
     status: 'published',
@@ -235,6 +269,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.swatchdial',
     minAndroid: 'Android 8.0+',
     apkArch: 'universal',
+    ageRatingSystem: 'PEGI',
+    ageRatingValue: '3',
+    screenshots: [toolPixelForgeImg],
+    tags: ['design', 'material-you', 'open-source', 'utilities'],
     isSamplePreview: true,
   },
   {
@@ -242,9 +280,9 @@ export const SHOWCASE_APPS: StoreApp[] = [
     title: 'Breeze Chat',
     tagline: 'Minimal offline-first LAN and encrypted group messaging app.',
     description:
-      'Message teammates cleanly over local Wi-Fi or relay servers with zero tracking and lightweight battery usage.',
+      'Message teammates cleanly over local Wi-Fi or self-hosted relay servers with end-to-end encryption, zero tracking, and ultra-light battery usage.',
     category: 'apps',
-    authorName: 'BuildShelf Studio',
+    authorName: 'Signalcraft',
     ownerId: 'showcase',
     currentVersion: '4.2.0',
     releaseDate: '2026-12-20',
@@ -257,6 +295,8 @@ export const SHOWCASE_APPS: StoreApp[] = [
     githubRepoUrl: '',
     coverUrl: '',
     coverPreset: 'vec-chat-green',
+    featuredGradient: 'from-[#064E3B] via-[#047857] to-[#022C22]',
+    featuredOrder: 4,
     sha256: '',
     featured: true,
     status: 'published',
@@ -265,6 +305,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.breezechat',
     minAndroid: 'Android 8.0+',
     apkArch: 'arm64-v8a',
+    ageRatingSystem: 'PEGI',
+    ageRatingValue: '12',
+    screenshots: [],
+    tags: ['messaging', 'privacy', 'open-source', 'offline'],
     isSamplePreview: true,
   },
   {
@@ -272,9 +316,9 @@ export const SHOWCASE_APPS: StoreApp[] = [
     title: 'PaperDrop',
     tagline: 'Send files, APKs, and links instantly across nearby devices.',
     description:
-      'Direct peer-to-peer file sharing over local Wi-Fi without cloud upload limits or compression.',
+      'Direct peer-to-peer file sharing over local Wi-Fi without cloud upload limits, accounts, or media compression.',
     category: 'apps',
-    authorName: 'BuildShelf Studio',
+    authorName: 'Signalcraft',
     ownerId: 'showcase',
     currentVersion: '2.0.4',
     releaseDate: '2026-12-15',
@@ -295,6 +339,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.paperdrop',
     minAndroid: 'Android 9.0+',
     apkArch: 'universal',
+    ageRatingSystem: 'PEGI',
+    ageRatingValue: '3',
+    screenshots: [],
+    tags: ['sharing', 'offline', 'open-source', 'utilities'],
     isSamplePreview: true,
   },
   {
@@ -302,9 +350,9 @@ export const SHOWCASE_APPS: StoreApp[] = [
     title: 'KeyLock Vault',
     tagline: 'Encrypted local password vault and 2FA code generator.',
     description:
-      'Zero-knowledge KeePass-compatible credential vault protected by Android biometrics and offline backup files.',
+      'Zero-knowledge KeePass-compatible credential vault protected by Android biometrics, hardware keystore, and encrypted offline backup files.',
     category: 'apps',
-    authorName: 'BuildShelf Studio',
+    authorName: 'Ironbark Security',
     ownerId: 'showcase',
     currentVersion: '1.8.2',
     releaseDate: '2026-12-21',
@@ -325,6 +373,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.keylock',
     minAndroid: 'Android 10+',
     apkArch: 'arm64-v8a',
+    ageRatingSystem: 'PEGI',
+    ageRatingValue: '3',
+    screenshots: [],
+    tags: ['security', 'privacy', 'backup', 'offline'],
     isSamplePreview: true,
   },
   {
@@ -332,9 +384,9 @@ export const SHOWCASE_APPS: StoreApp[] = [
     title: 'Wave Player',
     tagline: 'Gapless local FLAC and podcast player with crisp 10-band EQ.',
     description:
-      'A fast, battery-friendly local audio player with folder browsing, sleep timer, and Android Auto controls.',
+      'A fast, battery-friendly local audio player with folder browsing, sleep timer, ReplayGain, and Android Auto controls.',
     category: 'apps',
-    authorName: 'BuildShelf Studio',
+    authorName: 'Acoustic Craft',
     ownerId: 'showcase',
     currentVersion: '3.4.0',
     releaseDate: '2026-12-10',
@@ -355,6 +407,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.waveplayer',
     minAndroid: 'Android 8.0+',
     apkArch: 'universal',
+    ageRatingSystem: 'PEGI',
+    ageRatingValue: '3',
+    screenshots: [],
+    tags: ['audio', 'offline', 'media', 'material-you'],
     isSamplePreview: true,
   },
   {
@@ -362,7 +418,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     title: 'ClipStream',
     tagline: 'Lightweight local screen recorder and clip trimmer with no watermarks.',
     description:
-      'Record tutorials or gameplay directly at 60fps and trim clips instantly using hardware acceleration.',
+      'Record tutorials or gameplay directly at 60fps with internal audio capture and trim clips instantly using hardware acceleration.',
     category: 'apps',
     authorName: 'BuildShelf Studio',
     ownerId: 'showcase',
@@ -385,6 +441,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.clipstream',
     minAndroid: 'Android 10+',
     apkArch: 'arm64-v8a',
+    ageRatingSystem: 'ESRB',
+    ageRatingValue: 'Everyone',
+    screenshots: [],
+    tags: ['video', 'recording', 'utilities'],
     isSamplePreview: true,
   },
   {
@@ -392,9 +452,9 @@ export const SHOWCASE_APPS: StoreApp[] = [
     title: 'PocketTerm',
     tagline: 'Clean SSH client, local shell, and snippet deck for Android.',
     description:
-      'Manage VPS servers and run quick shell scripts with custom keyboard accessory rows and Ed25519 keys.',
+      'Manage VPS servers and run quick shell scripts with custom keyboard accessory rows, port forwarding, and Ed25519 keys.',
     category: 'tools',
-    authorName: 'BuildShelf Studio',
+    authorName: 'Northline Tools',
     ownerId: 'showcase',
     currentVersion: '2.2.0',
     releaseDate: '2026-12-23',
@@ -415,6 +475,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.pocketterm',
     minAndroid: 'Android 8.0+',
     apkArch: 'arm64-v8a',
+    ageRatingSystem: 'PEGI',
+    ageRatingValue: '3',
+    screenshots: [],
+    tags: ['developer', 'ssh', 'open-source', 'utilities'],
     isSamplePreview: true,
   },
   {
@@ -422,9 +486,9 @@ export const SHOWCASE_APPS: StoreApp[] = [
     title: 'NetGuard Lite',
     tagline: 'Monitor live app bandwidth and block noisy background connections.',
     description:
-      'Lightweight per-app network inspector with simple firewall rules and clear daily traffic summaries.',
+      'Lightweight per-app network inspector with simple firewall rules, DNS logging, and clear daily traffic summaries.',
     category: 'tools',
-    authorName: 'BuildShelf Studio',
+    authorName: 'Ironbark Security',
     ownerId: 'showcase',
     currentVersion: '1.6.3',
     releaseDate: '2026-12-14',
@@ -445,14 +509,18 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.netguard',
     minAndroid: 'Android 9.0+',
     apkArch: 'universal',
+    ageRatingSystem: 'PEGI',
+    ageRatingValue: '3',
+    screenshots: [],
+    tags: ['privacy', 'network', 'security', 'open-source'],
     isSamplePreview: true,
   },
   {
     id: 'shelf-sync',
     title: 'Shelf Sync',
-    tagline: 'APK backup manager, signature checker, and SQL dump exporter.',
+    tagline: 'Simple APK backup manager, checksum verifier, and version tracker.',
     description:
-      'Back up installed APKs, inspect target SDK versions, and export clean JSON or SQL inventories straight from your phone.',
+      'Back up your installed APKs to local storage, verify file checksums before installing, and keep track of older versions directly on your phone.',
     category: 'tools',
     authorName: 'BuildShelf Studio',
     ownerId: 'showcase',
@@ -475,6 +543,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.shelfsync',
     minAndroid: 'Android 10+',
     apkArch: 'universal',
+    ageRatingSystem: 'PEGI',
+    ageRatingValue: '3',
+    screenshots: [],
+    tags: ['backup', 'utilities', 'offline'],
     isSamplePreview: true,
   },
   {
@@ -482,9 +554,9 @@ export const SHOWCASE_APPS: StoreApp[] = [
     title: 'Pulse Arena',
     tagline: 'Fast arcade wave survival tuned for 120Hz Android screens.',
     description:
-      'Short, high-energy arcade rounds with responsive twin-stick touch controls and crisp zero-lag restarts.',
+      'Short, high-energy arcade rounds with responsive twin-stick touch controls, escalating bosses, and crisp zero-lag restarts.',
     category: 'games',
-    authorName: 'BuildShelf Studio',
+    authorName: 'Redline Interactive',
     ownerId: 'showcase',
     currentVersion: '1.2.0',
     releaseDate: '2026-12-17',
@@ -505,6 +577,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.pulsearena',
     minAndroid: 'Android 9.0+',
     apkArch: 'arm64-v8a',
+    ageRatingSystem: 'ESRB',
+    ageRatingValue: 'Everyone 10+',
+    screenshots: [],
+    tags: ['arcade', '120hz', 'offline'],
     isSamplePreview: true,
   },
   {
@@ -514,7 +590,7 @@ export const SHOWCASE_APPS: StoreApp[] = [
     description:
       'Rotate glowing circuit tiles across 160 handcrafted stages with calm audio and offline cloud-free saves.',
     category: 'games',
-    authorName: 'BuildShelf Studio',
+    authorName: 'Clockwork Keep',
     ownerId: 'showcase',
     currentVersion: '2.0.1',
     releaseDate: '2026-12-03',
@@ -535,6 +611,10 @@ export const SHOWCASE_APPS: StoreApp[] = [
     packageName: 'com.buildshelf.voltcircuit',
     minAndroid: 'Android 8.0+',
     apkArch: 'universal',
+    ageRatingSystem: 'PEGI',
+    ageRatingValue: '3',
+    screenshots: [],
+    tags: ['puzzle', 'offline', 'casual'],
     isSamplePreview: true,
   },
 ];

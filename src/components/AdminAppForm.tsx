@@ -9,9 +9,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  AGE_RATING_SYSTEMS,
+  AGE_RATING_VALUES,
   ALLOWED_PLATFORMS,
   ANDROID_VERSIONS,
   APK_ARCHITECTURES,
+  FEATURED_GRADIENT_PRESETS,
   FIELD_LIMITS,
   type AppCategory,
   type AppFormInput,
@@ -23,11 +26,12 @@ import { COVER_PRESETS } from '../data/showcaseCatalog.ts';
 import { formatBytes, slugifyAppId } from '../utils/sqlExport.ts';
 import {
   compressUploadedAppIcon,
+  compressUploadedFeaturedBackground,
   validateAndScanApkFile,
   type ApkScanReport,
 } from '../utils/apkValidator.ts';
 import { getReadableErrorMessage } from '../firebase.ts';
-import { AppBannerCard } from './AppCard.tsx';
+import { AppBannerCard, FeaturedBannerPreview } from './AppCard.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
 
 interface AdminAppFormProps {
@@ -35,6 +39,7 @@ interface AdminAppFormProps {
   onSubmit: (input: AppFormInput, isEditing: boolean) => Promise<void>;
   onCancel: () => void;
   defaultAuthor: string;
+  mode?: 'staff' | 'developer';
 }
 
 function todayIso(): string {
@@ -46,7 +51,9 @@ export function AdminAppForm({
   onSubmit,
   onCancel,
   defaultAuthor,
+  mode = 'staff',
 }: AdminAppFormProps) {
+  const isDeveloperMode = mode === 'developer';
   const isEditing = Boolean(initialApp);
   const isPersistedEdit = Boolean(initialApp && !initialApp.isSamplePreview);
 
@@ -74,17 +81,36 @@ export function AdminAppForm({
   const [githubRepoUrl, setGithubRepoUrl] = useState(initialApp?.githubRepoUrl || '');
   const [coverPreset, setCoverPreset] = useState(initialApp?.coverPreset || COVER_PRESETS[0].id);
   const [coverUrl, setCoverUrl] = useState(initialApp?.coverUrl ?? COVER_PRESETS[0].url);
+  const [featuredBgUrl, setFeaturedBgUrl] = useState(initialApp?.featuredBgUrl || '');
+  const [featuredGradient, setFeaturedGradient] = useState(
+    initialApp?.featuredGradient || FEATURED_GRADIENT_PRESETS[0].css
+  );
+  const [featuredOrder, setFeaturedOrder] = useState(initialApp?.featuredOrder ?? 0);
+  const [ageRatingSystem, setAgeRatingSystem] = useState(initialApp?.ageRatingSystem || 'PEGI');
+  const [ageRatingValue, setAgeRatingValue] = useState(initialApp?.ageRatingValue || '3');
+  const [tags, setTags] = useState<string[]>(initialApp?.tags || []);
+  const [tagDraft, setTagDraft] = useState('');
+  const [screenshots, setScreenshots] = useState<string[]>(initialApp?.screenshots || []);
+  const [screenshotUrlDraft, setScreenshotUrlDraft] = useState('');
+  const [uploadingShot, setUploadingShot] = useState(false);
   const [sha256, setSha256] = useState(initialApp?.sha256 || '');
   const [featured, setFeatured] = useState(initialApp?.featured ?? false);
-  const [status, setStatus] = useState<AppStatus>(initialApp?.status || 'published');
+  const [status, setStatus] = useState<AppStatus>(
+    initialApp?.status || (isDeveloperMode ? 'draft' : 'published')
+  );
   const [changelog, setChangelog] = useState(initialApp?.changelog || 'Initial Android release.');
 
   const iconInputRef = useRef<HTMLInputElement>(null);
+  const bgInputRef = useRef<HTMLInputElement>(null);
+  const shotInputRef = useRef<HTMLInputElement>(null);
   const [hashing, setHashing] = useState(false);
   const [scanReport, setScanReport] = useState<ApkScanReport | null>(null);
   const [uploadingIcon, setUploadingIcon] = useState(false);
   const [uploadedIconInfo, setUploadedIconInfo] = useState<string | null>(null);
   const [iconError, setIconError] = useState('');
+  const [uploadingBg, setUploadingBg] = useState(false);
+  const [uploadedBgInfo, setUploadedBgInfo] = useState<string | null>(null);
+  const [bgError, setBgError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -163,6 +189,27 @@ export function AdminAppForm({
     }
   };
 
+  const handleBgFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    setBgError('');
+    setUploadedBgInfo(null);
+    setUploadingBg(true);
+    try {
+      const result = await compressUploadedFeaturedBackground(file);
+      setFeaturedBgUrl(result.dataUrl);
+      setUploadedBgInfo(`Uploaded ${result.dimensions} · ${formatBytes(result.byteEstimate)}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not upload background image.';
+      setBgError(msg);
+      setError(msg);
+    } finally {
+      setUploadingBg(false);
+      e.target.value = '';
+    }
+  };
+
   const handleSelectPreset = (presetId: string) => {
     const found = COVER_PRESETS.find((p) => p.id === presetId);
     setCoverPreset(presetId);
@@ -195,13 +242,23 @@ export function AdminAppForm({
           githubRepoUrl,
           coverUrl,
           coverPreset,
+          featuredBgUrl,
+          featuredGradient,
+          featuredOrder,
           sha256,
-          featured,
-          status,
+          featured: isDeveloperMode ? false : featured,
+          status:
+            isDeveloperMode && status !== 'pending_review' && status !== 'draft'
+              ? 'draft'
+              : status,
           changelog,
           packageName,
           minAndroid,
           apkArch,
+          ageRatingSystem,
+          ageRatingValue,
+          screenshots,
+          tags,
         },
         isEditing
       );
@@ -231,6 +288,9 @@ export function AdminAppForm({
     githubRepoUrl,
     coverUrl,
     coverPreset,
+    featuredBgUrl,
+    featuredGradient,
+    featuredOrder,
     sha256,
     featured,
     status,
@@ -239,6 +299,10 @@ export function AdminAppForm({
     packageName,
     minAndroid,
     apkArch,
+    ageRatingSystem,
+    ageRatingValue,
+    screenshots,
+    tags,
   };
 
   const inputClass =
@@ -824,6 +888,263 @@ export function AdminAppForm({
           </div>
         </div>
 
+        {/* Promotional Cover & Featured Banner Artwork */}
+        <div className="space-y-3.5 p-4 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-[#F7F8FA]/70 dark:bg-[#15181F]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="block text-xs font-semibold text-[#111318] dark:text-white">
+                Promotional cover & featured banner
+              </span>
+              <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                Shown as the large 16:9 artwork on the app details page and behind the featured carousel banner. Wide landscape images look best.
+              </p>
+            </div>
+          </div>
+
+          <FeaturedBannerPreview app={previewApp} />
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={bgInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp,image/heic,image/heif,.png,.jpg,.jpeg,.jfif,.webp,.gif,.avif,.bmp,.heic,.heif,image/*"
+              onChange={handleBgFileUpload}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={uploadingBg}
+              onClick={() => bgInputRef.current?.click()}
+              className="px-4 py-2 rounded-full bg-[var(--md-primary-container)] hover:brightness-95 disabled:opacity-60 text-[var(--md-on-primary-container)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all"
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              {uploadingBg ? 'Processing background...' : 'Upload background'}
+            </button>
+            {featuredBgUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFeaturedBgUrl('');
+                  setUploadedBgInfo(null);
+                  setBgError('');
+                }}
+                className="px-3.5 py-2 rounded-full border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1E232D] text-xs font-medium text-slate-600 dark:text-zinc-300 hover:text-[#D91E18] inline-flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Remove
+              </button>
+            )}
+          </div>
+
+          {uploadedBgInfo && (
+            <p className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
+              {uploadedBgInfo}
+            </p>
+          )}
+          {bgError && (
+            <p role="alert" className="text-[11.5px] font-medium text-red-600 dark:text-red-400">
+              {bgError}
+            </p>
+          )}
+
+          <input
+            type="text"
+            inputMode="url"
+            maxLength={FIELD_LIMITS.urlMax}
+            value={featuredBgUrl.startsWith('data:') ? '' : featuredBgUrl}
+            onChange={(e) => {
+              setFeaturedBgUrl(e.target.value);
+              setUploadedBgInfo(null);
+              setBgError('');
+            }}
+            placeholder={
+              featuredBgUrl.startsWith('data:')
+                ? 'Custom background uploaded (paste an https:// URL here to replace)'
+                : 'Or paste a custom https:// background image URL'
+            }
+            className={`${inputClass} font-mono text-xs`}
+          />
+        </div>
+
+        {/* Age Rating & Searchable Tags */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label htmlFor="app-age-system" className={labelClass}>
+              Age rating system
+            </label>
+            <select
+              id="app-age-system"
+              value={ageRatingSystem}
+              onChange={(e) => setAgeRatingSystem(e.target.value)}
+              className={inputClass}
+            >
+              {AGE_RATING_SYSTEMS.map((sys) => (
+                <option key={sys} value={sys}>
+                  {sys}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="app-age-value" className={labelClass}>
+              Age rating value
+            </label>
+            <select
+              id="app-age-value"
+              value={ageRatingValue}
+              onChange={(e) => setAgeRatingValue(e.target.value)}
+              className={inputClass}
+            >
+              {AGE_RATING_VALUES.map((val) => (
+                <option key={val} value={val}>
+                  {val}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="app-tags-input" className={labelClass}>
+              Add tag ({tags.length}/{FIELD_LIMITS.tagsCountMax})
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="app-tags-input"
+                type="text"
+                value={tagDraft}
+                onChange={(e) => setTagDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const clean = tagDraft.trim().toLowerCase().replace(/\s+/g, '-');
+                    if (clean && !tags.includes(clean) && tags.length < FIELD_LIMITS.tagsCountMax) {
+                      setTags((prev) => [...prev, clean]);
+                      setTagDraft('');
+                    }
+                  }
+                }}
+                placeholder="offline, privacy"
+                className={inputClass}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const clean = tagDraft.trim().toLowerCase().replace(/\s+/g, '-');
+                  if (clean && !tags.includes(clean) && tags.length < FIELD_LIMITS.tagsCountMax) {
+                    setTags((prev) => [...prev, clean]);
+                    setTagDraft('');
+                  }
+                }}
+                className="shrink-0 px-3.5 rounded-xl bg-slate-100 dark:bg-zinc-800 text-xs font-semibold text-slate-800 dark:text-zinc-200 hover:bg-slate-200"
+              >
+                Add
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {tags.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {tags.map((tg) => (
+              <span
+                key={tg}
+                className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-zinc-800 px-3 py-1 text-xs font-medium text-slate-700 dark:text-zinc-200"
+              >
+                {tg}
+                <button
+                  type="button"
+                  onClick={() => setTags((prev) => prev.filter((item) => item !== tg))}
+                  className="text-slate-400 hover:text-rose-600"
+                  aria-label={`Remove ${tg}`}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Screenshots Gallery */}
+        <div className="space-y-3 p-4 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-[#F7F8FA]/70 dark:bg-[#15181F]">
+          <div>
+            <span className="block text-xs font-semibold text-[#111318] dark:text-white">
+              Screenshots ({screenshots.length}/{FIELD_LIMITS.screenshotsCountMax})
+            </span>
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+              Upload compressed screenshots or add HTTPS image URLs shown on the app details page.
+            </p>
+          </div>
+          {screenshots.length > 0 && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {screenshots.map((shot, idx) => (
+                <div key={`${shot.slice(0, 20)}-${idx}`} className="relative h-20 overflow-hidden rounded-xl bg-slate-200 dark:bg-zinc-800">
+                  <img src={shot} alt={`Screenshot ${idx + 1}`} className="h-full w-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={() => setScreenshots((prev) => prev.filter((_, i) => i !== idx))}
+                    aria-label="Remove screenshot"
+                    className="absolute right-1 top-1 h-6 w-6 rounded-full bg-black/70 text-white text-xs flex items-center justify-center"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <input
+              ref={shotInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp,image/heic,image/heif,image/*"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                if (screenshots.length >= FIELD_LIMITS.screenshotsCountMax) return;
+                setUploadingShot(true);
+                try {
+                  const res = await compressUploadedFeaturedBackground(file);
+                  setScreenshots((prev) => [...prev, res.dataUrl].slice(0, FIELD_LIMITS.screenshotsCountMax));
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Could not upload screenshot.');
+                } finally {
+                  setUploadingShot(false);
+                  e.target.value = '';
+                }
+              }}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={uploadingShot || screenshots.length >= FIELD_LIMITS.screenshotsCountMax}
+              onClick={() => shotInputRef.current?.click()}
+              className="px-3.5 py-2 rounded-full bg-white dark:bg-[#1E232D] border border-slate-200 dark:border-zinc-700 text-xs font-semibold text-slate-800 dark:text-zinc-200 inline-flex items-center gap-1.5 disabled:opacity-60"
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              {uploadingShot ? 'Uploading…' : 'Upload screenshot'}
+            </button>
+            <input
+              type="text"
+              inputMode="url"
+              value={screenshotUrlDraft}
+              onChange={(e) => setScreenshotUrlDraft(e.target.value)}
+              placeholder="Or paste https:// screenshot URL"
+              className={`${inputClass} flex-1 min-w-[180px] text-xs font-mono`}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const url = screenshotUrlDraft.trim();
+                if (url && screenshots.length < FIELD_LIMITS.screenshotsCountMax) {
+                  setScreenshots((prev) => [...prev, url]);
+                  setScreenshotUrlDraft('');
+                }
+              }}
+              className="px-3.5 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
+            >
+              Add URL
+            </button>
+          </div>
+        </div>
+
         {/* Changelog */}
         <div>
           <label htmlFor="app-changelog" className={labelClass}>
@@ -842,30 +1163,65 @@ export function AdminAppForm({
 
         {/* Visibility & Submit */}
         <div className="pt-4 border-t border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-6 text-sm">
-            <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-zinc-300">
-              <input
-                type="checkbox"
-                checked={featured}
-                onChange={(e) => setFeatured(e.target.checked)}
-                className="w-4 h-4 rounded border-slate-300 text-[#D91E18] focus:ring-[#D91E18]"
-              />
-              Feature at top of store
-            </label>
+          <div className="flex flex-wrap items-center gap-4 text-sm">
+            {!isDeveloperMode && (
+              <>
+                <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={featured}
+                    onChange={(e) => setFeatured(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300 text-[#D91E18] focus:ring-[#D91E18]"
+                  />
+                  Feature banner
+                </label>
+                {featured && (
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label="Banner gradient"
+                      value={featuredGradient}
+                      onChange={(e) => setFeaturedGradient(e.target.value)}
+                      className="h-9 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#121417] px-2.5 text-xs text-slate-800 dark:text-zinc-200"
+                    >
+                      {FEATURED_GRADIENT_PRESETS.map((g) => (
+                        <option key={g.id} value={g.css}>
+                          {g.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      min={0}
+                      max={999}
+                      value={featuredOrder}
+                      onChange={(e) => setFeaturedOrder(Math.max(0, Number(e.target.value) || 0))}
+                      aria-label="Banner order"
+                      title="Banner order (lower shows first)"
+                      className="h-9 w-16 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#121417] px-2 text-xs font-mono text-slate-800 dark:text-zinc-200"
+                    />
+                  </div>
+                )}
+              </>
+            )}
 
-            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-zinc-800">
-              {(['published', 'draft'] as const).map((s) => (
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-zinc-800">
+              {(isDeveloperMode
+                ? (['draft', 'pending_review'] as AppStatus[])
+                : (['published', 'draft', 'pending_review', 'unpublished'] as AppStatus[])
+              ).map((s) => (
                 <button
                   key={s}
                   type="button"
                   onClick={() => setStatus(s)}
-                  className={`px-3 py-1 text-xs font-medium rounded-lg capitalize transition-colors ${
+                  className={`px-3 py-1 text-xs font-medium rounded-lg transition-colors ${
                     status === s
                       ? 'bg-white dark:bg-[#1B1E23] text-slate-900 dark:text-white shadow-sm'
                       : 'text-slate-500 dark:text-zinc-400'
                   }`}
                 >
-                  {s}
+                  {s === 'pending_review'
+                    ? 'Submit for review'
+                    : s.charAt(0).toUpperCase() + s.slice(1)}
                 </button>
               ))}
             </div>
@@ -890,16 +1246,20 @@ export function AdminAppForm({
             </button>
             <button
               type="submit"
-              disabled={submitting || hashing || uploadingIcon}
+              disabled={submitting || hashing || uploadingIcon || uploadingBg || uploadingShot}
               className="px-6 py-2.5 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-sm font-semibold transition-colors disabled:opacity-60"
             >
               {submitting
                 ? 'Saving...'
+                : isDeveloperMode
+                ? status === 'pending_review'
+                  ? 'Submit for approval'
+                  : 'Save draft'
                 : isPersistedEdit
                 ? 'Save APK listing'
                 : status === 'published'
                 ? 'Publish APK'
-                : 'Save draft'}
+                : 'Save listing'}
             </button>
           </div>
         </div>

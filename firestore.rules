@@ -62,6 +62,12 @@ service cloud.firestore {
       return isFullAdmin();
     }
 
+    function isApprovedDeveloper() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/developerProfiles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/developerProfiles/$(request.auth.uid)).data.status == 'approved';
+    }
+
     function isValidId(id) {
       return id is string &&
         id.size() >= 1 &&
@@ -94,13 +100,13 @@ service cloud.firestore {
     function isValidHttpOrEmptyUrl(url) {
       return url is string &&
         url.size() <= 500 &&
-        (url == '' || url.matches('^https?://[^\\s]+$') || url.matches('^/[a-zA-Z0-9_./\\-]+$'));
+        (url == '' || url.matches('^https?://[^\\s]+$') || url.matches('^\\.?/[a-zA-Z0-9_./\\-]+$'));
     }
 
     function isValidCoverUrl(url) {
       return url is string && (
         (url.size() <= 500 &&
-          (url == '' || url.matches('^https?://[^\\s]+$') || url.matches('^/[a-zA-Z0-9_./\\-]+$'))) ||
+          (url == '' || url.matches('^https?://[^\\s]+$') || url.matches('^\\.?/[a-zA-Z0-9_./\\-]+$'))) ||
         (url.size() >= 24 &&
           url.size() <= 140000 &&
           (
@@ -135,6 +141,22 @@ service cloud.firestore {
       return c in ['apps', 'tools', 'games'];
     }
 
+    function isValidAppStatus(s) {
+      return s in ['published', 'draft', 'pending_review', 'unpublished'];
+    }
+
+    function isValidTagsList(tags) {
+      return tags is list &&
+        tags.size() <= 10 &&
+        (tags.size() == 0 || (tags[0] is string && tags[0].size() <= 32));
+    }
+
+    function isValidScreenshotsList(shots) {
+      return shots is list &&
+        shots.size() <= 8 &&
+        (shots.size() == 0 || isValidCoverUrl(shots[0]));
+    }
+
     // ---------------------------------------------------------
     // Validation Blueprints
     // ---------------------------------------------------------
@@ -158,6 +180,51 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidDeveloperProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'studioName', 'contactEmail',
+          'website', 'bio', 'status', 'adminNote', 'reviewedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'studioName', 'contactEmail',
+          'website', 'bio', 'status', 'adminNote', 'reviewedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == uid && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.studioName is string && data.studioName.size() >= 1 && data.studioName.size() <= 80 &&
+        data.contactEmail is string && data.contactEmail.size() >= 3 && data.contactEmail.size() <= 200 &&
+        isValidHttpOrEmptyUrl(data.website) &&
+        data.bio is string && data.bio.size() <= 800 &&
+        data.status in ['pending', 'approved', 'rejected', 'revoked'] &&
+        data.adminNote is string && data.adminNote.size() <= 500 &&
+        data.reviewedBy is string && data.reviewedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStoreConfig(data) {
+      return data.keys().hasAll([
+          'announcementEnabled', 'announcementText', 'featuredIds',
+          'sectionOrder', 'categories', 'defaultTags', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'announcementEnabled', 'announcementText', 'featuredIds',
+          'sectionOrder', 'categories', 'defaultTags', 'updatedAt'
+        ]) &&
+        data.announcementEnabled is bool &&
+        data.announcementText is string && data.announcementText.size() <= 240 &&
+        data.featuredIds is list && data.featuredIds.size() <= 12 &&
+        data.sectionOrder is list && data.sectionOrder.size() >= 1 && data.sectionOrder.size() <= 10 &&
+        data.sectionOrder.hasOnly(['featured', 'suggested', 'apps', 'tools', 'games', 'recent']) &&
+        data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 10 &&
+        data.categories.hasOnly(['apps', 'tools', 'games']) &&
+        data.defaultTags is list && data.defaultTags.size() <= 24 &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidApp(data) {
       return data.keys().hasAll([
           'id', 'title', 'tagline', 'description', 'category', 'authorName',
@@ -170,9 +237,11 @@ service cloud.firestore {
           'id', 'title', 'tagline', 'description', 'category', 'authorName',
           'ownerId', 'currentVersion', 'releaseDate', 'fileName', 'fileSize',
           'fileSizeBytes', 'license', 'platforms', 'downloadUrl', 'githubRepoUrl',
-          'coverUrl', 'coverPreset', 'sha256', 'featured', 'status',
+          'coverUrl', 'coverPreset', 'featuredBgUrl', 'featuredGradient',
+          'featuredOrder', 'sha256', 'featured', 'status',
           'downloadCount', 'changelog', 'packageName', 'minAndroid', 'apkArch',
-          'createdAt', 'updatedAt'
+          'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
+          'reviewNote', 'createdAt', 'updatedAt'
         ]) &&
         isValidAppId(data.id) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
@@ -196,15 +265,23 @@ service cloud.firestore {
         isValidGithubOrEmptyUrl(data.githubRepoUrl) &&
         isValidCoverUrl(data.coverUrl) &&
         data.coverPreset is string && data.coverPreset.size() <= 64 &&
+        (!('featuredBgUrl' in data) || isValidCoverUrl(data.featuredBgUrl)) &&
+        (!('featuredGradient' in data) || (data.featuredGradient is string && data.featuredGradient.size() <= 160)) &&
+        (!('featuredOrder' in data) || (data.featuredOrder is int && data.featuredOrder >= 0 && data.featuredOrder <= 999)) &&
         data.sha256 is string && data.sha256.size() <= 64 &&
         (data.sha256 == '' || data.sha256.matches('^[a-fA-F0-9]{64}$')) &&
         data.featured is bool &&
-        data.status in ['published', 'draft'] &&
+        isValidAppStatus(data.status) &&
         data.downloadCount is int && data.downloadCount >= 0 &&
         data.changelog is string && data.changelog.size() <= 2000 &&
         (!('packageName' in data) || (data.packageName is string && data.packageName.size() <= 120 && (data.packageName == '' || data.packageName.matches('^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$')))) &&
         (!('minAndroid' in data) || (data.minAndroid is string && data.minAndroid.size() <= 32)) &&
         (!('apkArch' in data) || (data.apkArch is string && data.apkArch.size() <= 32)) &&
+        (!('ageRatingSystem' in data) || (data.ageRatingSystem is string && data.ageRatingSystem.size() <= 24)) &&
+        (!('ageRatingValue' in data) || (data.ageRatingValue is string && data.ageRatingValue.size() <= 24)) &&
+        (!('screenshots' in data) || isValidScreenshotsList(data.screenshots)) &&
+        (!('tags' in data) || isValidTagsList(data.tags)) &&
+        (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 500)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -230,6 +307,52 @@ service cloud.firestore {
         (data.sha256 == '' || data.sha256.matches('^[a-fA-F0-9]{64}$')) &&
         data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
         data.createdAt is timestamp;
+    }
+
+    function isValidReview(data, appId, reviewId) {
+      return data.keys().hasAll([
+          'id', 'appId', 'userId', 'userName', 'userPhoto',
+          'rating', 'comment', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'appId', 'userId', 'userName', 'userPhoto',
+          'rating', 'comment', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == reviewId && isValidId(data.id) &&
+        isValidAppId(data.appId) && data.appId == appId &&
+        data.userId is string && data.userId == reviewId && isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+        isValidHttpOrEmptyUrl(data.userPhoto) &&
+        data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+        data.comment is string && data.comment.size() <= 1200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReport(data, reportId) {
+      return data.keys().hasAll([
+          'id', 'appId', 'appTitle', 'appOwnerId', 'reporterId',
+          'reporterEmail', 'reason', 'details', 'status',
+          'resolutionNote', 'reviewedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'appId', 'appTitle', 'appOwnerId', 'reporterId',
+          'reporterEmail', 'reason', 'details', 'status',
+          'resolutionNote', 'reviewedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == reportId && isValidId(data.id) &&
+        isValidAppId(data.appId) &&
+        data.appTitle is string && data.appTitle.size() >= 1 && data.appTitle.size() <= 80 &&
+        data.appOwnerId is string && data.appOwnerId.size() >= 1 && data.appOwnerId.size() <= 128 &&
+        data.reporterId is string && isValidId(data.reporterId) &&
+        data.reporterEmail is string && data.reporterEmail.size() <= 200 &&
+        data.reason in ['suspicious_behavior', 'misleading_info', 'broken_download', 'copyright_concern', 'abusive_review', 'other'] &&
+        data.details is string && data.details.size() <= 1000 &&
+        data.status in ['open', 'reviewing', 'changes_requested', 'resolved', 'dismissed'] &&
+        data.resolutionNote is string && data.resolutionNote.size() <= 500 &&
+        data.reviewedBy is string && data.reviewedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     function isValidUserProfile(data, userId) {
@@ -291,7 +414,7 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------
-    // Admins
+    // Admins & Staff
     // ---------------------------------------------------------
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
@@ -333,20 +456,110 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------
+    // Developer Profiles & Approval
+    // ---------------------------------------------------------
+    match /developerProfiles/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isStaff());
+      allow list: if isStaff();
+      allow create: if isValidId(uid) &&
+        isVerified() &&
+        isOwner(uid) &&
+        isValidDeveloperProfile(incoming(), uid) &&
+        incoming().status == 'pending' &&
+        incoming().adminNote == '' &&
+        incoming().reviewedBy == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) &&
+        isValidDeveloperProfile(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isFullAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'adminNote', 'reviewedBy', 'updatedAt'
+            ])
+          ) ||
+          (
+            isVerified() &&
+            isOwner(uid) &&
+            existing().status != 'revoked' &&
+            incoming().adminNote == existing().adminNote &&
+            incoming().reviewedBy == existing().reviewedBy &&
+            (
+              (
+                incoming().status == existing().status &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'displayName', 'studioName', 'contactEmail', 'website', 'bio', 'updatedAt'
+                ])
+              ) ||
+              (
+                existing().status == 'rejected' &&
+                incoming().status == 'pending' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'displayName', 'studioName', 'contactEmail', 'website', 'bio', 'status', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(uid) && isFullAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Storefront Config (Global, public read, admin write)
+    // ---------------------------------------------------------
+    match /storeConfig/{configId} {
+      allow get: if configId == 'main';
+      allow list: if false;
+      allow create: if configId == 'main' &&
+        isFullAdmin() &&
+        isValidStoreConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if configId == 'main' &&
+        isFullAdmin() &&
+        isValidStoreConfig(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'announcementEnabled', 'announcementText', 'featuredIds',
+          'sectionOrder', 'categories', 'defaultTags', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
     // Catalog Apps
     // ---------------------------------------------------------
     match /apps/{appId} {
-      allow get: if isValidAppId(appId) && (isStaff() || (resource != null && existing().status == 'published'));
-      allow list: if isStaff() || existing().status == 'published';
+      allow get: if isValidAppId(appId) && (
+        isStaff() ||
+        (resource != null && (
+          existing().status == 'published' ||
+          (isSignedIn() && existing().ownerId == request.auth.uid)
+        ))
+      );
+      allow list: if isStaff() ||
+        existing().status == 'published' ||
+        (isSignedIn() && existing().ownerId == request.auth.uid);
 
       allow create: if isValidAppId(appId) &&
         isValidApp(incoming()) &&
         incoming().id == appId &&
-        isStaff() &&
         incoming().ownerId == request.auth.uid &&
         incoming().downloadCount == 0 &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          isStaff() ||
+          (
+            isApprovedDeveloper() &&
+            incoming().status in ['draft', 'pending_review'] &&
+            incoming().featured == false
+          )
+        );
 
       allow update: if isValidAppId(appId) &&
         isValidApp(incoming()) &&
@@ -361,9 +574,26 @@ service cloud.firestore {
               'title', 'tagline', 'description', 'category', 'authorName',
               'currentVersion', 'releaseDate', 'fileName', 'fileSize',
               'fileSizeBytes', 'license', 'platforms', 'downloadUrl',
-              'githubRepoUrl', 'coverUrl', 'coverPreset', 'sha256',
-              'featured', 'status', 'changelog', 'packageName', 'minAndroid',
-              'apkArch', 'updatedAt'
+              'githubRepoUrl', 'coverUrl', 'coverPreset', 'featuredBgUrl',
+              'featuredGradient', 'featuredOrder', 'sha256', 'featured',
+              'status', 'changelog', 'packageName', 'minAndroid', 'apkArch',
+              'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
+              'reviewNote', 'updatedAt'
+            ])
+          ) ||
+          (
+            isApprovedDeveloper() &&
+            existing().ownerId == request.auth.uid &&
+            incoming().featured == existing().featured &&
+            incoming().status in ['draft', 'pending_review'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'tagline', 'description', 'category', 'authorName',
+              'currentVersion', 'releaseDate', 'fileName', 'fileSize',
+              'fileSizeBytes', 'license', 'platforms', 'downloadUrl',
+              'githubRepoUrl', 'coverUrl', 'coverPreset', 'featuredBgUrl', 'sha256',
+              'status', 'changelog', 'packageName', 'minAndroid', 'apkArch',
+              'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
+              'updatedAt'
             ])
           ) ||
           (
@@ -376,41 +606,143 @@ service cloud.firestore {
 
       allow delete: if isValidAppId(appId) && isAdmin();
 
-      // Versioned release history subcollection (Master Gate checks parent app)
+      // Versioned release history subcollection
       match /releases/{releaseId} {
         allow get: if isValidAppId(appId) &&
           isValidAppId(releaseId) &&
           (
             isStaff() ||
-            get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published'
+            get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' ||
+            (isSignedIn() && get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid)
           );
 
         allow list: if isValidAppId(appId) &&
           (
             isStaff() ||
-            get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published'
+            get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' ||
+            (isSignedIn() && get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid)
           );
 
         allow create: if isValidAppId(appId) &&
           isValidAppId(releaseId) &&
           isValidRelease(incoming(), appId, releaseId) &&
-          isStaff() &&
           incoming().ownerId == request.auth.uid &&
           incoming().createdAt == request.time &&
-          existsAfter(/databases/$(database)/documents/apps/$(appId));
+          existsAfter(/databases/$(database)/documents/apps/$(appId)) &&
+          (
+            isStaff() ||
+            (
+              isApprovedDeveloper() &&
+              getAfter(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid
+            )
+          );
 
         allow update: if isValidAppId(appId) &&
           isValidAppId(releaseId) &&
           isValidRelease(incoming(), appId, releaseId) &&
-          isStaff() &&
           incoming().ownerId == existing().ownerId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'version', 'releaseDate', 'notes', 'fileName', 'fileSize', 'downloadUrl', 'sha256'
-          ]);
+          ]) &&
+          (
+            isStaff() ||
+            (
+              isApprovedDeveloper() &&
+              existing().ownerId == request.auth.uid
+            )
+          );
 
         allow delete: if isValidAppId(appId) && isValidAppId(releaseId) && isAdmin();
       }
+
+      // User ratings & reviews (1 per user, docId == uid)
+      match /reviews/{reviewId} {
+        allow get: if isValidAppId(appId) &&
+          isValidId(reviewId) &&
+          (
+            isStaff() ||
+            isOwner(reviewId) ||
+            get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' ||
+            (isSignedIn() && get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid)
+          );
+
+        allow list: if isValidAppId(appId) &&
+          (
+            isStaff() ||
+            get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' ||
+            (isSignedIn() && get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid)
+          );
+
+        allow create: if isValidAppId(appId) &&
+          isValidId(reviewId) &&
+          isVerified() &&
+          isOwner(reviewId) &&
+          get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' &&
+          isValidReview(incoming(), appId, reviewId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidAppId(appId) &&
+          isValidId(reviewId) &&
+          isVerified() &&
+          isOwner(reviewId) &&
+          isValidReview(incoming(), appId, reviewId) &&
+          incoming().userId == existing().userId &&
+          incoming().appId == existing().appId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'rating', 'comment', 'userName', 'userPhoto', 'updatedAt'
+          ]);
+
+        allow delete: if isValidAppId(appId) && isValidId(reviewId) && (isOwner(reviewId) || isStaff());
+      }
+    }
+
+    // ---------------------------------------------------------
+    // Moderation Reports
+    // ---------------------------------------------------------
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && (
+        isStaff() ||
+        (resource != null && isSignedIn() && (
+          existing().reporterId == request.auth.uid ||
+          existing().appOwnerId == request.auth.uid
+        ))
+      );
+      allow list: if isStaff() || (
+        isSignedIn() && (
+          existing().reporterId == request.auth.uid ||
+          existing().appOwnerId == request.auth.uid
+        )
+      );
+      allow create: if isValidId(reportId) &&
+        isVerified() &&
+        isValidReport(incoming(), reportId) &&
+        incoming().reporterId == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().resolutionNote == '' &&
+        incoming().reviewedBy == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(reportId) &&
+        isStaff() &&
+        isValidReport(incoming(), reportId) &&
+        incoming().id == existing().id &&
+        incoming().appId == existing().appId &&
+        incoming().appTitle == existing().appTitle &&
+        incoming().appOwnerId == existing().appOwnerId &&
+        incoming().reporterId == existing().reporterId &&
+        incoming().reporterEmail == existing().reporterEmail &&
+        incoming().reason == existing().reason &&
+        incoming().details == existing().details &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'resolutionNote', 'reviewedBy', 'updatedAt'
+        ]);
+      allow delete: if isValidId(reportId) && isFullAdmin();
     }
 
     // ---------------------------------------------------------

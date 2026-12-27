@@ -2,7 +2,21 @@ export type AppCategory = 'apps' | 'tools' | 'games';
 
 export type Platform = 'Android' | 'Windows' | 'macOS' | 'Linux' | 'iOS' | 'Web';
 
-export type AppStatus = 'published' | 'draft';
+export type AppStatus = 'published' | 'draft' | 'pending_review' | 'unpublished';
+
+export type ReportReason =
+  | 'suspicious_behavior'
+  | 'misleading_info'
+  | 'broken_download'
+  | 'copyright_concern'
+  | 'abusive_review'
+  | 'other';
+
+export type ReportStatus = 'open' | 'reviewing' | 'changes_requested' | 'resolved' | 'dismissed';
+
+export type DeveloperStatus = 'pending' | 'approved' | 'rejected' | 'revoked';
+
+export type ThemePreference = 'light' | 'dark' | 'system';
 
 export const ALLOWED_PLATFORMS: Platform[] = [
   'Android',
@@ -31,11 +45,62 @@ export const APK_ARCHITECTURES = [
   'x86_64',
 ] as const;
 
+export const AGE_RATING_SYSTEMS = ['PEGI', 'ESRB', 'IARC'] as const;
+
+export const AGE_RATING_VALUES = [
+  '3',
+  '7',
+  '12',
+  '16',
+  '18',
+  'Everyone',
+  'Everyone 10+',
+  'Teen',
+  'Mature 17+',
+  'Unrated',
+] as const;
+
+export const REPORT_REASON_LABELS: Record<ReportReason, string> = {
+  suspicious_behavior: 'Suspicious behavior',
+  misleading_info: 'Misleading information',
+  broken_download: 'Broken download',
+  copyright_concern: 'Copyright concern',
+  abusive_review: 'Abusive review',
+  other: 'Other issue',
+};
+
+export const STORE_SECTIONS = [
+  'featured',
+  'suggested',
+  'apps',
+  'tools',
+  'games',
+  'recent',
+] as const;
+
+export type StoreSectionId = (typeof STORE_SECTIONS)[number];
+
 export const CATEGORY_LABELS: Record<AppCategory, string> = {
   apps: 'Apps',
   tools: 'Tools',
   games: 'Games',
 };
+
+export const APP_STATUS_LABELS: Record<AppStatus, string> = {
+  published: 'Published',
+  draft: 'Draft',
+  pending_review: 'Awaiting approval',
+  unpublished: 'Unpublished',
+};
+
+export const FEATURED_GRADIENT_PRESETS: { id: string; label: string; css: string }[] = [
+  { id: 'crimson', label: 'BuildShelf Crimson', css: 'from-[#9E1410] via-[#C62828] to-[#4A1111]' },
+  { id: 'midnight', label: 'Midnight Slate', css: 'from-[#0F172A] via-[#1E293B] to-[#334155]' },
+  { id: 'emerald', label: 'Emerald Grove', css: 'from-[#064E3B] via-[#047857] to-[#0F766E]' },
+  { id: 'ocean', label: 'Ocean Cobalt', css: 'from-[#1E3A8A] via-[#1D4ED8] to-[#0369A1]' },
+  { id: 'amber', label: 'Warm Sunset', css: 'from-[#7C2D12] via-[#B45309] to-[#92400E]' },
+  { id: 'violet', label: 'Plum Dusk', css: 'from-[#3B0764] via-[#6B21A8] to-[#4C1D95]' },
+];
 
 // Synchronized verbatim with firebase-blueprint.json & firestore.rules
 export const FIELD_LIMITS = {
@@ -57,6 +122,22 @@ export const FIELD_LIMITS = {
   minAndroidMax: 32,
   apkArchMax: 32,
   coverDataUrlMax: 140000,
+  ageRatingSystemMax: 24,
+  ageRatingValueMax: 24,
+  tagMax: 32,
+  tagsCountMax: 10,
+  screenshotsCountMax: 8,
+  reviewCommentMax: 1200,
+  reportDetailsMax: 1000,
+  noteMax: 500,
+  studioNameMax: 80,
+  bioMax: 800,
+  announcementMax: 240,
+  featuredGradientMax: 160,
+  featuredIdsMax: 12,
+  sectionOrderMax: 10,
+  categoriesMax: 10,
+  defaultTagsMax: 24,
 } as const;
 
 export const FIELD_PATTERNS = {
@@ -64,15 +145,15 @@ export const FIELD_PATTERNS = {
   version: /^[0-9a-zA-Z._+-]+$/,
   date: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/,
   sha256: /^$|^[a-fA-F0-9]{64}$/,
-  httpOrEmpty: /^$|^https?:\/\/[^\s]+$|^\/[a-zA-Z0-9_./-]+$/,
+  httpOrEmpty: /^$|^https?:\/\/[^\s]+$|^\.?\/[a-zA-Z0-9_./-]+$/,
   githubOrEmpty: /^$|^https:\/\/github\.com\/[^\s]+$/,
   packageName: /^$|^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/,
   emailId: /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/,
   safeCoverDataUrl: /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/,
 } as const;
 
-export const STORE_VERSION = '2.5.0';
-export const STORE_RELEASE_DATE = '2026-12-26';
+export const STORE_VERSION = '3.0.0';
+export const STORE_RELEASE_DATE = '2026-12-27';
 export const DIAMONDS_PER_DOWNLOAD = 25;
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'khaleddzbessnes1@gmail.com';
@@ -96,6 +177,9 @@ export interface StoreApp {
   githubRepoUrl: string;
   coverUrl: string;
   coverPreset: string;
+  featuredBgUrl?: string;
+  featuredGradient?: string;
+  featuredOrder?: number;
   sha256: string;
   featured: boolean;
   status: AppStatus;
@@ -104,6 +188,11 @@ export interface StoreApp {
   packageName?: string;
   minAndroid?: string;
   apkArch?: string;
+  ageRatingSystem?: string;
+  ageRatingValue?: string;
+  screenshots?: string[];
+  tags?: string[];
+  reviewNote?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
   isSamplePreview?: boolean;
@@ -122,6 +211,68 @@ export interface Release {
   ownerId: string;
   createdAt?: unknown;
 }
+
+export interface AppReview {
+  id: string;
+  appId: string;
+  userId: string;
+  userName: string;
+  userPhoto: string;
+  rating: number;
+  comment: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AppReport {
+  id: string;
+  appId: string;
+  appTitle: string;
+  appOwnerId: string;
+  reporterId: string;
+  reporterEmail: string;
+  reason: ReportReason;
+  details: string;
+  status: ReportStatus;
+  resolutionNote: string;
+  reviewedBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DeveloperProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  studioName: string;
+  contactEmail: string;
+  website: string;
+  bio: string;
+  status: DeveloperStatus;
+  adminNote: string;
+  reviewedBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface StoreConfig {
+  announcementEnabled: boolean;
+  announcementText: string;
+  featuredIds: string[];
+  sectionOrder: StoreSectionId[];
+  categories: AppCategory[];
+  defaultTags: string[];
+  updatedAt?: unknown;
+}
+
+export const DEFAULT_STORE_CONFIG: StoreConfig = {
+  announcementEnabled: false,
+  announcementText: '',
+  featuredIds: [],
+  sectionOrder: ['featured', 'suggested', 'apps', 'tools', 'games', 'recent'],
+  categories: ['apps', 'tools', 'games'],
+  defaultTags: ['offline', 'open-source', 'privacy', 'material-you', 'productivity', 'arcade', 'utilities', 'backup'],
+};
 
 export type StaffRole = 'admin' | 'moderator';
 
@@ -185,6 +336,9 @@ export interface AppFormInput {
   githubRepoUrl: string;
   coverUrl: string;
   coverPreset: string;
+  featuredBgUrl: string;
+  featuredGradient: string;
+  featuredOrder: number;
   sha256: string;
   featured: boolean;
   status: AppStatus;
@@ -192,6 +346,10 @@ export interface AppFormInput {
   packageName: string;
   minAndroid: string;
   apkArch: string;
+  ageRatingSystem: string;
+  ageRatingValue: string;
+  screenshots: string[];
+  tags: string[];
 }
 
 export interface DiamondSummary {
@@ -213,3 +371,62 @@ export interface DiamondClaim {
   amount: number;
   claimedAt?: unknown;
 }
+
+export type ManagedDownloadStatus =
+  | 'downloading'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface DownloadRecord {
+  id: string;
+  appId: string;
+  appTitle: string;
+  authorName: string;
+  version: string;
+  category: AppCategory;
+  packageName?: string;
+  coverUrl: string;
+  coverPreset: string;
+  fileName: string;
+  fileSizeLabel: string;
+  totalBytes: number;
+  downloadedBytes: number;
+  progress: number;
+  etaSeconds: number | null;
+  speedBps: number;
+  destinationFolder: string;
+  downloadUrl: string;
+  isApk: boolean;
+  isManifestFallback: boolean;
+  status: ManagedDownloadStatus;
+  error?: string;
+  startedAt: number;
+  completedAt?: number;
+  objectUrl?: string;
+  blobStored?: boolean;
+  isNewHighlight?: boolean;
+}
+
+export interface UserSettings {
+  theme: ThemePreference;
+  downloadFolderLabel: string;
+  askFolderPerDownload: boolean;
+  downloadNotifications: boolean;
+  updateNotifications: boolean;
+  autoUpdateCheck: boolean;
+  saveDownloadHistory: boolean;
+  anonymousUsageMetrics: boolean;
+}
+
+export const DEFAULT_USER_SETTINGS: UserSettings = {
+  theme: 'system',
+  downloadFolderLabel: 'Downloads/BuildShelf',
+  askFolderPerDownload: false,
+  downloadNotifications: true,
+  updateNotifications: true,
+  autoUpdateCheck: true,
+  saveDownloadHistory: true,
+  anonymousUsageMetrics: false,
+};

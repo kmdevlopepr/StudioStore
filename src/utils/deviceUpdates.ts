@@ -1,6 +1,6 @@
 import type { StoreApp } from '../types.ts';
 
-export type InstalledSource = 'download' | 'script' | 'manual';
+export type InstalledSource = 'download' | 'script' | 'manual' | 'native';
 
 export interface InstalledDeviceApp {
   packageName: string;

@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
+import { Package } from 'lucide-react';
 
-export const BRAND_ICON_SRC = '/assets/aistudio/file_00000000543091f4be1f8ba78135b8b9_4a550a3b.png';
-export const BRAND_SPLASH_SRC = '/assets/aistudio/file_00000000ac7891f4894e9a190f460c84_d77671f9.png';
-export const HEADER_LOGO_SRC = '/assets/aistudio/file_00000000407891f48a57169dc739bd7a_302ecd4b.png';
+const PUBLIC_BASE = (import.meta.env.BASE_URL || './').replace(/\/?$/, '/');
+
+export const BRAND_ICON_SRC = `${PUBLIC_BASE}assets/aistudio/file_00000000543091f4be1f8ba78135b8b9_4a550a3b.png`;
+export const BRAND_SPLASH_SRC = `${PUBLIC_BASE}assets/aistudio/file_00000000ac7891f4894e9a190f460c84_d77671f9.png`;
+export const HEADER_LOGO_SRC = `${PUBLIC_BASE}assets/aistudio/file_00000000407891f48a57169dc739bd7a_302ecd4b.png`;
 
 interface SplashScreenProps {
   onDone: () => void;
@@ -10,6 +13,7 @@ interface SplashScreenProps {
 
 export function SplashScreen({ onDone }: SplashScreenProps) {
   const [exiting, setExiting] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
 
   useEffect(() => {
     const exitTimer = window.setTimeout(() => setExiting(true), 950);
@@ -35,11 +39,18 @@ export function SplashScreen({ onDone }: SplashScreenProps) {
 
       <div className="relative flex flex-col items-center animate-splash-pop">
         <div className="w-44 h-44 sm:w-52 sm:h-52 flex items-center justify-center">
-          <img
-            src={BRAND_SPLASH_SRC}
-            alt="BuildShelf Android Store"
-            className="w-full h-full object-contain drop-shadow-[0_18px_36px_rgba(184,29,24,0.18)]"
-          />
+          {logoFailed ? (
+            <div className="w-28 h-28 rounded-[28%] bg-[var(--md-primary)] text-[var(--md-on-primary)] flex items-center justify-center shadow-[0_18px_36px_rgba(184,29,24,0.22)]">
+              <Package className="w-14 h-14" strokeWidth={1.9} />
+            </div>
+          ) : (
+            <img
+              src={BRAND_SPLASH_SRC}
+              alt="BuildShelf Android Store"
+              onError={() => setLogoFailed(true)}
+              className="w-full h-full object-contain drop-shadow-[0_18px_36px_rgba(184,29,24,0.18)]"
+            />
+          )}
         </div>
 
         <h1 className="mt-4 font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-[var(--md-on-surface)]">

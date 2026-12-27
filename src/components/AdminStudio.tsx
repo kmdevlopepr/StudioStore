@@ -3,12 +3,15 @@ import {
   AlertTriangle,
   BarChart3,
   CheckCircle2,
+  Code2,
   Database,
   Eye,
   EyeOff,
+  Flag,
   FolderPlus,
   LayoutGrid,
   Lock,
+  Palette,
   Pencil,
   Shield,
   ShieldCheck,
@@ -22,14 +25,17 @@ import {
 import type { User } from 'firebase/auth';
 import { getReadableErrorMessage } from '../firebase.ts';
 import {
+  APP_STATUS_LABELS,
   BOOTSTRAP_ADMIN_EMAIL,
   CATEGORY_LABELS,
+  DEFAULT_STORE_CONFIG,
   type AdminEmailRecord,
   type AdminRecord,
   type AppFormInput,
   type StaffAccess,
   type StaffRole,
   type StoreApp,
+  type StoreConfig,
 } from '../types.ts';
 import {
   addAdminEmailRecord,
@@ -52,14 +58,29 @@ import { AdminAppForm } from './AdminAppForm.tsx';
 import { AdminAnalyticsPanel } from './AdminAnalyticsPanel.tsx';
 import { GitHubSqlExportPanel } from './GitHubSqlExportPanel.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
+import {
+  DeveloperApprovalsTab,
+  ModerationQueueTab,
+  StorefrontCustomizerTab,
+} from './AdminGovernanceTabs.tsx';
 
-export type AdminTab = 'catalog' | 'upload' | 'analytics' | 'sql' | 'admins';
+export type AdminTab =
+  | 'catalog'
+  | 'upload'
+  | 'storefront'
+  | 'moderation'
+  | 'developers'
+  | 'analytics'
+  | 'sql'
+  | 'admins';
 
 interface AdminStudioProps {
   user: User;
   staffAccess: StaffAccess;
   apps: StoreApp[];
   hasCloudApps: boolean;
+  storeConfig?: StoreConfig;
+  onSaveStoreConfig?: (next: StoreConfig) => void;
   onRefresh: () => Promise<void>;
   onNotify: (message: string) => void;
   initialTab?: AdminTab;
@@ -73,6 +94,8 @@ export function AdminStudio({
   staffAccess,
   apps,
   hasCloudApps,
+  storeConfig,
+  onSaveStoreConfig,
   onRefresh,
   onNotify,
   initialTab = 'catalog',
@@ -383,6 +406,13 @@ export function AdminStudio({
   const sidebarItems: { id: AdminTab; label: string; icon: typeof LayoutGrid }[] = [
     { id: 'catalog', label: 'Catalog', icon: LayoutGrid },
     { id: 'upload', label: editingApp ? 'Edit App' : 'Upload App', icon: FolderPlus },
+    { id: 'moderation', label: 'Moderation', icon: Flag },
+    ...(staffAccess.isFullAdmin
+      ? [
+          { id: 'storefront' as AdminTab, label: 'Storefront', icon: Palette },
+          { id: 'developers' as AdminTab, label: 'Developers', icon: Code2 },
+        ]
+      : []),
     { id: 'analytics', label: 'Analytics', icon: BarChart3 },
     { id: 'sql', label: 'SQL & GitHub', icon: Database },
     ...(staffAccess.isFullAdmin
@@ -408,6 +438,13 @@ export function AdminStudio({
             </div>
             <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400 truncate">
               {user.email}
+            </p>
+            <p className="mt-1.5 inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]">
+              {staffAccess.isOwner
+                ? 'Full access'
+                : staffAccess.isFullAdmin
+                ? 'Admin access'
+                : 'Upload & edit access'}
             </p>
           </div>
 
@@ -594,17 +631,21 @@ export function AdminStudio({
                             <td className="py-3 px-4 font-mono tabular-nums text-slate-600 dark:text-zinc-400 whitespace-nowrap">
                               {app.fileSize}
                             </td>
-                            <td className="py-3 px-4 whitespace-nowrap capitalize">
+                            <td className="py-3 px-4 whitespace-nowrap">
                               <span
                                 className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
                                   app.isSamplePreview
                                     ? 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400'
                                     : app.status === 'published'
                                     ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                                    : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                    : app.status === 'pending_review'
+                                    ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                    : app.status === 'unpublished'
+                                    ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                                    : 'bg-slate-200 dark:bg-zinc-700 text-slate-700 dark:text-zinc-300'
                                 }`}
                               >
-                                {app.isSamplePreview ? 'Preview' : app.status}
+                                {app.isSamplePreview ? 'Preview' : APP_STATUS_LABELS[app.status]}
                               </span>
                             </td>
                             <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-zinc-300 whitespace-nowrap">
@@ -703,6 +744,32 @@ export function AdminStudio({
             />
           )}
 
+          {tab === 'moderation' && (
+            <ModerationQueueTab
+              apps={apps}
+              reviewerUid={user.uid}
+              onRefreshStore={onRefresh}
+              onNotify={onNotify}
+            />
+          )}
+
+          {tab === 'storefront' && staffAccess.isFullAdmin && (
+            <StorefrontCustomizerTab
+              apps={apps}
+              storeConfig={storeConfig || DEFAULT_STORE_CONFIG}
+              onSaveConfig={(next) => onSaveStoreConfig?.(next)}
+              onRefreshStore={onRefresh}
+              onNotify={onNotify}
+            />
+          )}
+
+          {tab === 'developers' && staffAccess.isFullAdmin && (
+            <DeveloperApprovalsTab
+              reviewerUid={user.uid}
+              onNotify={onNotify}
+            />
+          )}
+
           {tab === 'analytics' && (
             <AdminAnalyticsPanel apps={apps} hasCloudApps={hasCloudApps} />
           )}
@@ -755,8 +822,8 @@ export function AdminStudio({
                     aria-label="Role"
                     className="px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#0F1115] text-slate-900 dark:text-zinc-100 focus:border-[#D91E18] focus:outline-none"
                   >
-                    <option value="moderator">Moderator</option>
-                    <option value="admin">Administrator</option>
+                    <option value="moderator">Moderator — Upload &amp; Edit</option>
+                    <option value="admin">Administrator — Full Access</option>
                   </select>
                 </div>
 
@@ -853,8 +920,10 @@ export function AdminStudio({
                           <p className="text-sm font-medium text-slate-900 dark:text-zinc-100 truncate">
                             {member.email}
                           </p>
-                          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 capitalize">
-                            {member.role === 'admin' ? 'Administrator' : 'Moderator'}
+                          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                            {member.role === 'admin'
+                              ? 'Administrator — Full access'
+                              : 'Moderator — Upload & edit access'}
                           </p>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -887,7 +956,10 @@ export function AdminStudio({
                               {member.email}
                             </p>
                             <p className="text-xs font-mono text-slate-500 dark:text-zinc-400 mt-0.5 truncate">
-                              UID: {member.uid} · {role === 'admin' ? 'Administrator' : 'Moderator'}
+                              UID: {member.uid} ·{' '}
+                              {role === 'admin'
+                                ? 'Administrator — Full access'
+                                : 'Moderator — Upload & edit access'}
                             </p>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">

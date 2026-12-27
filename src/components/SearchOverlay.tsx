@@ -46,7 +46,7 @@ export function SearchOverlay({
   const base = filterCat === 'all' ? apps : apps.filter((a) => a.category === filterCat);
   const matches = trimmed
     ? base.filter((a) =>
-        `${a.title} ${a.tagline} ${a.packageName || ''} ${a.category} ${a.authorName}`
+        `${a.title} ${a.tagline} ${a.packageName || ''} ${a.category} ${a.authorName} ${(a.tags || []).join(' ')}`
           .toLowerCase()
           .includes(trimmed)
       )
@@ -87,7 +87,7 @@ export function SearchOverlay({
             type="search"
             value={query}
             onChange={(e) => onChangeQuery(e.target.value)}
-            placeholder="Search apps, games, tools, or packages"
+            placeholder="Search apps, developers, tags, or packages"
             className="flex-1 bg-transparent text-base text-[#111318] dark:text-white placeholder:text-slate-400 focus:outline-none"
           />
 
@@ -133,7 +133,7 @@ export function SearchOverlay({
         {/* Results */}
         <div className="flex-1 overflow-y-auto p-3 sm:p-4">
           <p className="px-2 pb-2 text-xs font-semibold text-slate-500 dark:text-zinc-400">
-            {trimmed ? 'Search results' : 'Popular'}
+            {trimmed ? `Results (${matches.length})` : 'Popular'}
           </p>
 
           {matches.length === 0 ? (
@@ -142,7 +142,7 @@ export function SearchOverlay({
                 No results for &ldquo;{query.trim()}&rdquo;
               </p>
               <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
-                Try searching by app name, category, or package ID.
+                Try searching by app name, developer, tag, or package ID.
               </p>
             </div>
           ) : (
@@ -176,7 +176,10 @@ export function SearchOverlay({
                     <p className="text-sm font-semibold text-[#111318] dark:text-white truncate">
                       {app.title}
                     </p>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] font-mono text-slate-500 dark:text-zinc-400">
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
+                      {app.authorName}
+                    </p>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono text-slate-500 dark:text-zinc-400">
                       <MetaItem kind="version" value={`v${app.currentVersion}`} />
                       <MetaItem kind="size" value={app.fileSize} />
                       <MetaItem kind="downloads" value={formatDownloads(app.downloadCount)} className="hidden sm:inline-flex" />

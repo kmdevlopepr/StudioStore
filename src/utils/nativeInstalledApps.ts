@@ -2,6 +2,9 @@ export interface BuildShelfNativeBridge {
   checkInstalledPackages?: (packageNamesJson: string) => string;
   scanInstalledPackages?: (packageNamesJson: string) => void;
   scanAllDeclaredPackages?: () => string;
+  getInstalledVersions?: (packageNamesJson: string) => string;
+  getInstalledVersion?: (packageName: string) => string;
+  openApp?: (packageName: string) => boolean;
 }
 
 declare global {
@@ -13,10 +16,12 @@ declare global {
 export const NATIVE_INSTALLED_APPS_EVENT = 'buildshelf:installed-apps';
 
 export type InstalledAppsMap = Record<string, boolean>;
+export type InstalledVersionsMap = Record<string, string>;
 
 const SAFE_PKG_REGEX = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/;
+const SAFE_VER_REGEX = /^[0-9][0-9a-zA-Z._+-]{0,31}$/;
 
-/** Normalize and validate an untrusted JSON map `{ packageName: boolean }` from the native bridge. */
+/** Normalize and validate an untrusted JSON map `{ packageName: boolean | { installed, version } }` from the native bridge. */
 export function normalizeInstalledAppsMap(raw: unknown): InstalledAppsMap {
   let obj: unknown = raw;
   if (typeof raw === 'string') {
@@ -32,7 +37,43 @@ export function normalizeInstalledAppsMap(raw: unknown): InstalledAppsMap {
   for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
     const pkg = key.trim().toLowerCase();
     if (!SAFE_PKG_REGEX.test(pkg)) continue;
-    if (typeof value === 'boolean') out[pkg] = value;
+    if (typeof value === 'boolean') {
+      out[pkg] = value;
+    } else if (value && typeof value === 'object') {
+      const entry = value as { installed?: unknown };
+      if (typeof entry.installed === 'boolean') out[pkg] = entry.installed;
+    }
+  }
+  return out;
+}
+
+/** Extract safe installed version strings from either `{ pkg: "1.2.3" }` or `{ pkg: { installed: true, version: "1.2.3" } }`. */
+export function normalizeInstalledVersionsMap(raw: unknown): InstalledVersionsMap {
+  let obj: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+
+  const out: InstalledVersionsMap = {};
+  for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
+    const pkg = key.trim().toLowerCase();
+    if (!SAFE_PKG_REGEX.test(pkg)) continue;
+    let ver = '';
+    if (typeof value === 'string') {
+      ver = value.trim();
+    } else if (value && typeof value === 'object') {
+      const entry = value as { version?: unknown; versionName?: unknown };
+      if (typeof entry.version === 'string') ver = entry.version.trim();
+      else if (typeof entry.versionName === 'string') ver = entry.versionName.trim();
+    }
+    if (ver && SAFE_VER_REGEX.test(ver)) {
+      out[pkg] = ver;
+    }
   }
   return out;
 }
@@ -45,19 +86,40 @@ export function hasNativeAppDetector(): boolean {
     bridge &&
       (typeof bridge.scanInstalledPackages === 'function' ||
         typeof bridge.checkInstalledPackages === 'function' ||
-        typeof bridge.scanAllDeclaredPackages === 'function')
+        typeof bridge.scanAllDeclaredPackages === 'function' ||
+        typeof bridge.getInstalledVersions === 'function' ||
+        typeof bridge.getInstalledVersion === 'function')
   );
 }
 
-/**
- * Ask the Android WebView bridge which of the given package names are installed.
- * Prefers the non-blocking async scan (results arrive on `NATIVE_INSTALLED_APPS_EVENT`),
- * falling back to synchronous `checkInstalledPackages` when only the sync method exists.
- */
-export function requestNativeInstalledApps(packageNames: string[]): InstalledAppsMap {
-  if (typeof window === 'undefined') return {};
+/** Ask the Android WebView bridge to open an installed package directly. */
+export function launchNativeApp(packageName: string): boolean {
+  if (typeof window === 'undefined') return false;
   const bridge = window.BuildShelfNative;
-  if (!bridge) return {};
+  if (!bridge || typeof bridge.openApp !== 'function') return false;
+  const pkg = packageName.trim().toLowerCase();
+  if (!SAFE_PKG_REGEX.test(pkg)) return false;
+  try {
+    return Boolean(bridge.openApp(pkg));
+  } catch {
+    return false;
+  }
+}
+
+export interface NativeScanResult {
+  installed: InstalledAppsMap;
+  versions: InstalledVersionsMap;
+}
+
+/**
+ * Ask the Android WebView bridge which packages are installed and (when supported) their versions.
+ * Prefers async events (`NATIVE_INSTALLED_APPS_EVENT`) while returning any immediate sync snapshot.
+ */
+export function requestNativeInstalledScan(packageNames: string[]): NativeScanResult {
+  const empty: NativeScanResult = { installed: {}, versions: {} };
+  if (typeof window === 'undefined') return empty;
+  const bridge = window.BuildShelfNative;
+  if (!bridge) return empty;
 
   const cleaned = Array.from(
     new Set(
@@ -67,23 +129,53 @@ export function requestNativeInstalledApps(packageNames: string[]): InstalledApp
     )
   ).slice(0, 200);
 
-  if (cleaned.length === 0) return {};
+  if (cleaned.length === 0) return empty;
 
   const payload = JSON.stringify(cleaned);
+  let installed: InstalledAppsMap = {};
+  let versions: InstalledVersionsMap = {};
 
-  // Return immediate sync snapshot when available, and trigger async scan if provided.
-  let syncMap: InstalledAppsMap = {};
   if (typeof bridge.checkInstalledPackages === 'function') {
     try {
-      syncMap = normalizeInstalledAppsMap(bridge.checkInstalledPackages(payload));
+      const raw = bridge.checkInstalledPackages(payload);
+      installed = { ...installed, ...normalizeInstalledAppsMap(raw) };
+      versions = { ...versions, ...normalizeInstalledVersionsMap(raw) };
     } catch {
-      syncMap = {};
+      // Ignore bridge errors outside wrapper origin
     }
   } else if (typeof bridge.scanAllDeclaredPackages === 'function') {
     try {
-      syncMap = normalizeInstalledAppsMap(bridge.scanAllDeclaredPackages());
+      const raw = bridge.scanAllDeclaredPackages();
+      installed = { ...installed, ...normalizeInstalledAppsMap(raw) };
+      versions = { ...versions, ...normalizeInstalledVersionsMap(raw) };
     } catch {
-      syncMap = {};
+      // Ignore
+    }
+  }
+
+  if (typeof bridge.getInstalledVersions === 'function') {
+    try {
+      const raw = bridge.getInstalledVersions(payload);
+      const verMap = normalizeInstalledVersionsMap(raw);
+      versions = { ...versions, ...verMap };
+      for (const pkg of Object.keys(verMap)) {
+        if (installed[pkg] === undefined) installed[pkg] = true;
+      }
+    } catch {
+      // Ignore
+    }
+  } else if (typeof bridge.getInstalledVersion === 'function') {
+    for (const pkg of cleaned) {
+      if (installed[pkg] === false) continue;
+      try {
+        const ver = bridge.getInstalledVersion(pkg)?.trim();
+        if (ver && SAFE_VER_REGEX.test(ver)) {
+          versions[pkg] = ver;
+          if (installed[pkg] === undefined) installed[pkg] = true;
+        }
+      } catch {
+        // Ignore single-package errors
+      }
     }
   }
 
@@ -91,9 +183,14 @@ export function requestNativeInstalledApps(packageNames: string[]): InstalledApp
     try {
       bridge.scanInstalledPackages(payload);
     } catch {
-      // Ignore bridge errors outside wrapper origin
+      // Ignore async bridge trigger errors
     }
   }
 
-  return syncMap;
+  return { installed, versions };
+}
+
+/** Backwards-compatible helper returning just the `{ packageName: boolean }` map. */
+export function requestNativeInstalledApps(packageNames: string[]): InstalledAppsMap {
+  return requestNativeInstalledScan(packageNames).installed;
 }

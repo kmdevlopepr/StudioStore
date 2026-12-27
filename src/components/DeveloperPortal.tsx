@@ -1,0 +1,575 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Code2,
+  Flag,
+  FolderPlus,
+  Pencil,
+  Send,
+  Tag,
+  XCircle,
+} from 'lucide-react';
+import {
+  APP_STATUS_LABELS,
+  CATEGORY_LABELS,
+  REPORT_REASON_LABELS,
+  type AppFormInput,
+  type AppReport,
+  type DeveloperProfile,
+  type StoreApp,
+} from '../types.ts';
+import {
+  fetchDeveloperApps,
+  fetchDeveloperReports,
+  publishNewRelease,
+  saveApp,
+  submitDeveloperProfile,
+} from '../services/storeService.ts';
+import { getReadableErrorMessage } from '../firebase.ts';
+import { AdminAppForm } from './AdminAppForm.tsx';
+import { AppIconTile } from './AppIconTile.tsx';
+
+interface DeveloperPortalProps {
+  user: User;
+  profile: DeveloperProfile | null;
+  onRefreshProfile: () => Promise<void>;
+  onRefreshStore: () => Promise<void>;
+  onNotify: (msg: string, type?: 'info' | 'success' | 'error') => void;
+}
+
+export function DeveloperPortal({
+  user,
+  profile,
+  onRefreshProfile,
+  onRefreshStore,
+  onNotify,
+}: DeveloperPortalProps) {
+  const [myApps, setMyApps] = useState<StoreApp[]>([]);
+  const [myReports, setMyReports] = useState<AppReport[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [editingApp, setEditingApp] = useState<StoreApp | null>(null);
+  const [creatingNew, setCreatingNew] = useState(false);
+  const [releaseApp, setReleaseApp] = useState<StoreApp | null>(null);
+
+  // Application Form
+  const [displayName, setDisplayName] = useState(
+    profile?.displayName || user.displayName || ''
+  );
+  const [studioName, setStudioName] = useState(profile?.studioName || '');
+  const [contactEmail, setContactEmail] = useState(
+    profile?.contactEmail || user.email || ''
+  );
+  const [website, setWebsite] = useState(profile?.website || '');
+  const [bio, setBio] = useState(profile?.bio || '');
+  const [submittingProfile, setSubmittingProfile] = useState(false);
+  const [profileError, setProfileError] = useState('');
+
+  // Quick Release Form
+  const [relVersion, setRelVersion] = useState('');
+  const [relNotes, setRelNotes] = useState('');
+  const [relUrl, setRelUrl] = useState('');
+  const [relSaving, setRelSaving] = useState(false);
+  const [relError, setRelError] = useState('');
+
+  const isApproved = profile?.status === 'approved';
+
+  const loadWorkspace = async () => {
+    if (!isApproved) return;
+    setLoading(true);
+    try {
+      const [appsList, reportsList] = await Promise.all([
+        fetchDeveloperApps(user.uid),
+        fetchDeveloperReports(user.uid),
+      ]);
+      setMyApps(appsList);
+      setMyReports(reportsList);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isApproved) {
+      loadWorkspace();
+    }
+  }, [isApproved, user.uid]);
+
+  useEffect(() => {
+    if (profile) {
+      setDisplayName(profile.displayName);
+      setStudioName(profile.studioName);
+      setContactEmail(profile.contactEmail);
+      setWebsite(profile.website);
+      setBio(profile.bio);
+    }
+  }, [profile]);
+
+  const handleApply = async (e: FormEvent) => {
+    e.preventDefault();
+    setProfileError('');
+    setSubmittingProfile(true);
+    try {
+      await submitDeveloperProfile(user, {
+        displayName,
+        studioName,
+        contactEmail,
+        website,
+        bio,
+      });
+      await onRefreshProfile();
+      onNotify('Developer application submitted for review.', 'success');
+    } catch (err) {
+      setProfileError(getReadableErrorMessage(err, 'Could not submit application.'));
+    } finally {
+      setSubmittingProfile(false);
+    }
+  };
+
+  const handleSaveDevApp = async (input: AppFormInput, isEditing: boolean) => {
+    await saveApp(input, user, isEditing, { isStaffWrite: false });
+    await loadWorkspace();
+    await onRefreshStore();
+    setCreatingNew(false);
+    setEditingApp(null);
+    onNotify(
+      input.status === 'pending_review'
+        ? `${input.title} submitted for admin approval.`
+        : `${input.title} saved as draft.`,
+      'success'
+    );
+  };
+
+  const handleReleaseSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!releaseApp) return;
+    setRelError('');
+    setRelSaving(true);
+    try {
+      await publishNewRelease(
+        releaseApp,
+        {
+          version: relVersion.trim(),
+          releaseDate: new Date().toISOString().slice(0, 10),
+          notes: relNotes.trim() || `Updated to v${relVersion.trim()}.`,
+          fileName: releaseApp.fileName,
+          fileSize: releaseApp.fileSize,
+          fileSizeBytes: releaseApp.fileSizeBytes,
+          downloadUrl: relUrl.trim() || releaseApp.downloadUrl,
+          sha256: releaseApp.sha256,
+        },
+        user
+      );
+      setReleaseApp(null);
+      await loadWorkspace();
+      onNotify(`Released v${relVersion.trim()} for ${releaseApp.title}.`, 'success');
+    } catch (err) {
+      setRelError(getReadableErrorMessage(err, 'Could not save release.'));
+    } finally {
+      setRelSaving(false);
+    }
+  };
+
+  // Not yet approved — show status & application form
+  if (!isApproved) {
+    return (
+      <div className="mx-auto max-w-2xl space-y-6 pb-12">
+        <div className="rounded-[24px] bg-[#F5F1F1] p-6 dark:bg-[#1B1D23]">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#FCE8E6] text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A80]">
+              <Code2 className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+                Developer Portal
+              </h1>
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                Publish your own Android apps on BuildShelf after account approval.
+              </p>
+            </div>
+          </div>
+
+          {profile?.status === 'pending' && (
+            <div className="mt-5 flex items-start gap-3 rounded-2xl bg-amber-50 p-4 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+              <Clock className="mt-0.5 h-5 w-5 shrink-0" />
+              <div>
+                <p className="font-bold">Application under review</p>
+                <p className="mt-0.5 text-xs">
+                  An administrator will review your studio profile ({profile.studioName}) and
+                  enable publishing access once approved.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {profile?.status === 'rejected' && (
+            <div className="mt-5 flex items-start gap-3 rounded-2xl bg-rose-50 p-4 text-sm text-rose-800 dark:bg-rose-950/30 dark:text-rose-200">
+              <XCircle className="mt-0.5 h-5 w-5 shrink-0" />
+              <div>
+                <p className="font-bold">Changes requested</p>
+                <p className="mt-0.5 text-xs">
+                  {profile.adminNote ||
+                    'Update your developer profile details below and resubmit for approval.'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {profile?.status === 'revoked' && (
+            <div className="mt-5 flex items-start gap-3 rounded-2xl bg-rose-50 p-4 text-sm text-rose-800 dark:bg-rose-950/30 dark:text-rose-200">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+              <div>
+                <p className="font-bold">Developer access revoked</p>
+                <p className="mt-0.5 text-xs">
+                  {profile.adminNote ||
+                    'Contact the store administrator if you believe this was a mistake.'}
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {profile?.status !== 'revoked' && (
+          <form
+            onSubmit={handleApply}
+            className="space-y-4 rounded-[24px] bg-[#F5F1F1] p-6 dark:bg-[#1B1D23]"
+          >
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              {profile ? 'Update developer profile' : 'Apply for developer access'}
+            </h2>
+            {profileError && (
+              <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+                {profileError}
+              </p>
+            )}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Your name *
+                </label>
+                <input
+                  required
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 dark:border-white/15 dark:bg-[#23262E] dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Studio / publisher name *
+                </label>
+                <input
+                  required
+                  value={studioName}
+                  onChange={(e) => setStudioName(e.target.value)}
+                  placeholder="e.g. Northline Tools"
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 dark:border-white/15 dark:bg-[#23262E] dark:text-white"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Support / contact email *
+                </label>
+                <input
+                  required
+                  type="email"
+                  value={contactEmail}
+                  onChange={(e) => setContactEmail(e.target.value)}
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 dark:border-white/15 dark:bg-[#23262E] dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Website or GitHub (optional)
+                </label>
+                <input
+                  type="url"
+                  value={website}
+                  onChange={(e) => setWebsite(e.target.value)}
+                  placeholder="https://..."
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 dark:border-white/15 dark:bg-[#23262E] dark:text-white"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                What apps do you plan to publish?
+              </label>
+              <textarea
+                rows={3}
+                maxLength={800}
+                value={bio}
+                onChange={(e) => setBio(e.target.value)}
+                placeholder="Tell admins briefly about your studio and Android releases."
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 dark:border-white/15 dark:bg-[#23262E] dark:text-white"
+              />
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={submittingProfile}
+                className="inline-flex h-11 items-center gap-2 rounded-full bg-[#D91E18] px-6 text-sm font-semibold text-white transition hover:bg-[#B81D18] disabled:opacity-60"
+              >
+                <Send className="h-4 w-4" />
+                {submittingProfile
+                  ? 'Submitting…'
+                  : profile?.status === 'pending'
+                  ? 'Save profile'
+                  : profile?.status === 'rejected'
+                  ? 'Resubmit application'
+                  : 'Request approval'}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    );
+  }
+
+  // Approved Developer Dashboard
+  if (creatingNew || editingApp) {
+    return (
+      <div className="pb-12">
+        <AdminAppForm
+          initialApp={editingApp}
+          onSubmit={handleSaveDevApp}
+          onCancel={() => {
+            setCreatingNew(false);
+            setEditingApp(null);
+          }}
+          defaultAuthor={profile.studioName || user.displayName || 'Developer'}
+          mode="developer"
+        />
+      </div>
+    );
+  }
+
+  const totalDownloads = myApps.reduce((sum, a) => sum + a.downloadCount, 0);
+
+  return (
+    <div className="space-y-6 pb-12">
+      <div className="flex flex-col gap-4 rounded-[24px] bg-[#F5F1F1] p-5 sm:flex-row sm:items-center sm:justify-between dark:bg-[#1B1D23]">
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+              {profile.studioName}
+            </h1>
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
+              <CheckCircle2 className="h-3 w-3" />
+              Approved
+            </span>
+          </div>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+            {myApps.length} {myApps.length === 1 ? 'listing' : 'listings'} ·{' '}
+            {totalDownloads.toLocaleString()} total downloads
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setCreatingNew(true)}
+          className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-[#D91E18] px-5 text-sm font-semibold text-white transition hover:bg-[#B81D18]"
+        >
+          <FolderPlus className="h-4 w-4" />
+          New app listing
+        </button>
+      </div>
+
+      {/* Own Apps */}
+      <section className="space-y-3">
+        <h2 className="px-1 text-sm font-bold text-slate-900 dark:text-white">Your apps</h2>
+        {loading ? (
+          <p className="px-1 text-sm text-slate-500">Loading your apps…</p>
+        ) : myApps.length === 0 ? (
+          <div className="rounded-[24px] bg-[#F5F1F1] px-6 py-12 text-center dark:bg-[#1B1D23]">
+            <p className="text-sm font-semibold text-slate-900 dark:text-white">
+              No apps submitted yet
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Create your first draft and submit it for admin review when ready.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {myApps.map((app) => (
+              <div
+                key={app.id}
+                className="flex flex-col gap-3 rounded-[22px] bg-[#F5F1F1] p-4 sm:flex-row sm:items-center sm:justify-between dark:bg-[#1B1D23]"
+              >
+                <div className="flex min-w-0 items-center gap-3.5">
+                  <AppIconTile
+                    title={app.title}
+                    category={app.category}
+                    coverUrl={app.coverUrl}
+                    coverPreset={app.coverPreset}
+                    sizeClass="w-12 h-12"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-bold text-slate-900 dark:text-white">
+                        {app.title}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                          app.status === 'published'
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                            : app.status === 'pending_review'
+                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                            : 'bg-slate-200 text-slate-700 dark:bg-white/10 dark:text-slate-300'
+                        }`}
+                      >
+                        {APP_STATUS_LABELS[app.status]}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {CATEGORY_LABELS[app.category]} · v{app.currentVersion} ·{' '}
+                      {app.downloadCount.toLocaleString()} downloads
+                    </p>
+                    {app.reviewNote && (
+                      <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                        Admin note: {app.reviewNote}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReleaseApp(app);
+                      setRelVersion('');
+                      setRelNotes('');
+                      setRelUrl(app.downloadUrl);
+                      setRelError('');
+                    }}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:bg-white/10 dark:text-white"
+                  >
+                    <Tag className="h-3.5 w-3.5" />
+                    New release
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingApp(app)}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D91E18] px-4 text-xs font-semibold text-white hover:bg-[#B81D18]"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Edit
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Reports concerning developer's apps */}
+      {myReports.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center gap-2 px-1">
+            <Flag className="h-4 w-4 text-amber-600" />
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              Reports on your apps
+            </h2>
+          </div>
+          <div className="space-y-2">
+            {myReports.map((rep) => (
+              <div
+                key={rep.id}
+                className="rounded-2xl bg-amber-50 p-4 text-xs dark:bg-amber-950/25"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {rep.appTitle} — {REPORT_REASON_LABELS[rep.reason]}
+                  </span>
+                  <span className="rounded-full bg-white/80 px-2 py-0.5 font-semibold uppercase text-amber-800 dark:bg-black/30 dark:text-amber-200">
+                    {rep.status.replace('_', ' ')}
+                  </span>
+                </div>
+                {rep.details && (
+                  <p className="mt-1 text-slate-700 dark:text-slate-300">{rep.details}</p>
+                )}
+                {rep.resolutionNote && (
+                  <p className="mt-1 font-medium text-amber-800 dark:text-amber-200">
+                    Moderator note: {rep.resolutionNote}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Quick Release Dialog */}
+      {releaseApp && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          onClick={() => setReleaseApp(null)}
+        >
+          <form
+            onSubmit={handleReleaseSubmit}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-4 rounded-[24px] bg-white p-6 shadow-2xl dark:bg-[#1B1D23]"
+          >
+            <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+              New release for {releaseApp.title}
+            </h3>
+            {relError && <p className="text-xs text-rose-600">{relError}</p>}
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
+                New version *
+              </label>
+              <input
+                required
+                value={relVersion}
+                onChange={(e) => setRelVersion(e.target.value)}
+                placeholder="e.g. 1.2.0"
+                className="h-10 w-full rounded-xl border border-slate-300 bg-transparent px-3 font-mono text-sm text-slate-900 dark:border-white/20 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
+                Download URL (optional override)
+              </label>
+              <input
+                value={relUrl}
+                onChange={(e) => setRelUrl(e.target.value)}
+                placeholder="https://..."
+                className="h-10 w-full rounded-xl border border-slate-300 bg-transparent px-3 font-mono text-xs text-slate-900 dark:border-white/20 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
+                Release notes
+              </label>
+              <textarea
+                rows={3}
+                value={relNotes}
+                onChange={(e) => setRelNotes(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-transparent px-3 py-2 text-sm text-slate-900 dark:border-white/20 dark:text-white"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReleaseApp(null)}
+                className="h-10 rounded-full px-4 text-sm font-semibold text-slate-600 dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={relSaving}
+                className="h-10 rounded-full bg-[#D91E18] px-5 text-sm font-semibold text-white hover:bg-[#B81D18] disabled:opacity-60"
+              >
+                {relSaving ? 'Saving…' : 'Push release'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

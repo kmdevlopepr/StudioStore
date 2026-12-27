@@ -1,0 +1,729 @@
+import { useEffect, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  CheckCircle2,
+  Code2,
+  Flag,
+  Megaphone,
+  Save,
+  Star,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
+import {
+  APP_STATUS_LABELS,
+  DEFAULT_STORE_CONFIG,
+  FEATURED_GRADIENT_PRESETS,
+  REPORT_REASON_LABELS,
+  type AppReport,
+  type AppReview,
+  type DeveloperProfile,
+  type ReportStatus,
+  type StoreApp,
+  type StoreConfig,
+  type StoreSectionId,
+} from '../types.ts';
+import {
+  deleteAppReview,
+  fetchAllDeveloperProfiles,
+  fetchAllReports,
+  fetchAppReviews,
+  resolveReport,
+  reviewDeveloperProfile,
+  saveStoreConfig,
+  setAppStatus,
+  updateAppFeatured,
+} from '../services/storeService.ts';
+import { AppIconTile } from './AppIconTile.tsx';
+
+const SECTION_LABELS: Record<StoreSectionId, string> = {
+  featured: 'Featured carousel banner',
+  suggested: 'Suggested for you',
+  apps: 'Everyday apps',
+  tools: 'Tools & utilities',
+  games: 'Recommended games',
+  recent: 'Recently updated',
+};
+
+export function StorefrontCustomizerTab({
+  apps,
+  storeConfig,
+  onSaveConfig,
+  onRefreshStore,
+  onNotify,
+}: {
+  apps: StoreApp[];
+  storeConfig: StoreConfig;
+  onSaveConfig: (next: StoreConfig) => void;
+  onRefreshStore: () => Promise<void>;
+  onNotify: (msg: string) => void;
+}) {
+  const [announcementEnabled, setAnnouncementEnabled] = useState(
+    storeConfig.announcementEnabled
+  );
+  const [announcementText, setAnnouncementText] = useState(storeConfig.announcementText);
+  const [sectionOrder, setSectionOrder] = useState<StoreSectionId[]>(
+    storeConfig.sectionOrder.length > 0
+      ? storeConfig.sectionOrder
+      : DEFAULT_STORE_CONFIG.sectionOrder
+  );
+  const [tagsDraft, setTagsDraft] = useState(storeConfig.defaultTags.join(', '));
+  const [saving, setSaving] = useState(false);
+
+  const liveApps = apps.filter((a) => !a.isSamplePreview);
+
+  const moveSection = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= sectionOrder.length) return;
+    const copy = [...sectionOrder];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(target, 0, moved);
+    setSectionOrder(copy);
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const next: StoreConfig = {
+        ...storeConfig,
+        announcementEnabled,
+        announcementText: announcementText.trim(),
+        sectionOrder,
+        defaultTags: tagsDraft
+          .split(',')
+          .map((t) => t.trim().toLowerCase())
+          .filter(Boolean),
+      };
+      await saveStoreConfig(next);
+      onSaveConfig(next);
+      onNotify('Storefront settings saved.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not save storefront settings.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleFeatured = async (app: StoreApp) => {
+    try {
+      await updateAppFeatured(app.id, !app.featured, app.featuredOrder ?? 0, app.featuredGradient);
+      await onRefreshStore();
+      onNotify(
+        app.featured ? `Removed ${app.title} from featured banner.` : `Featured ${app.title}.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update featured banner.');
+    }
+  };
+
+  const updateOrder = async (app: StoreApp, nextOrder: number, gradient?: string) => {
+    try {
+      await updateAppFeatured(app.id, app.featured, Math.max(0, nextOrder), gradient);
+      await onRefreshStore();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update banner order.');
+    }
+  };
+
+  return (
+    <div className="space-y-6 max-w-4xl">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display text-2xl font-bold text-[#111318] dark:text-white">
+            Storefront Customizer
+          </h2>
+          <p className="mt-1 text-sm text-slate-600 dark:text-zinc-400">
+            Configure announcements, home section order, featured banners, and default tags without
+            editing code.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={handleSave}
+          className="inline-flex h-10 items-center gap-2 rounded-full bg-[#D91E18] px-5 text-sm font-semibold text-white hover:bg-[#B31410] disabled:opacity-60"
+        >
+          <Save className="h-4 w-4" />
+          {saving ? 'Saving…' : 'Save storefront'}
+        </button>
+      </div>
+
+      {/* Store Announcement */}
+      <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#15181F]">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm font-bold text-[#111318] dark:text-white">
+            <Megaphone className="h-4 w-4 text-[#D91E18]" />
+            Store Announcement Banner
+          </div>
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700 dark:text-zinc-300">
+            <input
+              type="checkbox"
+              checked={announcementEnabled}
+              onChange={(e) => setAnnouncementEnabled(e.target.checked)}
+              className="h-4 w-4 rounded text-[#D91E18]"
+            />
+            Visible on home
+          </label>
+        </div>
+        <input
+          value={announcementText}
+          onChange={(e) => setAnnouncementText(e.target.value)}
+          maxLength={240}
+          placeholder="e.g. New winter APK releases verified and ready to install."
+          className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 dark:border-zinc-700 dark:bg-[#0F1115] dark:text-white"
+        />
+      </section>
+
+      {/* Section Order */}
+      <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#15181F]">
+        <h3 className="text-sm font-bold text-[#111318] dark:text-white">Home Section Order</h3>
+        <div className="space-y-2">
+          {sectionOrder.map((sec, idx) => (
+            <div
+              key={sec}
+              className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5 dark:bg-[#0F1115]"
+            >
+              <span className="text-sm font-medium text-slate-800 dark:text-zinc-200">
+                {idx + 1}. {SECTION_LABELS[sec]}
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={idx === 0}
+                  onClick={() => moveSection(idx, -1)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-zinc-800"
+                  aria-label="Move section up"
+                >
+                  <ArrowUp className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  disabled={idx === sectionOrder.length - 1}
+                  onClick={() => moveSection(idx, 1)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full hover:bg-slate-200 disabled:opacity-30 dark:hover:bg-zinc-800"
+                  aria-label="Move section down"
+                >
+                  <ArrowDown className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Featured Carousel Apps & Order */}
+      <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#15181F]">
+        <h3 className="text-sm font-bold text-[#111318] dark:text-white">
+          Featured Banner Selection &amp; Order
+        </h3>
+        {liveApps.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            Import or publish live apps to customize featured carousel banners.
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-zinc-800">
+            {liveApps.map((app) => (
+              <div
+                key={app.id}
+                className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <AppIconTile
+                    title={app.title}
+                    category={app.category}
+                    coverUrl={app.coverUrl}
+                    coverPreset={app.coverPreset}
+                    sizeClass="w-10 h-10"
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                      {app.title}
+                    </p>
+                    <p className="text-xs text-slate-500">{APP_STATUS_LABELS[app.status]}</p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {app.featured && (
+                    <>
+                      <select
+                        value={app.featuredGradient || FEATURED_GRADIENT_PRESETS[0].css}
+                        onChange={(e) =>
+                          updateOrder(app, app.featuredOrder ?? 0, e.target.value)
+                        }
+                        className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-[#0F1115]"
+                      >
+                        {FEATURED_GRADIENT_PRESETS.map((g) => (
+                          <option key={g.id} value={g.css}>
+                            {g.label}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min={0}
+                        max={999}
+                        defaultValue={app.featuredOrder ?? 0}
+                        onBlur={(e) =>
+                          updateOrder(app, Number(e.target.value) || 0, app.featuredGradient)
+                        }
+                        title="Order (lower shows first)"
+                        className="h-8 w-14 rounded-lg border border-slate-200 bg-white px-2 text-xs font-mono dark:border-zinc-700 dark:bg-[#0F1115]"
+                      />
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => toggleFeatured(app)}
+                    className={`h-8 rounded-full px-3.5 text-xs font-semibold ${
+                      app.featured
+                        ? 'bg-[#D91E18] text-white'
+                        : 'bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-200'
+                    }`}
+                  >
+                    {app.featured ? 'Featured' : 'Feature'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Default Tags */}
+      <section className="space-y-2 rounded-2xl border border-slate-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#15181F]">
+        <h3 className="text-sm font-bold text-[#111318] dark:text-white">
+          Default Discovery Tags
+        </h3>
+        <input
+          value={tagsDraft}
+          onChange={(e) => setTagsDraft(e.target.value)}
+          placeholder="offline, open-source, privacy, arcade"
+          className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-mono text-slate-900 dark:border-zinc-700 dark:bg-[#0F1115] dark:text-white"
+        />
+        <p className="text-[11px] text-slate-500">Comma-separated tags suggested across the store.</p>
+      </section>
+    </div>
+  );
+}
+
+export function DeveloperApprovalsTab({
+  reviewerUid,
+  onNotify,
+}: {
+  reviewerUid: string;
+  onNotify: (msg: string) => void;
+}) {
+  const [profiles, setProfiles] = useState<DeveloperProfile[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const list = await fetchAllDeveloperProfiles();
+      setProfiles(list);
+    } catch {
+      setProfiles([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const act = async (uid: string, status: DeveloperProfile['status'], name: string) => {
+    try {
+      await reviewDeveloperProfile(uid, status, notes[uid] || '', reviewerUid);
+      await load();
+      onNotify(`${name} marked as ${status}.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update developer status.');
+    }
+  };
+
+  return (
+    <div className="space-y-5 max-w-4xl">
+      <div>
+        <h2 className="font-display text-2xl font-bold text-[#111318] dark:text-white">
+          Developer Requests
+        </h2>
+        <p className="mt-1 text-sm text-slate-600 dark:text-zinc-400">
+          Approve, reject, or revoke developer publishing accounts. Approved developers can only
+          edit their own listings and submit them for review.
+        </p>
+      </div>
+
+      {loading ? (
+        <p className="text-sm text-slate-500">Loading developer requests…</p>
+      ) : profiles.length === 0 ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-zinc-800 dark:bg-[#15181F]">
+          <Code2 className="mx-auto h-7 w-7 text-slate-400" />
+          <p className="mt-2 text-sm font-semibold text-slate-800 dark:text-zinc-200">
+            No developer applications yet
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {profiles.map((dev) => (
+            <div
+              key={dev.uid}
+              className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#15181F]"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <p className="text-sm font-bold text-slate-900 dark:text-white">
+                    {dev.studioName}{' '}
+                    <span className="font-normal text-slate-500">({dev.displayName})</span>
+                  </p>
+                  <p className="text-xs text-slate-500">{dev.email} · Contact: {dev.contactEmail}</p>
+                  {dev.website && (
+                    <p className="text-xs font-mono text-[#B81D18] dark:text-[#FF8A80]">
+                      {dev.website}
+                    </p>
+                  )}
+                </div>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold uppercase ${
+                    dev.status === 'approved'
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                      : dev.status === 'pending'
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                      : 'bg-rose-100 text-rose-800 dark:bg-rose-950/50 dark:text-rose-300'
+                  }`}
+                >
+                  {dev.status}
+                </span>
+              </div>
+              {dev.bio && <p className="text-xs text-slate-600 dark:text-zinc-400">{dev.bio}</p>}
+              <input
+                value={notes[dev.uid] ?? dev.adminNote}
+                onChange={(e) => setNotes((prev) => ({ ...prev, [dev.uid]: e.target.value }))}
+                placeholder="Optional note to developer..."
+                className="h-9 w-full rounded-xl border border-slate-200 bg-transparent px-3 text-xs dark:border-zinc-700"
+              />
+              <div className="flex flex-wrap gap-2">
+                {dev.status !== 'approved' && (
+                  <button
+                    type="button"
+                    onClick={() => act(dev.uid, 'approved', dev.studioName)}
+                    className="inline-flex h-8 items-center gap-1 rounded-full bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Approve
+                  </button>
+                )}
+                {dev.status === 'pending' && (
+                  <button
+                    type="button"
+                    onClick={() => act(dev.uid, 'rejected', dev.studioName)}
+                    className="inline-flex h-8 items-center gap-1 rounded-full bg-amber-600 px-3.5 text-xs font-semibold text-white hover:bg-amber-700"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    Reject
+                  </button>
+                )}
+                {dev.status === 'approved' && (
+                  <button
+                    type="button"
+                    onClick={() => act(dev.uid, 'revoked', dev.studioName)}
+                    className="inline-flex h-8 items-center gap-1 rounded-full bg-rose-600 px-3.5 text-xs font-semibold text-white hover:bg-rose-700"
+                  >
+                    Revoke access
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ModerationQueueTab({
+  apps,
+  reviewerUid,
+  onRefreshStore,
+  onNotify,
+}: {
+  apps: StoreApp[];
+  reviewerUid: string;
+  onRefreshStore: () => Promise<void>;
+  onNotify: (msg: string) => void;
+}) {
+  const [reports, setReports] = useState<AppReport[]>([]);
+  const [loadingReports, setLoadingReports] = useState(true);
+  const [reviewNoteMap, setReviewNoteMap] = useState<Record<string, string>>({});
+  const [selectedReviewAppId, setSelectedReviewAppId] = useState<string>('');
+  const [appReviews, setAppReviews] = useState<AppReview[]>([]);
+  const [loadingReviews, setLoadingReviews] = useState(false);
+
+  const pendingApps = apps.filter(
+    (a) => !a.isSamplePreview && a.status === 'pending_review'
+  );
+  const liveApps = apps.filter((a) => !a.isSamplePreview);
+
+  const loadReports = async () => {
+    setLoadingReports(true);
+    try {
+      const list = await fetchAllReports();
+      setReports(list);
+    } catch {
+      setReports([]);
+    } finally {
+      setLoadingReports(false);
+    }
+  };
+
+  useEffect(() => {
+    loadReports();
+  }, []);
+
+  useEffect(() => {
+    if (!selectedReviewAppId) {
+      setAppReviews([]);
+      return;
+    }
+    setLoadingReviews(true);
+    fetchAppReviews(selectedReviewAppId)
+      .then(setAppReviews)
+      .finally(() => setLoadingReviews(false));
+  }, [selectedReviewAppId]);
+
+  const handleReportAction = async (
+    rep: AppReport,
+    status: ReportStatus,
+    alsoUnpublish?: boolean
+  ) => {
+    try {
+      await resolveReport(rep.id, status, reviewNoteMap[rep.id] || '', reviewerUid);
+      if (alsoUnpublish) {
+        await setAppStatus(
+          rep.appId,
+          'unpublished',
+          reviewNoteMap[rep.id] || 'Unpublished following moderation report.'
+        );
+        await onRefreshStore();
+      }
+      await loadReports();
+      onNotify(
+        alsoUnpublish
+          ? `Unpublished ${rep.appTitle} and updated report.`
+          : `Report marked as ${status.replace('_', ' ')}.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update report.');
+    }
+  };
+
+  const handleAppApproval = async (
+    app: StoreApp,
+    nextStatus: 'published' | 'draft' | 'unpublished'
+  ) => {
+    try {
+      await setAppStatus(app.id, nextStatus, reviewNoteMap[app.id] || '');
+      await onRefreshStore();
+      onNotify(`${app.title} is now ${APP_STATUS_LABELS[nextStatus]}.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update listing status.');
+    }
+  };
+
+  return (
+    <div className="space-y-6 max-w-4xl">
+      <div>
+        <h2 className="font-display text-2xl font-bold text-[#111318] dark:text-white">
+          Moderation &amp; Approvals
+        </h2>
+        <p className="mt-1 text-sm text-slate-600 dark:text-zinc-400">
+          Review pending app submissions, user reports, and public reviews.
+        </p>
+      </div>
+
+      {/* Pending App Approvals */}
+      <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#15181F]">
+        <h3 className="text-sm font-bold text-[#111318] dark:text-white">
+          Awaiting Approval ({pendingApps.length})
+        </h3>
+        {pendingApps.length === 0 ? (
+          <p className="text-xs text-slate-500">No listings currently waiting for approval.</p>
+        ) : (
+          <div className="space-y-3">
+            {pendingApps.map((app) => (
+              <div
+                key={app.id}
+                className="space-y-2.5 rounded-xl bg-slate-50 p-4 dark:bg-[#0F1115]"
+              >
+                <div className="flex items-center gap-3">
+                  <AppIconTile
+                    title={app.title}
+                    category={app.category}
+                    coverUrl={app.coverUrl}
+                    coverPreset={app.coverPreset}
+                    sizeClass="w-10 h-10"
+                  />
+                  <div>
+                    <p className="text-sm font-bold text-slate-900 dark:text-white">
+                      {app.title} v{app.currentVersion}
+                    </p>
+                    <p className="text-xs text-slate-500">{app.authorName}</p>
+                  </div>
+                </div>
+                <input
+                  value={reviewNoteMap[app.id] || ''}
+                  onChange={(e) =>
+                    setReviewNoteMap((prev) => ({ ...prev, [app.id]: e.target.value }))
+                  }
+                  placeholder="Optional feedback note..."
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs dark:border-zinc-700 dark:bg-[#15181F]"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleAppApproval(app, 'published')}
+                    className="h-8 rounded-full bg-emerald-600 px-3.5 text-xs font-semibold text-white"
+                  >
+                    Approve &amp; publish
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAppApproval(app, 'draft')}
+                    className="h-8 rounded-full bg-amber-600 px-3.5 text-xs font-semibold text-white"
+                  >
+                    Request changes
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* User Reports */}
+      <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#15181F]">
+        <div className="flex items-center gap-2 text-sm font-bold text-[#111318] dark:text-white">
+          <Flag className="h-4 w-4 text-[#D91E18]" />
+          User Reports ({reports.length})
+        </div>
+        {loadingReports ? (
+          <p className="text-xs text-slate-500">Loading reports…</p>
+        ) : reports.length === 0 ? (
+          <p className="text-xs text-slate-500">No reports in the moderation queue.</p>
+        ) : (
+          <div className="space-y-3">
+            {reports.map((rep) => (
+              <div
+                key={rep.id}
+                className="space-y-2.5 rounded-xl bg-slate-50 p-4 dark:bg-[#0F1115]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-slate-900 dark:text-white">
+                    {rep.appTitle} — {REPORT_REASON_LABELS[rep.reason]}
+                  </span>
+                  <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10.5px] font-semibold uppercase text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                    {rep.status.replace('_', ' ')}
+                  </span>
+                </div>
+                {rep.details && (
+                  <p className="text-xs text-slate-600 dark:text-zinc-300">{rep.details}</p>
+                )}
+                <p className="text-[11px] text-slate-500">Reported by {rep.reporterEmail || 'User'}</p>
+                <input
+                  value={reviewNoteMap[rep.id] ?? rep.resolutionNote}
+                  onChange={(e) =>
+                    setReviewNoteMap((prev) => ({ ...prev, [rep.id]: e.target.value }))
+                  }
+                  placeholder="Resolution note..."
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs dark:border-zinc-700 dark:bg-[#15181F]"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleReportAction(rep, 'changes_requested')}
+                    className="h-8 rounded-full bg-amber-600 px-3 text-xs font-semibold text-white"
+                  >
+                    Request changes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleReportAction(rep, 'resolved', true)}
+                    className="h-8 rounded-full bg-rose-600 px-3 text-xs font-semibold text-white"
+                  >
+                    Unpublish app
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleReportAction(rep, 'dismissed')}
+                    className="h-8 rounded-full bg-slate-200 px-3 text-xs font-semibold text-slate-800 dark:bg-zinc-800 dark:text-zinc-200"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Review Moderation */}
+      <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#15181F]">
+        <h3 className="text-sm font-bold text-[#111318] dark:text-white">Review Moderation</h3>
+        <select
+          value={selectedReviewAppId}
+          onChange={(e) => setSelectedReviewAppId(e.target.value)}
+          className="h-10 w-full max-w-sm rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-zinc-700 dark:bg-[#0F1115]"
+        >
+          <option value="">Select a live app to moderate reviews…</option>
+          {liveApps.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.title}
+            </option>
+          ))}
+        </select>
+        {loadingReviews ? (
+          <p className="text-xs text-slate-500">Loading reviews…</p>
+        ) : selectedReviewAppId && appReviews.length === 0 ? (
+          <p className="text-xs text-slate-500">No reviews posted for this app yet.</p>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-zinc-800">
+            {appReviews.map((r) => (
+              <div key={r.id} className="flex items-start justify-between gap-3 py-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+                    <span>{r.userName}</span>
+                    <span className="inline-flex items-center gap-0.5 text-amber-500">
+                      <Star className="h-3 w-3" fill="currentColor" />
+                      {r.rating}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-zinc-400">
+                    {r.comment || '(Rating only)'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await deleteAppReview(r.appId, r.userId);
+                      setAppReviews((prev) => prev.filter((item) => item.id !== r.id));
+                      onNotify('Review removed.');
+                    } catch (err) {
+                      onNotify(err instanceof Error ? err.message : 'Could not delete review.');
+                    }
+                  }}
+                  aria-label="Delete review"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-500 hover:bg-rose-50 hover:text-rose-700"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

@@ -17,6 +17,10 @@ interface Translations {
   games: string;
   tools: string;
   updates: string;
+  downloads: string;
+  settings: string;
+  developer: string;
+  developerPortal: string;
   admin: string;
   adminPanel: string;
   forYou: string;
@@ -28,6 +32,7 @@ interface Translations {
   searchApps: string;
   lightMode: string;
   darkMode: string;
+  systemTheme: string;
   signInGoogle: string;
   signOut: string;
   myLibrary: string;
@@ -52,6 +57,7 @@ interface Translations {
   versionHistory: string;
   aboutThis: string;
   close: string;
+  back: string;
   editorsChoice: string;
   suggestedForYou: string;
   everydayApps: string;
@@ -73,6 +79,52 @@ interface Translations {
   downloadsRewarded: string;
   nextTier: string;
   library: string;
+  activeDownloads: string;
+  completedDownloads: string;
+  noDownloadsTitle: string;
+  noDownloadsBody: string;
+  justNow: string;
+  today: string;
+  yesterday: string;
+  lastWeek: string;
+  older: string;
+  pause: string;
+  resume: string;
+  cancel: string;
+  remove: string;
+  viewLocation: string;
+  defaultFolder: string;
+  changeFolder: string;
+  ratingsAndReviews: string;
+  writeReview: string;
+  editReview: string;
+  deleteReview: string;
+  reportApp: string;
+  relatedApps: string;
+  tags: string;
+  ageRating: string;
+  completedCount: string;
+  noReviewsYet: string;
+  signInToReview: string;
+  signInToReport: string;
+  storeSettings: string;
+  appearance: string;
+  languageSection: string;
+  downloadPreferences: string;
+  notificationsSection: string;
+  privacySection: string;
+  accountSection: string;
+  reportReview: string;
+  screenshots: string;
+  promotionalPreview: string;
+  appsCount: string;
+  detectionUnavailableTitle: string;
+  detectionUnavailableBody: string;
+  reviewsLoadError: string;
+  refreshStatus: string;
+  installedOnDevice: string;
+  upToDate: string;
+  updateAvailable: string;
 }
 
 const EN: Translations = {
@@ -81,6 +133,10 @@ const EN: Translations = {
   games: 'Games',
   tools: 'Tools',
   updates: 'Updates',
+  downloads: 'Downloads',
+  settings: 'Settings',
+  developer: 'Developer',
+  developerPortal: 'Developer Portal',
   admin: 'Admin',
   adminPanel: 'Admin Panel',
   forYou: 'For you',
@@ -90,11 +146,12 @@ const EN: Translations = {
   newestUpdates: 'Newest updates',
   smallestSize: 'Smallest size',
   searchApps: 'Search apps',
-  lightMode: 'Light mode',
-  darkMode: 'Dark mode',
+  lightMode: 'Light',
+  darkMode: 'Dark',
+  systemTheme: 'System',
   signInGoogle: 'Sign in with Google',
   signOut: 'Sign out',
-  myLibrary: 'My library & downloads',
+  myLibrary: 'My library & diamonds',
   storeVersion: 'Store version',
   languageLabel: 'العربية',
   offlineBanner: 'You are currently offline',
@@ -106,7 +163,7 @@ const EN: Translations = {
   install: 'Install',
   open: 'Open',
   update: 'Update',
-  get: 'Get',
+  get: 'Download',
   latest: 'Latest',
   saved: 'Saved',
   save: 'Save',
@@ -114,9 +171,10 @@ const EN: Translations = {
   appInfo: 'App info',
   whatsNew: "What's new",
   versionHistory: 'Version history',
-  aboutThis: 'About',
+  aboutThis: 'About this app',
   close: 'Close',
-  editorsChoice: "Editors' Choice",
+  back: 'Back',
+  editorsChoice: 'Featured',
   suggestedForYou: 'Suggested for you',
   everydayApps: 'Everyday apps',
   toolsAndUtilities: 'Tools & utilities',
@@ -137,6 +195,53 @@ const EN: Translations = {
   downloadsRewarded: 'Apps rewarded',
   nextTier: 'Next rank',
   library: 'Library & Diamonds',
+  activeDownloads: 'Active downloads',
+  completedDownloads: 'Completed files',
+  noDownloadsTitle: 'No downloads yet',
+  noDownloadsBody: 'Files and APKs you download through BuildShelf will appear here.',
+  justNow: 'Just now',
+  today: 'Today',
+  yesterday: 'Yesterday',
+  lastWeek: 'Last week',
+  older: 'Older',
+  pause: 'Pause',
+  resume: 'Resume',
+  cancel: 'Cancel',
+  remove: 'Remove',
+  viewLocation: 'Location',
+  defaultFolder: 'Default download folder',
+  changeFolder: 'Change',
+  ratingsAndReviews: 'Ratings & reviews',
+  writeReview: 'Write a review',
+  editReview: 'Edit your review',
+  deleteReview: 'Delete',
+  reportApp: 'Report app',
+  relatedApps: 'Related apps',
+  tags: 'Tags',
+  ageRating: 'Age rating',
+  completedCount: 'completed downloads',
+  noReviewsYet: 'No reviews yet. Be the first to rate this app.',
+  signInToReview: 'Sign in with Google to rate and review apps.',
+  signInToReport: 'Sign in with Google to submit a report.',
+  storeSettings: 'Settings',
+  appearance: 'Appearance',
+  languageSection: 'Language',
+  downloadPreferences: 'Downloads & storage',
+  notificationsSection: 'Notifications & updates',
+  privacySection: 'Privacy',
+  accountSection: 'Account',
+  reportReview: 'Report review',
+  screenshots: 'Screenshots',
+  promotionalPreview: 'Preview',
+  appsCount: 'apps',
+  detectionUnavailableTitle: 'Automatic detection unavailable in browser',
+  detectionUnavailableBody:
+    'Open BuildShelf in the Android app to automatically detect installed apps and compare their versions against the latest releases.',
+  reviewsLoadError: 'Could not load reviews right now. Check your connection and try again.',
+  refreshStatus: 'Refresh status',
+  installedOnDevice: 'Installed on this device',
+  upToDate: 'Up to date',
+  updateAvailable: 'Update available',
 };
 
 const AR: Translations = {
@@ -145,6 +250,10 @@ const AR: Translations = {
   games: 'الألعاب',
   tools: 'الأدوات',
   updates: 'التحديثات',
+  downloads: 'التنزيلات',
+  settings: 'الإعدادات',
+  developer: 'المطورون',
+  developerPortal: 'بوابة المطورين',
   admin: 'الإدارة',
   adminPanel: 'لوحة الإدارة',
   forYou: 'مقترح لك',
@@ -154,11 +263,12 @@ const AR: Translations = {
   newestUpdates: 'أحدث التحديثات',
   smallestSize: 'الأصغر حجمًا',
   searchApps: 'ابحث عن التطبيقات',
-  lightMode: 'الوضع الفاتح',
-  darkMode: 'الوضع الداكن',
+  lightMode: 'فاتح',
+  darkMode: 'داكن',
+  systemTheme: 'النظام',
   signInGoogle: 'تسجيل الدخول عبر Google',
   signOut: 'تسجيل الخروج',
-  myLibrary: 'مكتبتي وتنزيلاتي',
+  myLibrary: 'مكتبتي والألماس',
   storeVersion: 'إصدار المتجر',
   languageLabel: 'English',
   offlineBanner: 'أنت غير متصل بالإنترنت حاليًا',
@@ -178,9 +288,10 @@ const AR: Translations = {
   appInfo: 'معلومات التطبيق',
   whatsNew: 'ما الجديد',
   versionHistory: 'سجل الإصدارات',
-  aboutThis: 'حول التطبيق',
+  aboutThis: 'حول هذا التطبيق',
   close: 'إغلاق',
-  editorsChoice: 'اختيار المحررين',
+  back: 'رجوع',
+  editorsChoice: 'مميز',
   suggestedForYou: 'مقترح لك',
   everydayApps: 'تطبيقات يومية',
   toolsAndUtilities: 'أدوات مساعدة',
@@ -201,6 +312,53 @@ const AR: Translations = {
   downloadsRewarded: 'تطبيقات مُكافأة',
   nextTier: 'المرتبة التالية',
   library: 'المكتبة والألماس',
+  activeDownloads: 'التنزيلات النشطة',
+  completedDownloads: 'الملفات المكتملة',
+  noDownloadsTitle: 'لا توجد تنزيلات بعد',
+  noDownloadsBody: 'ستظهر الملفات وملفات APK التي تنزلها عبر BuildShelf هنا.',
+  justNow: 'الآن',
+  today: 'اليوم',
+  yesterday: 'أمس',
+  lastWeek: 'الأسبوع الماضي',
+  older: 'أقدم',
+  pause: 'إيقاف مؤقت',
+  resume: 'استئناف',
+  cancel: 'إلغاء',
+  remove: 'إزالة',
+  viewLocation: 'الموقع',
+  defaultFolder: 'مجلد التنزيل الافتراضي',
+  changeFolder: 'تغيير',
+  ratingsAndReviews: 'التقييمات والمراجعات',
+  writeReview: 'اكتب مراجعة',
+  editReview: 'عدّل مراجعتك',
+  deleteReview: 'حذف',
+  reportApp: 'الإبلاغ عن التطبيق',
+  relatedApps: 'تطبيقات مشابهة',
+  tags: 'الوسوم',
+  ageRating: 'التقييم العمري',
+  completedCount: 'تنزيل مكتمل',
+  noReviewsYet: 'لا توجد مراجعات بعد. كن أول من يقيّم هذا التطبيق.',
+  signInToReview: 'سجّل الدخول عبر Google لتقييم التطبيقات.',
+  signInToReport: 'سجّل الدخول عبر Google لإرسال بلاغ.',
+  storeSettings: 'الإعدادات',
+  appearance: 'المظهر',
+  languageSection: 'اللغة',
+  downloadPreferences: 'التنزيلات والتخزين',
+  notificationsSection: 'الإشعارات والتحديثات',
+  privacySection: 'الخصوصية',
+  accountSection: 'الحساب',
+  reportReview: 'الإبلاغ عن المراجعة',
+  screenshots: 'لقطات الشاشة',
+  promotionalPreview: 'معاينة',
+  appsCount: 'تطبيقات',
+  detectionUnavailableTitle: 'الكشف التلقائي غير متوفر في المتصفح',
+  detectionUnavailableBody:
+    'افتح BuildShelf داخل تطبيق أندرويد للكشف التلقائي عن التطبيقات المثبتة ومقارنة إصداراتها بأحدث الإصدارات المنشورة.',
+  reviewsLoadError: 'تعذّر تحميل المراجعات الآن. تحقق من اتصالك بالإنترنت وحاول مرة أخرى.',
+  refreshStatus: 'تحديث الحالة',
+  installedOnDevice: 'مثبّت على هذا الجهاز',
+  upToDate: 'مُحدَّث',
+  updateAvailable: 'يتوفر تحديث',
 };
 
 interface LanguageContextValue {

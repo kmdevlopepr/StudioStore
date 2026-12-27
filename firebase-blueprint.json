@@ -61,6 +61,120 @@
       },
       "required": ["email", "role", "addedBy", "createdAt"]
     },
+    "DeveloperProfile": {
+      "title": "DeveloperProfile",
+      "description": "Developer account application and approval record controlling private portal access.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "studioName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "contactEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "website": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected", "revoked"]
+        },
+        "adminNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "studioName",
+        "contactEmail",
+        "website",
+        "bio",
+        "status",
+        "adminNote",
+        "reviewedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreConfig": {
+      "title": "StoreConfig",
+      "description": "Global storefront customization controlled by store administrators.",
+      "type": "object",
+      "properties": {
+        "announcementEnabled": {
+          "type": "boolean"
+        },
+        "announcementText": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "featuredIds": {
+          "type": "array"
+        },
+        "sectionOrder": {
+          "type": "array"
+        },
+        "categories": {
+          "type": "array"
+        },
+        "defaultTags": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "announcementEnabled",
+        "announcementText",
+        "featuredIds",
+        "sectionOrder",
+        "categories",
+        "defaultTags",
+        "updatedAt"
+      ]
+    },
     "StoreApp": {
       "title": "StoreApp",
       "description": "An app, tool, or game published in the BuildShelf catalog.",
@@ -150,6 +264,17 @@
           "type": "string",
           "maxLength": 64
         },
+        "featuredBgUrl": {
+          "type": "string",
+          "maxLength": 140000
+        },
+        "featuredGradient": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "featuredOrder": {
+          "type": "integer"
+        },
         "sha256": {
           "type": "string",
           "maxLength": 64
@@ -159,7 +284,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["published", "draft"]
+          "enum": ["published", "draft", "pending_review", "unpublished"]
         },
         "downloadCount": {
           "type": "integer"
@@ -180,6 +305,24 @@
         "apkArch": {
           "type": "string",
           "maxLength": 32
+        },
+        "ageRatingSystem": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "ageRatingValue": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "screenshots": {
+          "type": "array"
+        },
+        "tags": {
+          "type": "array"
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 500
         },
         "createdAt": {
           "type": "string",
@@ -291,6 +434,149 @@
         "sha256",
         "ownerId",
         "createdAt"
+      ]
+    },
+    "AppReview": {
+      "title": "AppReview",
+      "description": "User rating (1-5) and comment for a published app.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "userPhoto": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "rating": {
+          "type": "integer"
+        },
+        "comment": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "appId",
+        "userId",
+        "userName",
+        "userPhoto",
+        "rating",
+        "comment",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppReport": {
+      "title": "AppReport",
+      "description": "User-submitted report against an app listing routed to moderation queue.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "appTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "appOwnerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "reporterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "reporterEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "suspicious_behavior",
+            "misleading_info",
+            "broken_download",
+            "copyright_concern",
+            "abusive_review",
+            "other"
+          ]
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "reviewing", "changes_requested", "resolved", "dismissed"]
+        },
+        "resolutionNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "appId",
+        "appTitle",
+        "appOwnerId",
+        "reporterId",
+        "reporterEmail",
+        "reason",
+        "details",
+        "status",
+        "resolutionNote",
+        "reviewedBy",
+        "createdAt",
+        "updatedAt"
       ]
     },
     "UserPrivateProfile": {
@@ -493,13 +779,29 @@
       "schema": { "$ref": "#/entities/AdminEmail" },
       "description": "Email-based administrator and moderator allowlist documents."
     },
+    "/developerProfiles/{uid}": {
+      "schema": { "$ref": "#/entities/DeveloperProfile" },
+      "description": "Developer portal applications and approval statuses."
+    },
+    "/storeConfig/{configId}": {
+      "schema": { "$ref": "#/entities/StoreConfig" },
+      "description": "Global storefront layout and customization document (main)."
+    },
     "/apps/{appId}": {
       "schema": { "$ref": "#/entities/StoreApp" },
-      "description": "Published and draft apps, tools, and games listed in BuildShelf."
+      "description": "Published, draft, pending_review, and unpublished apps in BuildShelf."
     },
     "/apps/{appId}/releases/{releaseId}": {
       "schema": { "$ref": "#/entities/Release" },
       "description": "Versioned release history for each catalog item."
+    },
+    "/apps/{appId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/AppReview" },
+      "description": "User ratings and written reviews for published apps (1 per user)."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/AppReport" },
+      "description": "Moderation reports submitted by users against app listings."
     },
     "/users/{userId}/private/profile": {
       "schema": { "$ref": "#/entities/UserPrivateProfile" },

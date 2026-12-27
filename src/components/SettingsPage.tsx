@@ -1,0 +1,469 @@
+import { useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  Bell,
+  Code2,
+  Folder,
+  Gem,
+  Globe,
+  Info,
+  Laptop,
+  LogOut,
+  Moon,
+  RefreshCw,
+  Shield,
+  Sun,
+  Trash2,
+} from 'lucide-react';
+import {
+  STORE_RELEASE_DATE,
+  STORE_VERSION,
+  type DeveloperProfile,
+  type ThemePreference,
+  type UserSettings,
+} from '../types.ts';
+import { useLanguage } from '../i18n.tsx';
+import { supportsDirectoryPicker } from '../utils/settingsStorage.ts';
+
+interface SettingsPageProps {
+  settings: UserSettings;
+  user: User | null;
+  diamonds: number;
+  developerProfile: DeveloperProfile | null;
+  onUpdateSettings: (patch: Partial<UserSettings>) => void;
+  onChooseFolder: () => Promise<void>;
+  onClearHistory: () => void;
+  onSignIn: () => void;
+  onSignOut: () => void;
+  onOpenStoreVersion: () => void;
+  onOpenDeveloperPortal: () => void;
+}
+
+function ToggleRow({
+  label,
+  description,
+  checked,
+  onChange,
+}: {
+  label: string;
+  description: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 py-3">
+      <div className="min-w-0">
+        <p className="text-sm font-semibold text-slate-900 dark:text-white">{label}</p>
+        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{description}</p>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        onClick={() => onChange(!checked)}
+        className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${
+          checked ? 'bg-[#D91E18]' : 'bg-slate-300 dark:bg-white/20'
+        }`}
+      >
+        <span
+          className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+            checked ? 'start-6' : 'start-1'
+          }`}
+        />
+      </button>
+    </div>
+  );
+}
+
+export function SettingsPage({
+  settings,
+  user,
+  diamonds,
+  developerProfile,
+  onUpdateSettings,
+  onChooseFolder,
+  onClearHistory,
+  onSignIn,
+  onSignOut,
+  onOpenStoreVersion,
+  onOpenDeveloperPortal,
+}: SettingsPageProps) {
+  const { lang, setLang, t } = useLanguage();
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [folderDraft, setFolderDraft] = useState(settings.downloadFolderLabel);
+  const [editingFolder, setEditingFolder] = useState(false);
+  const canPickFolder = supportsDirectoryPicker();
+
+  const themeOptions: { id: ThemePreference; label: string; icon: typeof Sun }[] = [
+    { id: 'light', label: t.lightMode, icon: Sun },
+    { id: 'dark', label: t.darkMode, icon: Moon },
+    { id: 'system', label: t.systemTheme, icon: Laptop },
+  ];
+
+  const devBadgeText =
+    developerProfile?.status === 'approved'
+      ? 'Approved'
+      : developerProfile?.status === 'pending'
+      ? 'Pending review'
+      : developerProfile?.status === 'rejected'
+      ? 'Needs changes'
+      : developerProfile?.status === 'revoked'
+      ? 'Revoked'
+      : null;
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-5 pb-10">
+      <div className="px-1">
+        <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+          {t.storeSettings}
+        </h1>
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+          Customize language, theme, downloads, notifications, and privacy preferences.
+        </p>
+      </div>
+
+      {/* Account Card */}
+      <section className="rounded-[24px] bg-[#F5F1F1] p-5 dark:bg-[#1B1D23]">
+        <h2 className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          {t.accountSection}
+        </h2>
+        {user ? (
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-3.5">
+              {user.photoURL ? (
+                <img
+                  src={user.photoURL}
+                  alt={user.displayName || 'Account'}
+                  referrerPolicy="no-referrer"
+                  className="h-12 w-12 shrink-0 rounded-full object-cover"
+                />
+              ) : (
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#D91E18] text-base font-bold text-white">
+                  {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0">
+                <p className="truncate text-sm font-bold text-slate-900 dark:text-white">
+                  {user.displayName || 'BuildShelf Member'}
+                </p>
+                <p className="truncate text-xs text-slate-500 dark:text-slate-400">{user.email}</p>
+                <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-[#FCE8E6] px-2.5 py-0.5 text-[11px] font-semibold text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A80]">
+                  <Gem className="h-3 w-3" />
+                  {diamonds} {t.diamonds}
+                </span>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onOpenDeveloperPortal}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-4 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 dark:bg-white/10 dark:text-white dark:hover:bg-white/15"
+              >
+                <Code2 className="h-3.5 w-3.5" />
+                {t.developerPortal}
+                {devBadgeText && (
+                  <span className="rounded-full bg-[#FCE8E6] px-1.5 py-0.5 text-[10px] font-bold text-[#B81D18] dark:bg-[#D91E18]/30 dark:text-[#FF8A80]">
+                    {devBadgeText}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-slate-300 px-4 text-xs font-semibold text-slate-700 transition hover:bg-slate-200/50 dark:border-white/15 dark:text-slate-200 dark:hover:bg-white/10"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                {t.signOut}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Browsing and downloads stay free without signing in. Sign in to write reviews, earn
+              synced Diamonds, or apply as a developer.
+            </p>
+            <button
+              type="button"
+              onClick={onSignIn}
+              className="inline-flex h-10 shrink-0 items-center justify-center rounded-full bg-[#D91E18] px-5 text-sm font-semibold text-white transition hover:bg-[#B81D18]"
+            >
+              {t.signInGoogle}
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Appearance & Language */}
+      <section className="rounded-[24px] bg-[#F5F1F1] p-5 dark:bg-[#1B1D23]">
+        <div className="space-y-5">
+          <div>
+            <div className="mb-2.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              <Sun className="h-3.5 w-3.5" />
+              {t.appearance}
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {themeOptions.map((opt) => {
+                const Icon = opt.icon;
+                const active = settings.theme === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onUpdateSettings({ theme: opt.id })}
+                    className={`flex h-11 items-center justify-center gap-2 rounded-2xl text-xs font-semibold transition ${
+                      active
+                        ? 'bg-[#D91E18] text-white'
+                        : 'bg-white text-slate-700 hover:bg-slate-100 dark:bg-[#23262E] dark:text-slate-200 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="border-t border-slate-200 pt-4 dark:border-white/10">
+            <div className="mb-2.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              <Globe className="h-3.5 w-3.5" />
+              {t.languageSection}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setLang('en')}
+                className={`flex h-11 items-center justify-center rounded-2xl text-sm font-semibold transition ${
+                  lang === 'en'
+                    ? 'bg-[#D91E18] text-white'
+                    : 'bg-white text-slate-700 hover:bg-slate-100 dark:bg-[#23262E] dark:text-slate-200 dark:hover:bg-white/10'
+                }`}
+              >
+                English (LTR)
+              </button>
+              <button
+                type="button"
+                onClick={() => setLang('ar')}
+                className={`flex h-11 items-center justify-center rounded-2xl text-sm font-semibold transition ${
+                  lang === 'ar'
+                    ? 'bg-[#D91E18] text-white'
+                    : 'bg-white text-slate-700 hover:bg-slate-100 dark:bg-[#23262E] dark:text-slate-200 dark:hover:bg-white/10'
+                }`}
+              >
+                العربية (RTL)
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Downloads & Storage */}
+      <section className="rounded-[24px] bg-[#F5F1F1] p-5 dark:bg-[#1B1D23]">
+        <div className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          <Folder className="h-3.5 w-3.5" />
+          {t.downloadPreferences}
+        </div>
+        <div className="rounded-2xl bg-white p-3.5 dark:bg-[#23262E]">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                {t.defaultFolder}
+              </p>
+              {editingFolder ? (
+                <div className="mt-1.5 flex items-center gap-2">
+                  <input
+                    value={folderDraft}
+                    onChange={(e) => setFolderDraft(e.target.value)}
+                    className="h-9 flex-1 rounded-xl border border-slate-300 bg-transparent px-3 font-mono text-xs text-slate-900 dark:border-white/20 dark:text-white"
+                    placeholder="Downloads/BuildShelf"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = folderDraft.trim() || 'Downloads/BuildShelf';
+                      onUpdateSettings({ downloadFolderLabel: clean });
+                      setEditingFolder(false);
+                    }}
+                    className="h-9 rounded-full bg-[#D91E18] px-3.5 text-xs font-semibold text-white"
+                  >
+                    {t.save}
+                  </button>
+                </div>
+              ) : (
+                <p className="mt-0.5 truncate font-mono text-sm font-medium text-slate-900 dark:text-white">
+                  {settings.downloadFolderLabel}
+                </p>
+              )}
+            </div>
+            {!editingFolder && (
+              <div className="flex items-center gap-2">
+                {canPickFolder && (
+                  <button
+                    type="button"
+                    onClick={onChooseFolder}
+                    className="inline-flex h-8 items-center rounded-full bg-[#ECE7E7] px-3.5 text-xs font-semibold text-slate-900 hover:bg-[#E2DBDB] dark:bg-white/10 dark:text-white dark:hover:bg-white/15"
+                  >
+                    Pick folder
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFolderDraft(settings.downloadFolderLabel);
+                    setEditingFolder(true);
+                  }}
+                  className="inline-flex h-8 items-center rounded-full border border-slate-300 px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-white/15 dark:text-slate-200 dark:hover:bg-white/10"
+                >
+                  Edit label
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-2 divide-y divide-slate-200 dark:divide-white/10">
+          <ToggleRow
+            label="Ask destination before downloading"
+            description="Show folder picker when supported by your browser."
+            checked={settings.askFolderPerDownload}
+            onChange={(val) => onUpdateSettings({ askFolderPerDownload: val })}
+          />
+          <ToggleRow
+            label="Save local download history"
+            description="Keep completed APK records listed on the Downloads page."
+            checked={settings.saveDownloadHistory}
+            onChange={(val) => onUpdateSettings({ saveDownloadHistory: val })}
+          />
+        </div>
+      </section>
+
+      {/* Notifications & Updates */}
+      <section className="rounded-[24px] bg-[#F5F1F1] p-5 dark:bg-[#1B1D23]">
+        <div className="mb-1 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          <Bell className="h-3.5 w-3.5" />
+          {t.notificationsSection}
+        </div>
+        <div className="divide-y divide-slate-200 dark:divide-white/10">
+          <ToggleRow
+            label="Download notifications"
+            description="Show status alerts when downloads start, finish, or fail."
+            checked={settings.downloadNotifications}
+            onChange={(val) => onUpdateSettings({ downloadNotifications: val })}
+          />
+          <ToggleRow
+            label="Update notifications"
+            description="Alert when newer versions are published for saved apps."
+            checked={settings.updateNotifications}
+            onChange={(val) => onUpdateSettings({ updateNotifications: val })}
+          />
+          <ToggleRow
+            label="Automatic update checks"
+            description="Check the catalog for updates automatically on launch."
+            checked={settings.autoUpdateCheck}
+            onChange={(val) => onUpdateSettings({ autoUpdateCheck: val })}
+          />
+        </div>
+      </section>
+
+      {/* Privacy & Data */}
+      <section className="rounded-[24px] bg-[#F5F1F1] p-5 dark:bg-[#1B1D23]">
+        <div className="mb-1 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          <Shield className="h-3.5 w-3.5" />
+          {t.privacySection}
+        </div>
+        <div className="divide-y divide-slate-200 dark:divide-white/10">
+          <ToggleRow
+            label="Share anonymous usage metrics"
+            description="Disabled by default. Helps improve store performance."
+            checked={settings.anonymousUsageMetrics}
+            onChange={(val) => onUpdateSettings({ anonymousUsageMetrics: val })}
+          />
+          <div className="flex items-center justify-between gap-4 pt-3">
+            <div>
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                Clear download history
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Removes local BuildShelf download records only.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setConfirmClear(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-rose-300 px-3.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-300 dark:hover:bg-rose-950/40"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Clear
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Store Version */}
+      <section className="rounded-[24px] bg-[#F5F1F1] p-5 dark:bg-[#1B1D23]">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[#B81D18] dark:bg-[#23262E] dark:text-[#FF8A80]">
+              <Info className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-slate-900 dark:text-white">
+                BuildShelf v{STORE_VERSION}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Released {STORE_RELEASE_DATE}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenStoreVersion}
+            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-4 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 dark:bg-white/10 dark:text-white dark:hover:bg-white/15"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Check for updates
+          </button>
+        </div>
+      </section>
+
+      {confirmClear && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
+          onClick={() => setConfirmClear(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-[24px] bg-white p-6 shadow-2xl dark:bg-[#1B1D23]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+              Clear local download history?
+            </h3>
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+              Your saved files on device storage will not be deleted.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmClear(false)}
+                className="inline-flex h-10 items-center rounded-full px-4 text-sm font-semibold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/10"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onClearHistory();
+                  setConfirmClear(false);
+                }}
+                className="inline-flex h-10 items-center rounded-full bg-[#D91E18] px-5 text-sm font-semibold text-white hover:bg-[#B81D18]"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

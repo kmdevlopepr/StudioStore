@@ -17,18 +17,27 @@ import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from '../firebase.ts';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
+  DEFAULT_STORE_CONFIG,
   DIAMONDS_PER_DOWNLOAD,
   FIELD_LIMITS,
   FIELD_PATTERNS,
   type AdminEmailRecord,
   type AdminRecord,
   type AppFormInput,
+  type AppReport,
+  type AppReview,
+  type AppStatus,
+  type DeveloperProfile,
+  type DeveloperStatus,
   type DiamondClaim,
   type DiamondSummary,
   type Release,
+  type ReportReason,
+  type ReportStatus,
   type StaffAccess,
   type StaffRole,
   type StoreApp,
+  type StoreConfig,
   type UserBookmark,
   type UserDownload,
 } from '../types.ts';
@@ -38,6 +47,36 @@ import { buildDiamondClaimId } from '../utils/diamonds.ts';
 
 function sanitizeString(value: string, maxLen: number): string {
   return value.trim().slice(0, maxLen);
+}
+
+function sanitizeTags(tags: string[]): string[] {
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const raw of tags) {
+    const t = raw.trim().toLowerCase().replace(/\s+/g, '-').slice(0, FIELD_LIMITS.tagMax);
+    if (t && !seen.has(t)) {
+      seen.add(t);
+      clean.push(t);
+    }
+    if (clean.length >= FIELD_LIMITS.tagsCountMax) break;
+  }
+  return clean;
+}
+
+function sanitizeScreenshots(shots: string[]): string[] {
+  const clean: string[] = [];
+  for (const raw of shots) {
+    const s = raw.trim();
+    if (!s) continue;
+    const validHttp = s.length <= FIELD_LIMITS.urlMax && FIELD_PATTERNS.httpOrEmpty.test(s);
+    const validData =
+      s.length <= FIELD_LIMITS.coverDataUrlMax && FIELD_PATTERNS.safeCoverDataUrl.test(s);
+    if (validHttp || validData) {
+      clean.push(s);
+    }
+    if (clean.length >= FIELD_LIMITS.screenshotsCountMax) break;
+  }
+  return clean;
 }
 
 export function validateAppForm(input: AppFormInput): string | null {
@@ -55,9 +94,12 @@ export function validateAppForm(input: AppFormInput): string | null {
     return 'Description is required (max 4,000 characters).';
   }
   if (!input.authorName.trim() || input.authorName.trim().length > FIELD_LIMITS.authorNameMax) {
-    return 'Developer/Author name is required (max 80 characters).';
+    return 'Developer/Publisher name is required (max 80 characters).';
   }
-  if (!FIELD_PATTERNS.version.test(input.currentVersion.trim()) || input.currentVersion.trim().length > FIELD_LIMITS.versionMax) {
+  if (
+    !FIELD_PATTERNS.version.test(input.currentVersion.trim()) ||
+    input.currentVersion.trim().length > FIELD_LIMITS.versionMax
+  ) {
     return 'Version must look like 1.0.0 or 2.1.0-beta.';
   }
   if (!FIELD_PATTERNS.date.test(input.releaseDate.trim())) {
@@ -89,6 +131,15 @@ export function validateAppForm(input: AppFormInput): string | null {
     FIELD_PATTERNS.safeCoverDataUrl.test(coverTrimmed);
   if (!validCoverHttp && !validCoverData) {
     return 'App icon must be a valid https:// URL, built-in preset, or uploaded PNG/JPEG/WebP image (under 100 KB).';
+  }
+  const bgTrimmed = (input.featuredBgUrl || '').trim();
+  const validBgHttp =
+    bgTrimmed.length <= FIELD_LIMITS.urlMax && FIELD_PATTERNS.httpOrEmpty.test(bgTrimmed);
+  const validBgData =
+    bgTrimmed.length <= FIELD_LIMITS.coverDataUrlMax &&
+    FIELD_PATTERNS.safeCoverDataUrl.test(bgTrimmed);
+  if (!validBgHttp && !validBgData) {
+    return 'Featured background must be a valid https:// URL or uploaded PNG/JPEG/WebP image (under 100 KB).';
   }
   if (!FIELD_PATTERNS.sha256.test(input.sha256.trim())) {
     return 'SHA-256 checksum must be exactly 64 hex characters (or stay empty).';
@@ -160,9 +211,14 @@ export async function syncUserProfile(user: User): Promise<void> {
     const ref = doc(db, 'users', user.uid, 'private', 'profile');
     const existing = await getDoc(ref);
     const email = sanitizeString(user.email || '', FIELD_LIMITS.emailMax);
-    const displayName = sanitizeString(user.displayName || 'Store Member', FIELD_LIMITS.displayNameMax);
+    const displayName = sanitizeString(
+      user.displayName || 'Store Member',
+      FIELD_LIMITS.displayNameMax
+    );
     const rawPhoto = user.photoURL || '';
-    const photoURL = FIELD_PATTERNS.httpOrEmpty.test(rawPhoto) ? rawPhoto.slice(0, FIELD_LIMITS.urlMax) : '';
+    const photoURL = FIELD_PATTERNS.httpOrEmpty.test(rawPhoto)
+      ? rawPhoto.slice(0, FIELD_LIMITS.urlMax)
+      : '';
 
     if (!email) return;
 
@@ -188,12 +244,74 @@ export async function syncUserProfile(user: User): Promise<void> {
   }
 }
 
+export async function fetchStoreConfig(): Promise<StoreConfig> {
+  try {
+    const snap = await getDoc(doc(db, 'storeConfig', 'main'));
+    if (!snap.exists()) return { ...DEFAULT_STORE_CONFIG };
+    const data = snap.data() as Partial<StoreConfig>;
+    return {
+      announcementEnabled: Boolean(data.announcementEnabled),
+      announcementText:
+        typeof data.announcementText === 'string' ? data.announcementText : '',
+      featuredIds: Array.isArray(data.featuredIds) ? data.featuredIds : [],
+      sectionOrder:
+        Array.isArray(data.sectionOrder) && data.sectionOrder.length > 0
+          ? data.sectionOrder
+          : DEFAULT_STORE_CONFIG.sectionOrder,
+      categories:
+        Array.isArray(data.categories) && data.categories.length > 0
+          ? data.categories
+          : DEFAULT_STORE_CONFIG.categories,
+      defaultTags: Array.isArray(data.defaultTags)
+        ? data.defaultTags
+        : DEFAULT_STORE_CONFIG.defaultTags,
+      updatedAt: data.updatedAt,
+    };
+  } catch {
+    return { ...DEFAULT_STORE_CONFIG };
+  }
+}
+
+export async function saveStoreConfig(config: StoreConfig): Promise<void> {
+  const path = 'storeConfig/main';
+  try {
+    const payload = {
+      announcementEnabled: Boolean(config.announcementEnabled),
+      announcementText: sanitizeString(config.announcementText, FIELD_LIMITS.announcementMax),
+      featuredIds: config.featuredIds.slice(0, FIELD_LIMITS.featuredIdsMax),
+      sectionOrder: config.sectionOrder.slice(0, FIELD_LIMITS.sectionOrderMax),
+      categories: config.categories.slice(0, FIELD_LIMITS.categoriesMax),
+      defaultTags: sanitizeTags(config.defaultTags).slice(0, FIELD_LIMITS.defaultTagsMax),
+      updatedAt: serverTimestamp(),
+    };
+    const existing = await getDoc(doc(db, 'storeConfig', 'main'));
+    if (existing.exists()) {
+      await updateDoc(doc(db, 'storeConfig', 'main'), payload);
+    } else {
+      await setDoc(doc(db, 'storeConfig', 'main'), payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function fetchStoreApps(includeDrafts: boolean): Promise<StoreApp[]> {
   const path = 'apps';
   try {
     const q = includeDrafts
       ? query(collection(db, path), limit(100))
       : query(collection(db, path), where('status', '==', 'published'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as StoreApp);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchDeveloperApps(uid: string): Promise<StoreApp[]> {
+  const path = 'apps';
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(60));
     const snap = await getDocs(q);
     return snap.docs.map((d) => d.data() as StoreApp);
   } catch (error) {
@@ -241,42 +359,76 @@ export async function fetchRecentReleaseActivity(
 export async function saveApp(
   input: AppFormInput,
   user: User,
-  isEditing: boolean
+  isEditing: boolean,
+  options?: { isStaffWrite?: boolean }
 ): Promise<void> {
   const validationError = validateAppForm(input);
   if (validationError) throw new Error(validationError);
 
+  const isStaffWrite = options?.isStaffWrite !== false;
   const id = input.id.trim();
   const path = `apps/${id}`;
   const docRef = doc(db, 'apps', id);
 
+  const safeStatus: AppStatus = isStaffWrite
+    ? input.status
+    : input.status === 'pending_review'
+    ? 'pending_review'
+    : 'draft';
+
+  const baseFields = {
+    title: sanitizeString(input.title, FIELD_LIMITS.titleMax),
+    tagline: sanitizeString(input.tagline, FIELD_LIMITS.taglineMax),
+    description: sanitizeString(input.description, FIELD_LIMITS.descriptionMax),
+    category: input.category,
+    authorName: sanitizeString(input.authorName, FIELD_LIMITS.authorNameMax),
+    currentVersion: sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
+    releaseDate: input.releaseDate.trim(),
+    fileName: sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
+    fileSize: sanitizeString(input.fileSize, FIELD_LIMITS.fileSizeMax),
+    fileSizeBytes: Math.max(0, Math.floor(input.fileSizeBytes || 0)),
+    license: sanitizeString(input.license, FIELD_LIMITS.licenseMax),
+    platforms: input.platforms.slice(0, 6),
+    downloadUrl: sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
+    githubRepoUrl: sanitizeString(input.githubRepoUrl, FIELD_LIMITS.urlMax),
+    coverUrl: sanitizeString(input.coverUrl, FIELD_LIMITS.coverDataUrlMax),
+    coverPreset: sanitizeString(input.coverPreset || 'minimal-slate', 64),
+    featuredBgUrl: sanitizeString(input.featuredBgUrl || '', FIELD_LIMITS.coverDataUrlMax),
+    sha256: sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
+    status: safeStatus,
+    changelog: sanitizeString(input.changelog, FIELD_LIMITS.changelogMax),
+    packageName: sanitizeString(input.packageName, FIELD_LIMITS.packageNameMax),
+    minAndroid: sanitizeString(input.minAndroid || 'Android 8.0+', FIELD_LIMITS.minAndroidMax),
+    apkArch: sanitizeString(input.apkArch || 'universal', FIELD_LIMITS.apkArchMax),
+    ageRatingSystem: sanitizeString(
+      input.ageRatingSystem || 'PEGI',
+      FIELD_LIMITS.ageRatingSystemMax
+    ),
+    ageRatingValue: sanitizeString(
+      input.ageRatingValue || '3',
+      FIELD_LIMITS.ageRatingValueMax
+    ),
+    screenshots: sanitizeScreenshots(input.screenshots || []),
+    tags: sanitizeTags(input.tags || []),
+    updatedAt: serverTimestamp(),
+  };
+
+  const staffOnlyFields = isStaffWrite
+    ? {
+        featured: Boolean(input.featured),
+        featuredGradient: sanitizeString(
+          input.featuredGradient || '',
+          FIELD_LIMITS.featuredGradientMax
+        ),
+        featuredOrder: Math.max(0, Math.min(999, Math.floor(input.featuredOrder || 0))),
+      }
+    : {};
+
   try {
     if (isEditing) {
       await updateDoc(docRef, {
-        title: sanitizeString(input.title, FIELD_LIMITS.titleMax),
-        tagline: sanitizeString(input.tagline, FIELD_LIMITS.taglineMax),
-        description: sanitizeString(input.description, FIELD_LIMITS.descriptionMax),
-        category: input.category,
-        authorName: sanitizeString(input.authorName, FIELD_LIMITS.authorNameMax),
-        currentVersion: sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
-        releaseDate: input.releaseDate.trim(),
-        fileName: sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
-        fileSize: sanitizeString(input.fileSize, FIELD_LIMITS.fileSizeMax),
-        fileSizeBytes: Math.max(0, Math.floor(input.fileSizeBytes || 0)),
-        license: sanitizeString(input.license, FIELD_LIMITS.licenseMax),
-        platforms: input.platforms.slice(0, 6),
-        downloadUrl: sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
-        githubRepoUrl: sanitizeString(input.githubRepoUrl, FIELD_LIMITS.urlMax),
-        coverUrl: sanitizeString(input.coverUrl, FIELD_LIMITS.coverDataUrlMax),
-        coverPreset: sanitizeString(input.coverPreset || 'minimal-slate', 64),
-        sha256: sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
-        featured: Boolean(input.featured),
-        status: input.status,
-        changelog: sanitizeString(input.changelog, FIELD_LIMITS.changelogMax),
-        packageName: sanitizeString(input.packageName, FIELD_LIMITS.packageNameMax),
-        minAndroid: sanitizeString(input.minAndroid || 'Android 8.0+', FIELD_LIMITS.minAndroidMax),
-        apkArch: sanitizeString(input.apkArch || 'universal', FIELD_LIMITS.apkArchMax),
-        updatedAt: serverTimestamp(),
+        ...baseFields,
+        ...staffOnlyFields,
       });
     } else {
       let existsAlready = false;
@@ -295,33 +447,17 @@ export async function saveApp(
       const batch = writeBatch(db);
       batch.set(docRef, {
         id,
-        title: sanitizeString(input.title, FIELD_LIMITS.titleMax),
-        tagline: sanitizeString(input.tagline, FIELD_LIMITS.taglineMax),
-        description: sanitizeString(input.description, FIELD_LIMITS.descriptionMax),
-        category: input.category,
-        authorName: sanitizeString(input.authorName, FIELD_LIMITS.authorNameMax),
+        ...baseFields,
+        featured: isStaffWrite ? Boolean(input.featured) : false,
+        featuredGradient: isStaffWrite
+          ? sanitizeString(input.featuredGradient || '', FIELD_LIMITS.featuredGradientMax)
+          : '',
+        featuredOrder: isStaffWrite
+          ? Math.max(0, Math.min(999, Math.floor(input.featuredOrder || 0)))
+          : 0,
         ownerId: user.uid,
-        currentVersion: sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
-        releaseDate: input.releaseDate.trim(),
-        fileName: sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
-        fileSize: sanitizeString(input.fileSize, FIELD_LIMITS.fileSizeMax),
-        fileSizeBytes: Math.max(0, Math.floor(input.fileSizeBytes || 0)),
-        license: sanitizeString(input.license, FIELD_LIMITS.licenseMax),
-        platforms: input.platforms.slice(0, 6),
-        downloadUrl: sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
-        githubRepoUrl: sanitizeString(input.githubRepoUrl, FIELD_LIMITS.urlMax),
-        coverUrl: sanitizeString(input.coverUrl, FIELD_LIMITS.coverDataUrlMax),
-        coverPreset: sanitizeString(input.coverPreset || 'minimal-slate', 64),
-        sha256: sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
-        featured: Boolean(input.featured),
-        status: input.status,
         downloadCount: 0,
-        changelog: sanitizeString(input.changelog, FIELD_LIMITS.changelogMax),
-        packageName: sanitizeString(input.packageName, FIELD_LIMITS.packageNameMax),
-        minAndroid: sanitizeString(input.minAndroid || 'Android 8.0+', FIELD_LIMITS.minAndroidMax),
-        apkArch: sanitizeString(input.apkArch || 'universal', FIELD_LIMITS.apkArchMax),
         createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
       batch.set(doc(db, 'apps', id, 'releases', releaseId), {
         id: releaseId,
@@ -418,13 +554,50 @@ export async function publishNewRelease(
   }
 }
 
-export async function toggleAppStatus(app: StoreApp): Promise<void> {
-  const path = `apps/${app.id}`;
+export async function setAppStatus(
+  appId: string,
+  status: AppStatus,
+  reviewNote?: string
+): Promise<void> {
+  const path = `apps/${appId}`;
   try {
-    await updateDoc(doc(db, 'apps', app.id), {
-      status: app.status === 'published' ? 'draft' : 'published',
+    const patch: Record<string, unknown> = {
+      status,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (typeof reviewNote === 'string') {
+      patch.reviewNote = sanitizeString(reviewNote, FIELD_LIMITS.noteMax);
+    }
+    await updateDoc(doc(db, 'apps', appId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleAppStatus(app: StoreApp): Promise<void> {
+  await setAppStatus(app.id, app.status === 'published' ? 'unpublished' : 'published');
+}
+
+export async function updateAppFeatured(
+  appId: string,
+  featured: boolean,
+  featuredOrder: number,
+  featuredGradient?: string
+): Promise<void> {
+  const path = `apps/${appId}`;
+  try {
+    const patch: Record<string, unknown> = {
+      featured,
+      featuredOrder: Math.max(0, Math.min(999, Math.floor(featuredOrder))),
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof featuredGradient === 'string') {
+      patch.featuredGradient = sanitizeString(
+        featuredGradient,
+        FIELD_LIMITS.featuredGradientMax
+      );
+    }
+    await updateDoc(doc(db, 'apps', appId), patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -433,7 +606,6 @@ export async function toggleAppStatus(app: StoreApp): Promise<void> {
 export async function deleteStoreApp(appId: string): Promise<void> {
   const path = `apps/${appId}`;
   try {
-    // Delete all release subdocuments in safe chunks under Firestore's 500-op batch cap
     while (true) {
       const releasesSnap = await getDocs(
         query(collection(db, 'apps', appId, 'releases'), limit(400))
@@ -450,6 +622,276 @@ export async function deleteStoreApp(appId: string): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------
+// Reviews & Ratings
+// ---------------------------------------------------------
+function reviewMillis(r: AppReview): number {
+  const ts = r.updatedAt as { toMillis?: () => number; seconds?: number } | undefined;
+  if (ts && typeof ts.toMillis === 'function') return ts.toMillis();
+  if (ts && typeof ts.seconds === 'number') return ts.seconds * 1000;
+  return 0;
+}
+
+export async function fetchAppReviews(appId: string): Promise<AppReview[]> {
+  const path = `apps/${appId}/reviews`;
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(100)));
+    return snap.docs
+      .map((d) => d.data() as AppReview)
+      .sort((a, b) => reviewMillis(b) - reviewMillis(a));
+  } catch (error) {
+    console.error('Could not load reviews:', path, error);
+    throw error;
+  }
+}
+
+export async function saveAppReview(
+  appId: string,
+  user: User,
+  rating: number,
+  comment: string
+): Promise<void> {
+  const clamped = Math.max(1, Math.min(5, Math.round(rating)));
+  const path = `apps/${appId}/reviews/${user.uid}`;
+  const ref = doc(db, 'apps', appId, 'reviews', user.uid);
+  const rawPhoto = user.photoURL || '';
+  const userPhoto = FIELD_PATTERNS.httpOrEmpty.test(rawPhoto)
+    ? rawPhoto.slice(0, FIELD_LIMITS.urlMax)
+    : '';
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        rating: clamped,
+        comment: sanitizeString(comment, FIELD_LIMITS.reviewCommentMax),
+        userName: sanitizeString(user.displayName || 'Store Member', FIELD_LIMITS.displayNameMax),
+        userPhoto,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: user.uid,
+        appId,
+        userId: user.uid,
+        userName: sanitizeString(user.displayName || 'Store Member', FIELD_LIMITS.displayNameMax),
+        userPhoto,
+        rating: clamped,
+        comment: sanitizeString(comment, FIELD_LIMITS.reviewCommentMax),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteAppReview(appId: string, reviewUserId: string): Promise<void> {
+  const path = `apps/${appId}/reviews/${reviewUserId}`;
+  try {
+    await deleteDoc(doc(db, 'apps', appId, 'reviews', reviewUserId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ---------------------------------------------------------
+// Moderation Reports
+// ---------------------------------------------------------
+export async function submitAppReport(
+  app: StoreApp,
+  user: User,
+  reason: ReportReason,
+  details: string
+): Promise<void> {
+  const reportId = `rep-${app.id}-${Date.now()}`;
+  const path = `reports/${reportId}`;
+  try {
+    await setDoc(doc(db, 'reports', reportId), {
+      id: reportId,
+      appId: app.id,
+      appTitle: sanitizeString(app.title, FIELD_LIMITS.titleMax),
+      appOwnerId: sanitizeString(app.ownerId || 'showcase', 128),
+      reporterId: user.uid,
+      reporterEmail: sanitizeString(user.email || '', FIELD_LIMITS.emailMax),
+      reason,
+      details: sanitizeString(details, FIELD_LIMITS.reportDetailsMax),
+      status: 'open',
+      resolutionNote: '',
+      reviewedBy: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function submitReviewReport(
+  app: StoreApp,
+  review: AppReview,
+  user: User,
+  details: string
+): Promise<void> {
+  const snippet = review.comment ? ` — "${review.comment.slice(0, 220)}"` : '';
+  const summary = `Reported review by ${review.userName} (${review.rating}/5)${snippet}${
+    details.trim() ? `\nReporter note: ${details.trim()}` : ''
+  }`;
+  await submitAppReport(app, user, 'abusive_review', summary);
+}
+
+export async function fetchAllReports(): Promise<AppReport[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'reports'), limit(100)));
+    return snap.docs.map((d) => d.data() as AppReport);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'reports');
+  }
+}
+
+export async function fetchDeveloperReports(uid: string): Promise<AppReport[]> {
+  try {
+    const q = query(collection(db, 'reports'), where('appOwnerId', '==', uid), limit(60));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as AppReport);
+  } catch (error) {
+    console.warn('Could not load developer reports:', error);
+    return [];
+  }
+}
+
+export async function resolveReport(
+  reportId: string,
+  status: ReportStatus,
+  resolutionNote: string,
+  reviewerUid: string
+): Promise<void> {
+  const path = `reports/${reportId}`;
+  try {
+    await updateDoc(doc(db, 'reports', reportId), {
+      status,
+      resolutionNote: sanitizeString(resolutionNote, FIELD_LIMITS.noteMax),
+      reviewedBy: reviewerUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ---------------------------------------------------------
+// Developer Profiles & Approval
+// ---------------------------------------------------------
+export async function fetchMyDeveloperProfile(uid: string): Promise<DeveloperProfile | null> {
+  try {
+    const snap = await getDoc(doc(db, 'developerProfiles', uid));
+    return snap.exists() ? (snap.data() as DeveloperProfile) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchAllDeveloperProfiles(): Promise<DeveloperProfile[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'developerProfiles'), limit(100)));
+    return snap.docs.map((d) => d.data() as DeveloperProfile);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'developerProfiles');
+  }
+}
+
+export async function submitDeveloperProfile(
+  user: User,
+  input: {
+    displayName: string;
+    studioName: string;
+    contactEmail: string;
+    website: string;
+    bio: string;
+  }
+): Promise<void> {
+  const path = `developerProfiles/${user.uid}`;
+  const ref = doc(db, 'developerProfiles', user.uid);
+  const websiteTrimmed = input.website.trim();
+  if (websiteTrimmed && !FIELD_PATTERNS.httpOrEmpty.test(websiteTrimmed)) {
+    throw new Error('Website must start with https:// or http:// (or stay empty).');
+  }
+  if (!input.studioName.trim()) {
+    throw new Error('Studio or publisher name is required.');
+  }
+  if (!input.contactEmail.trim() || !input.contactEmail.includes('@')) {
+    throw new Error('Enter a valid contact email.');
+  }
+
+  try {
+    const existing = await getDoc(ref);
+    if (!existing.exists()) {
+      await setDoc(ref, {
+        uid: user.uid,
+        email: sanitizeString(user.email || input.contactEmail, FIELD_LIMITS.emailMax),
+        displayName: sanitizeString(
+          input.displayName || user.displayName || 'Developer',
+          FIELD_LIMITS.displayNameMax
+        ),
+        studioName: sanitizeString(input.studioName, FIELD_LIMITS.studioNameMax),
+        contactEmail: sanitizeString(input.contactEmail, FIELD_LIMITS.emailMax),
+        website: sanitizeString(websiteTrimmed, FIELD_LIMITS.urlMax),
+        bio: sanitizeString(input.bio, FIELD_LIMITS.bioMax),
+        status: 'pending',
+        adminNote: '',
+        reviewedBy: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const prev = existing.data() as DeveloperProfile;
+      if (prev.status === 'revoked') {
+        throw new Error('Developer access has been revoked by an administrator.');
+      }
+      const patch: Record<string, unknown> = {
+        displayName: sanitizeString(
+          input.displayName || prev.displayName,
+          FIELD_LIMITS.displayNameMax
+        ),
+        studioName: sanitizeString(input.studioName, FIELD_LIMITS.studioNameMax),
+        contactEmail: sanitizeString(input.contactEmail, FIELD_LIMITS.emailMax),
+        website: sanitizeString(websiteTrimmed, FIELD_LIMITS.urlMax),
+        bio: sanitizeString(input.bio, FIELD_LIMITS.bioMax),
+        updatedAt: serverTimestamp(),
+      };
+      if (prev.status === 'rejected') {
+        patch.status = 'pending';
+      }
+      await updateDoc(ref, patch);
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('revoked')) throw error;
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function reviewDeveloperProfile(
+  uid: string,
+  status: DeveloperStatus,
+  adminNote: string,
+  reviewerUid: string
+): Promise<void> {
+  const path = `developerProfiles/${uid}`;
+  try {
+    await updateDoc(doc(db, 'developerProfiles', uid), {
+      status,
+      adminNote: sanitizeString(adminNote, FIELD_LIMITS.noteMax),
+      reviewedBy: reviewerUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ---------------------------------------------------------
+// User Downloads, Bookmarks & Diamonds
+// ---------------------------------------------------------
 export async function recordUserDownload(app: StoreApp, user: User): Promise<boolean> {
   if (app.isSamplePreview || !user.emailVerified) return false;
   const appPath = `apps/${app.id}`;
@@ -650,6 +1092,8 @@ export async function importSampleCatalog(user: User): Promise<void> {
         githubRepoUrl: app.githubRepoUrl,
         coverUrl: app.coverUrl,
         coverPreset: app.coverPreset,
+        featuredGradient: app.featuredGradient || '',
+        featuredOrder: app.featuredOrder || 0,
         sha256: app.sha256,
         featured: app.featured,
         status: 'published',
@@ -658,6 +1102,10 @@ export async function importSampleCatalog(user: User): Promise<void> {
         packageName: app.packageName || '',
         minAndroid: app.minAndroid || 'Android 8.0+',
         apkArch: app.apkArch || 'universal',
+        ageRatingSystem: app.ageRatingSystem || 'PEGI',
+        ageRatingValue: app.ageRatingValue || '3',
+        screenshots: [],
+        tags: sanitizeTags(app.tags || []),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -690,6 +1138,9 @@ export async function importSampleCatalog(user: User): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------
+// Team & Roles
+// ---------------------------------------------------------
 export async function fetchAdmins(): Promise<AdminRecord[]> {
   try {
     const snap = await getDocs(query(collection(db, 'admins'), limit(50)));

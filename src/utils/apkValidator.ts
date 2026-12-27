@@ -414,12 +414,17 @@ async function convertHeicBlobToJpeg(file: Blob): Promise<Blob> {
   return Array.isArray(output) ? output[0] : output;
 }
 
-/**
- * Resize and compress any supported uploaded app icon image (PNG, JPG/JPEG/JFIF,
- * WebP, GIF, BMP, ICO, AVIF, HEIC/HEIF) into a crisp square WebP/JPEG/PNG data URL
- * strictly under Firestore's 140 KB rule limit. SVG remains blocked for security.
- */
-export async function compressUploadedAppIcon(file: File): Promise<{
+interface CompressTarget {
+  width: number;
+  height: number;
+}
+
+async function compressRasterUpload(
+  file: File,
+  kindLabel: string,
+  targets: CompressTarget[],
+  cropMode: 'square' | 'cover'
+): Promise<{
   dataUrl: string;
   byteEstimate: number;
   dimensions: string;
@@ -428,27 +433,25 @@ export async function compressUploadedAppIcon(file: File): Promise<{
     throw new Error('Selected image file is empty.');
   }
   if (file.size > MAX_ICON_UPLOAD_BYTES) {
-    throw new Error('Icon file is too large (max 30 MB before compression).');
+    throw new Error(`${kindLabel} file is too large (max 30 MB before compression).`);
   }
 
   const format = await sniffImageFormat(file);
   if (format.isSvg) {
     throw new Error(
-      'SVG icons are blocked for security. Please choose a PNG, JPG, WebP, GIF, AVIF, or HEIC image.'
+      `SVG ${kindLabel.toLowerCase()}s are blocked for security. Please choose a PNG, JPG, WebP, GIF, AVIF, or HEIC image.`
     );
   }
   if (!format.isKnownRaster && file.type && !file.type.startsWith('image/')) {
     throw new Error('Unsupported file format. Please choose a PNG, JPG, WebP, GIF, AVIF, BMP, or HEIC image.');
   }
 
-  // Try native decode first (Safari/iOS WebViews decode HEIC natively); fall back to heic2any for HEIC/HEIF.
   let sourceBlob: Blob = file;
   let bitmap: ImageBitmap | null = null;
   let imgEl: HTMLImageElement | null = null;
   let bitmapUrl: string | null = null;
 
   const tryDecodeBlob = async (blob: Blob): Promise<boolean> => {
-    // 1. Prefer EXIF-aware createImageBitmap when available (best for mobile camera photos & AVIF/WebP/ICO/BMP)
     if (typeof createImageBitmap === 'function') {
       try {
         const candidate = await createImageBitmap(blob, { imageOrientation: 'from-image' });
@@ -458,7 +461,6 @@ export async function compressUploadedAppIcon(file: File): Promise<{
         }
         candidate.close();
       } catch {
-        // Some older WebViews reject the options object; retry without options
         try {
           const candidate = await createImageBitmap(blob);
           if (candidate.width > 0 && candidate.height > 0) {
@@ -472,7 +474,6 @@ export async function compressUploadedAppIcon(file: File): Promise<{
       }
     }
 
-    // 2. HTMLImageElement via object URL
     const url = URL.createObjectURL(blob);
     try {
       imgEl = await loadImageElement(url);
@@ -482,7 +483,6 @@ export async function compressUploadedAppIcon(file: File): Promise<{
       URL.revokeObjectURL(url);
     }
 
-    // 3. HTMLImageElement via base64 data URL fallback (helps some Android WebViews)
     try {
       const dataUrl = await readBlobAsDataUrl(blob);
       imgEl = await loadImageElement(dataUrl);
@@ -534,38 +534,64 @@ export async function compressUploadedAppIcon(file: File): Promise<{
       throw new Error('Could not read image dimensions.');
     }
 
-    const srcMin = Math.min(srcW, srcH);
-    const sx = Math.max(0, Math.floor((srcW - srcMin) / 2));
-    const sy = Math.max(0, Math.floor((srcH - srcMin) / 2));
+    const formats: { mime: 'image/webp' | 'image/jpeg' | 'image/png'; quality: number }[] =
+      cropMode === 'cover'
+        ? [
+            { mime: 'image/webp', quality: 0.8 },
+            { mime: 'image/webp', quality: 0.64 },
+            { mime: 'image/webp', quality: 0.48 },
+            { mime: 'image/jpeg', quality: 0.78 },
+            { mime: 'image/jpeg', quality: 0.6 },
+            { mime: 'image/jpeg', quality: 0.45 },
+          ]
+        : [
+            { mime: 'image/webp', quality: 0.86 },
+            { mime: 'image/webp', quality: 0.72 },
+            { mime: 'image/webp', quality: 0.56 },
+            { mime: 'image/jpeg', quality: 0.84 },
+            { mime: 'image/jpeg', quality: 0.7 },
+            { mime: 'image/jpeg', quality: 0.55 },
+            { mime: 'image/png', quality: 1 },
+          ];
 
-    const targetSizes = [256, 192, 128, 96];
-    const formats: { mime: 'image/webp' | 'image/jpeg' | 'image/png'; quality: number }[] = [
-      { mime: 'image/webp', quality: 0.86 },
-      { mime: 'image/webp', quality: 0.72 },
-      { mime: 'image/webp', quality: 0.56 },
-      { mime: 'image/jpeg', quality: 0.84 },
-      { mime: 'image/jpeg', quality: 0.7 },
-      { mime: 'image/jpeg', quality: 0.55 },
-      { mime: 'image/png', quality: 1 },
-    ];
-
-    for (const dim of targetSizes) {
+    for (const target of targets) {
       const canvas = document.createElement('canvas');
-      canvas.width = dim;
-      canvas.height = dim;
+      canvas.width = target.width;
+      canvas.height = target.height;
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('Canvas image compression is unavailable.');
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
 
+      let sx = 0;
+      let sy = 0;
+      let sW = srcW;
+      let sH = srcH;
+      if (cropMode === 'square') {
+        const srcMin = Math.min(srcW, srcH);
+        sx = Math.max(0, Math.floor((srcW - srcMin) / 2));
+        sy = Math.max(0, Math.floor((srcH - srcMin) / 2));
+        sW = srcMin;
+        sH = srcMin;
+      } else {
+        const targetRatio = target.width / target.height;
+        const srcRatio = srcW / srcH;
+        if (srcRatio > targetRatio) {
+          sW = Math.floor(srcH * targetRatio);
+          sx = Math.max(0, Math.floor((srcW - sW) / 2));
+        } else {
+          sH = Math.floor(srcW / targetRatio);
+          sy = Math.max(0, Math.floor((srcH - sH) / 2));
+        }
+      }
+
       for (const fmt of formats) {
-        ctx.clearRect(0, 0, dim, dim);
-        // JPEG does not support alpha; fill white so transparent PNG/WebP/GIF icons don't turn black
+        ctx.clearRect(0, 0, target.width, target.height);
         if (fmt.mime === 'image/jpeg') {
           ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(0, 0, dim, dim);
+          ctx.fillRect(0, 0, target.width, target.height);
         }
-        ctx.drawImage(drawSource, sx, sy, srcMin, srcMin, 0, 0, dim, dim);
+        ctx.drawImage(drawSource, sx, sy, sW, sH, 0, 0, target.width, target.height);
 
         const dataUrl = canvas.toDataURL(fmt.mime, fmt.quality);
         if (
@@ -577,14 +603,16 @@ export async function compressUploadedAppIcon(file: File): Promise<{
             return {
               dataUrl,
               byteEstimate: Math.round((dataUrl.length * 3) / 4),
-              dimensions: `${dim}×${dim}`,
+              dimensions: `${target.width}×${target.height}`,
             };
           }
         }
       }
     }
 
-    throw new Error('Could not compress this icon below 100 KB. Try a simpler PNG, JPG, or WebP icon.');
+    throw new Error(
+      `Could not compress this ${kindLabel.toLowerCase()} below 100 KB. Try a simpler PNG, JPG, or WebP image.`
+    );
   } finally {
     if (bitmap) {
       try {
@@ -597,4 +625,48 @@ export async function compressUploadedAppIcon(file: File): Promise<{
       URL.revokeObjectURL(bitmapUrl);
     }
   }
+}
+
+/**
+ * Resize and compress any supported uploaded app icon image (PNG, JPG/JPEG/JFIF,
+ * WebP, GIF, BMP, ICO, AVIF, HEIC/HEIF) into a crisp square WebP/JPEG/PNG data URL
+ * strictly under Firestore's 140 KB rule limit. SVG remains blocked for security.
+ */
+export function compressUploadedAppIcon(file: File): Promise<{
+  dataUrl: string;
+  byteEstimate: number;
+  dimensions: string;
+}> {
+  return compressRasterUpload(
+    file,
+    'Icon',
+    [
+      { width: 256, height: 256 },
+      { width: 192, height: 192 },
+      { width: 128, height: 128 },
+      { width: 96, height: 96 },
+    ],
+    'square'
+  );
+}
+
+/**
+ * Resize and compress an uploaded featured banner background image into a wide
+ * landscape WebP/JPEG data URL strictly under Firestore's 140 KB rule limit.
+ */
+export function compressUploadedFeaturedBackground(file: File): Promise<{
+  dataUrl: string;
+  byteEstimate: number;
+  dimensions: string;
+}> {
+  return compressRasterUpload(
+    file,
+    'Background',
+    [
+      { width: 640, height: 320 },
+      { width: 480, height: 240 },
+      { width: 384, height: 192 },
+    ],
+    'cover'
+  );
 }

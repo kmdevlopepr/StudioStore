@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { CATEGORY_LABELS, type StoreApp } from '../types.ts';
 import { getAppPackageName, type DeviceUpdateMatch } from '../utils/deviceUpdates.ts';
-import { resolveImageUrl } from '../utils/imageUrl.ts';
 import { AppIconTile } from './AppIconTile.tsx';
 import { CATEGORY_VISUALS, formatDownloads, MetaItem } from './StoreIcons.tsx';
 import { useLanguage } from '../i18n.tsx';
@@ -60,11 +59,13 @@ export function AppCarouselBanner({
   onOpen,
   onQuickDownload,
   installedMap,
+  updatesMap,
 }: {
   apps: StoreApp[];
   onOpen: (app: StoreApp) => void;
   onQuickDownload: (app: StoreApp) => void;
   installedMap?: Record<string, boolean>;
+  updatesMap?: Record<string, boolean>;
 }) {
   const { isRtl, t } = useLanguage();
   const slides = apps.slice(0, 5);
@@ -72,6 +73,7 @@ export function AppCarouselBanner({
   const [dragOffset, setDragOffset] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [failedBgIds, setFailedBgIds] = useState<Record<string, boolean>>({});
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const pointerIdRef = useRef<number | null>(null);
@@ -182,12 +184,12 @@ export function AppCarouselBanner({
     }
   };
 
-  const getSlideTint = (category: StoreApp['category']) =>
+  const defaultGradientForCategory = (category: StoreApp['category']) =>
     category === 'tools'
-      ? 'bg-[var(--md-tertiary-container)]/65'
+      ? 'from-[#0F172A] via-[#1E293B] to-[#334155]'
       : category === 'games'
-      ? 'bg-[var(--md-secondary-container)]/90'
-      : 'bg-[var(--md-primary-container)]/55';
+      ? 'from-[#7C2D12] via-[#B45309] to-[#451A03]'
+      : 'from-[#9E1410] via-[#B81D18] to-[#3F0B09]';
 
   return (
     <div
@@ -202,9 +204,9 @@ export function AppCarouselBanner({
         onPointerMove={handlePointerMove}
         onPointerUp={finishDrag}
         onPointerCancel={finishDrag}
-        className="relative overflow-hidden rounded-[28px] bg-[var(--md-surface-container-high)] touch-pan-y select-none cursor-grab active:cursor-grabbing"
+        className="relative overflow-hidden rounded-[26px] bg-[#1A1C22] shadow-sm touch-pan-y select-none cursor-grab active:cursor-grabbing"
       >
-        {/* Sliding Flex Track (LTR-anchored so RTL mode slides accurately) */}
+        {/* Sliding Flex Track */}
         <div
           style={{
             transform: `translate3d(calc(-${index * 100}% + ${dragOffset}px), 0, 0)`,
@@ -215,9 +217,11 @@ export function AppCarouselBanner({
           className="flex will-change-transform"
         >
           {slides.map((app) => {
-            const catVisual = CATEGORY_VISUALS[app.category];
-            const CatIcon = catVisual.icon;
             const isInstalled = Boolean(installedMap?.[getAppPackageName(app)]);
+            const hasUpdate = Boolean(updatesMap?.[app.id]);
+            const gradientClass =
+              app.featuredGradient || defaultGradientForCategory(app.category);
+            const showBgImage = Boolean(app.featuredBgUrl) && !failedBgIds[app.id];
             return (
               <div
                 key={app.id}
@@ -237,64 +241,60 @@ export function AppCarouselBanner({
                     onOpen(app);
                   }
                 }}
-                className="relative w-full shrink-0 overflow-hidden bg-[var(--md-surface-container-high)] text-[var(--md-on-surface)] p-5 pb-12 sm:p-7 sm:pb-12"
+                className={`relative w-full shrink-0 overflow-hidden bg-gradient-to-br ${gradientClass} text-white h-[212px] sm:h-[246px] lg:h-[272px] flex items-end`}
               >
-                {app.coverUrl && (
+                {showBgImage && (
                   <img
-                    src={resolveImageUrl(app.coverUrl)}
+                    src={app.featuredBgUrl}
                     alt=""
                     aria-hidden="true"
                     draggable={false}
                     referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                    }}
-                    className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-[0.06] dark:opacity-[0.09] scale-110 blur-2xl"
+                    onError={() =>
+                      setFailedBgIds((prev) => (prev[app.id] ? prev : { ...prev, [app.id]: true }))
+                    }
+                    className="pointer-events-none absolute inset-0 w-full h-full object-cover object-center"
                   />
                 )}
+                {/* Smooth multi-stop scrim so artwork breathes while text stays effortlessly legible */}
                 <div
                   aria-hidden="true"
-                  className={`pointer-events-none absolute -end-16 -top-16 w-72 h-72 rounded-full blur-3xl ${getSlideTint(app.category)}`}
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/82 via-black/42 to-black/14"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-r from-black/52 via-transparent to-black/22 rtl:bg-gradient-to-l"
                 />
 
-                <div className="relative flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-6 min-h-[128px]">
-                  <AppIconTile
-                    title={app.title}
-                    category={app.category}
-                    coverUrl={app.coverUrl}
-                    coverPreset={app.coverPreset}
-                    sizeClass="w-[76px] h-[76px] sm:w-[92px] sm:h-[92px]"
-                  />
+                <div className="relative z-10 flex w-full flex-col sm:flex-row sm:items-end justify-between gap-3 p-4 pb-9 sm:p-6 sm:pb-10">
+                  <div className="flex items-end gap-3.5 sm:gap-4 min-w-0 flex-1">
+                    <AppIconTile
+                      title={app.title}
+                      category={app.category}
+                      coverUrl={app.coverUrl}
+                      coverPreset={app.coverPreset}
+                      sizeClass="w-14 h-14 sm:w-[68px] sm:h-[68px] ring-white/30 shadow-lg"
+                    />
 
-                  <div className="min-w-0 flex-1">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] text-[11px] font-semibold tracking-wide">
-                      <CatIcon className="w-3 h-3" strokeWidth={2.3} />
-                      <span>Featured {CATEGORY_LABELS[app.category]}</span>
-                    </span>
-                    <div className="mt-2 flex items-center gap-1.5 min-w-0">
-                      <h2 className="font-display text-xl sm:text-[26px] font-bold tracking-tight text-[var(--md-on-surface)] leading-tight truncate">
-                        {app.title}
-                      </h2>
-                      <BadgeCheck
-                        className="w-5 h-5 text-[var(--md-primary)] shrink-0"
-                        aria-label="Verified"
-                      />
-                    </div>
-                    <p className="mt-1 text-sm text-[var(--md-on-surface-variant)] line-clamp-2 max-w-xl">
-                      {app.tagline}
-                    </p>
-                    <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[var(--md-on-surface-variant)] font-mono">
-                      <MetaItem
-                        kind="version"
-                        value={`v${app.currentVersion}`}
-                        iconClassName="text-[var(--md-primary)]"
-                      />
-                      <MetaItem kind="size" value={app.fileSize} />
-                      <MetaItem
-                        kind="android"
-                        value={(app.minAndroid || 'Android 8.0+').replace('Android ', '')}
-                      />
-                      <MetaItem kind="downloads" value={formatDownloads(app.downloadCount)} />
+                    <div className="min-w-0 flex-1 pb-0.5">
+                      <p className="text-[11px] font-semibold text-white/80 truncate">
+                        {t.editorsChoice} · {CATEGORY_LABELS[app.category]}
+                      </p>
+                      <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+                        <h2 className="font-display text-lg sm:text-[22px] font-bold tracking-tight text-white leading-tight truncate">
+                          {app.title}
+                        </h2>
+                        <BadgeCheck
+                          className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-white/90 shrink-0"
+                          aria-label="Verified"
+                        />
+                      </div>
+                      <p className="text-xs font-medium text-white/85 truncate">
+                        {app.authorName}
+                      </p>
+                      <p className="mt-0.5 hidden sm:block text-[13px] text-white/80 line-clamp-1 max-w-xl">
+                        {app.tagline}
+                      </p>
                     </div>
                   </div>
 
@@ -304,17 +304,24 @@ export function AppCarouselBanner({
                       e.stopPropagation();
                       onQuickDownload(app);
                     }}
-                    className={`self-start sm:self-center shrink-0 min-h-[44px] px-6 rounded-full text-sm font-semibold inline-flex items-center gap-2 transition-all active:scale-[0.97] ${
-                      isInstalled
-                        ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
-                        : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
+                    className={`self-start sm:self-end shrink-0 min-h-[40px] px-5 rounded-full text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] shadow-md ${
+                      hasUpdate
+                        ? 'bg-[#D91E18] text-white hover:bg-[#B81D18]'
+                        : isInstalled
+                        ? 'bg-emerald-500 text-white hover:bg-emerald-600'
+                        : 'bg-white text-[#141519] hover:bg-white/92'
                     }`}
                   >
-                    {isInstalled ? (
+                    {hasUpdate ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={2.2} />
+                        {t.update}
+                      </>
+                    ) : isInstalled ? (
                       t.open
                     ) : (
                       <>
-                        <Download className="w-4 h-4" strokeWidth={2.2} />
+                        <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={2.3} />
                         {t.install}
                       </>
                     )}
@@ -327,7 +334,7 @@ export function AppCarouselBanner({
 
         {/* Overlay Indicators + Desktop Arrow Controls */}
         {slides.length > 1 && (
-          <div className="absolute bottom-3.5 left-5 right-5 sm:left-7 sm:right-7 flex items-center justify-between pointer-events-none">
+          <div className="absolute bottom-2.5 left-4 right-4 sm:left-6 sm:right-6 flex items-center justify-between pointer-events-none">
             <div className="flex items-center gap-1.5 pointer-events-auto">
               {slides.map((s, idx) => (
                 <button
@@ -643,16 +650,27 @@ export function AppChartRow({
   );
 }
 
-/** Updates row showing version, size, date icons, and live device update status */
+/** Updates row showing version, size, date icons, and live native Android app status */
 export function AppUpdateRow({
   app,
   deviceMatch,
+  isNativeInstalled,
+  nativeAvailable,
   onOpen,
   onQuickDownload,
-}: AppCardProps & { deviceMatch?: DeviceUpdateMatch }) {
-  const hasUpdate = deviceMatch?.status === 'update_available';
-  const isUpToDate =
-    deviceMatch?.status === 'up_to_date' || deviceMatch?.status === 'ahead';
+}: AppCardProps & {
+  deviceMatch?: DeviceUpdateMatch;
+  isNativeInstalled?: boolean;
+  nativeAvailable?: boolean;
+}) {
+  const { t } = useLanguage();
+  const hasUpdate = Boolean(nativeAvailable && deviceMatch?.status === 'update_available');
+  const isUpToDate = Boolean(
+    nativeAvailable &&
+      (isNativeInstalled ||
+        deviceMatch?.status === 'up_to_date' ||
+        deviceMatch?.status === 'ahead')
+  );
 
   return (
     <div
@@ -677,14 +695,14 @@ export function AppUpdateRow({
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <h3 className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
                 {app.title}
               </h3>
-              {hasUpdate && (
-                <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--md-primary-container)] text-[10.5px] font-mono font-semibold text-[var(--md-on-primary-container)]">
+              {hasUpdate && deviceMatch && (
+                <span className="shrink-0 inline-flex items-center gap-1 text-[11.5px] font-mono font-semibold text-[var(--md-primary)]">
                   v{deviceMatch.installed.version}
-                  <ArrowRight className="w-2.5 h-2.5" strokeWidth={2.5} />
+                  <ArrowRight className="w-3 h-3 rtl:rotate-180" strokeWidth={2.5} />
                   v{app.currentVersion}
                 </span>
               )}
@@ -702,7 +720,7 @@ export function AppUpdateRow({
               if (onQuickDownload) onQuickDownload(app);
               else onOpen(app);
             }}
-            className={`shrink-0 min-h-[36px] px-4 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap ${
+            className={`shrink-0 min-h-[38px] px-4 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap ${
               hasUpdate
                 ? 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
                 : isUpToDate
@@ -713,17 +731,17 @@ export function AppUpdateRow({
             {hasUpdate ? (
               <>
                 <RefreshCw className="w-3.5 h-3.5" strokeWidth={2.2} />
-                Update
+                {t.update}
               </>
             ) : isUpToDate ? (
               <>
                 <Check className="w-3.5 h-3.5" strokeWidth={2.4} />
-                Latest
+                {t.open}
               </>
             ) : (
               <>
                 <Download className="w-3.5 h-3.5" strokeWidth={2.2} />
-                Install
+                {t.install}
               </>
             )}
           </button>
@@ -731,6 +749,68 @@ export function AppUpdateRow({
         <p className="mt-1.5 text-xs text-[var(--md-on-surface-variant)] line-clamp-2 leading-relaxed">
           {app.changelog || app.tagline}
         </p>
+      </div>
+    </div>
+  );
+}
+
+/** Live Featured Banner preview matching the real store carousel proportions */
+export function FeaturedBannerPreview({ app }: { app: StoreApp }) {
+  const { t } = useLanguage();
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [app.featuredBgUrl]);
+
+  const fallbackGradient =
+    app.category === 'tools'
+      ? 'from-[#0F172A] via-[#1E293B] to-[#334155]'
+      : app.category === 'games'
+      ? 'from-[#7C2D12] via-[#B45309] to-[#451A03]'
+      : 'from-[#9E1410] via-[#B81D18] to-[#3F0B09]';
+  const gradientClass = app.featuredGradient || fallbackGradient;
+  const showBg = Boolean(app.featuredBgUrl) && !imgFailed;
+
+  return (
+    <div
+      className={`relative w-full h-[180px] sm:h-[200px] rounded-[24px] overflow-hidden bg-gradient-to-br ${gradientClass} text-white flex items-end shadow-sm`}
+    >
+      {showBg && (
+        <img
+          src={app.featuredBgUrl}
+          alt="Featured banner preview"
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          className="absolute inset-0 w-full h-full object-cover object-center"
+        />
+      )}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/82 via-black/40 to-black/14"
+      />
+      <div className="relative z-10 flex w-full items-end justify-between gap-3 p-4">
+        <div className="flex items-end gap-3 min-w-0 flex-1">
+          <AppIconTile
+            title={app.title || 'App'}
+            category={app.category}
+            coverUrl={app.coverUrl}
+            coverPreset={app.coverPreset}
+            sizeClass="w-12 h-12 ring-white/30"
+          />
+          <div className="min-w-0 flex-1">
+            <p className="text-[10.5px] font-semibold text-white/80 truncate">
+              {t.editorsChoice} · {CATEGORY_LABELS[app.category]}
+            </p>
+            <p className="font-display text-base font-bold text-white truncate leading-tight">
+              {app.title || 'Featured App'}
+            </p>
+            <p className="text-[11px] text-white/85 truncate">{app.authorName || 'Developer'}</p>
+          </div>
+        </div>
+        <span className="shrink-0 px-4 py-1.5 rounded-full bg-white text-[#141519] text-xs font-semibold">
+          {t.install}
+        </span>
       </div>
     </div>
   );

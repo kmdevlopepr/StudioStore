@@ -2,9 +2,9 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 /* Material Design 3 (Material You) Tonal System — Seed #D91E18 */
@@ -64,15 +64,45 @@
     scroll-behavior: smooth;
     background-color: var(--md-surface);
     color: var(--md-on-surface);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html[lang="ar"],
+  html[dir="rtl"] {
+    --font-display: "Tajawal", "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --font-sans: "Tajawal", "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans);
+  }
+
+  html[lang="ar"] body,
+  html[dir="rtl"] body {
+    line-height: 1.62;
+    letter-spacing: 0;
+  }
+
+  html[lang="ar"] button,
+  html[dir="rtl"] button,
+  html[lang="ar"] input,
+  html[dir="rtl"] input,
+  html[lang="ar"] select,
+  html[dir="rtl"] select,
+  html[lang="ar"] textarea,
+  html[dir="rtl"] textarea {
+    font-family: var(--font-sans);
+    letter-spacing: 0;
   }
 
   body {
     background-color: var(--md-surface);
     color: var(--md-on-surface);
+    font-family: var(--font-sans);
+    overflow-wrap: break-word;
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
+    text-wrap: balance;
   }
 
   button:not(:disabled),

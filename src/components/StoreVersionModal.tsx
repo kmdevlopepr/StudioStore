@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Globe,
+  Package,
   RefreshCw,
   ShieldCheck,
   Smartphone,
@@ -61,6 +62,7 @@ export function StoreVersionModal({
   const { lang, toggleLang, t } = useLanguage();
   const [checking, setChecking] = useState(false);
   const [checkedStatus, setCheckedStatus] = useState<string | null>(null);
+  const [logoFailed, setLogoFailed] = useState(false);
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -135,12 +137,19 @@ export function StoreVersionModal({
 
         <div className="p-5 space-y-5">
           {/* Brand Header */}
-          <div className="flex items-center gap-4 p-4 rounded-2xl bg-[#F5F6F9] dark:bg-[#0F1115] border border-slate-200/70 dark:border-zinc-800">
-            <img
-              src={BRAND_ICON_SRC}
-              alt="BuildShelf"
-              className="w-16 h-16 rounded-[24%] object-cover shadow-md shrink-0"
-            />
+          <div className="flex items-center gap-4 p-4 rounded-[24px] bg-[var(--md-surface-container)]">
+            {logoFailed ? (
+              <div className="w-16 h-16 rounded-[24%] bg-[var(--md-primary)] text-[var(--md-on-primary)] flex items-center justify-center shadow-md shrink-0">
+                <Package className="w-8 h-8" strokeWidth={2} />
+              </div>
+            ) : (
+              <img
+                src={BRAND_ICON_SRC}
+                alt="BuildShelf"
+                onError={() => setLogoFailed(true)}
+                className="w-16 h-16 rounded-[24%] object-cover shadow-md shrink-0"
+              />
+            )}
             <div className="min-w-0 flex-1">
               <h3 className="font-display text-xl font-extrabold text-[#111318] dark:text-white leading-none">
                 Build<span className="text-[#D91E18]">Shelf</span>
