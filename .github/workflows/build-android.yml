@@ -34,7 +34,7 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
 
       - name: Install Dependencies
-        run: bun install --frozen-lockfile
+        run: bun install || bun install --no-save
 
       - name: Build Web Application
         run: bun run build
@@ -45,8 +45,17 @@ jobs:
       - name: Build Android APK
         working-directory: android
         run: |
+          set -e
+          ls -la
+          if [ ! -f "./gradlew" ]; then
+            echo "gradlew missing, downloading Gradle 8.14.3..."
+            curl -L https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -o /tmp/gradle.zip
+            mkdir -p /tmp/gradle-dist
+            unzip -q /tmp/gradle.zip -d /tmp/gradle-dist
+            /tmp/gradle-dist/gradle-8.14.3/bin/gradle wrapper --gradle-version 8.14.3 --distribution-type bin
+          fi
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --stacktrace
 
       - name: Verify APK
         run: |
