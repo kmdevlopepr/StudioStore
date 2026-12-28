@@ -17,6 +17,22 @@ allprojects {
     }
 }
 
+gradle.beforeProject { project ->
+    if (project.hasProperty('android')) {
+        project.android.compileSdk = 34
+        project.android.compileSdkVersion = 'android-34'
+    }
+}
+
+subprojects { sub ->
+    plugins.withId('com.android.library') {
+        sub.android.compileSdk = 34
+    }
+    plugins.withId('com.android.application') {
+        sub.android.compileSdk = 34
+    }
+}
+
 task clean(type: Delete) {
     delete rootProject.buildDir
 }
