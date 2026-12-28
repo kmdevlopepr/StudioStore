@@ -1,3 +1,55 @@
+name: Build KM STUDIO Store Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Verify and Install Android SDK Platforms
+        run: |
+          set -e
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          export ANDROID_HOME="$ANDROID_SDK_ROOT"
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-34" \
+            "platforms;android-35" \
+            "build-tools;34.0.0" \
+            "build-tools;35.0.0"
+
+      - name: Install Dependencies
+        run: bun install || bun install --no-save
+
+      - name: Build Web Application
+        run: bun run build
+
+      - name: Sync Capacitor Android
+        run: bunx cap sync android
+
       - name: Build Android APK
         working-directory: android
         run: |
@@ -5,26 +57,42 @@
           set -o pipefail
           cat << 'EOF' > /tmp/sdk-fix.gradle
           gradle.beforeProject { p ->
-              p.extensions.extraProperties.set("compileSdkVersion", 34)
-              p.extensions.extraProperties.set("targetSdkVersion", 34)
+              p.ext.set("compileSdkVersion", 34)
+              p.ext.set("targetSdkVersion", 34)
           }
-          allprojects { p ->
-              p.afterEvaluate {
+          gradle.projectsEvaluated {
+              rootProject.allprojects { p ->
                   def androidExt = p.extensions.findByName("android")
                   if (androidExt != null) {
                       try {
-                          if (androidExt.compileSdk == 37) {
-                              println "PATCHING ${p.path}: compileSdk 37 -> 34"
-                              androidExt.compileSdk = 34
-                          }
+                          androidExt.compileSdk = 34
                       } catch (ignored) {}
                   }
               }
           }
           EOF
+          if [ ! -f "./gradlew" ]; then
+            curl -L https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -o /tmp/gradle.zip
+            mkdir -p /tmp/gradle-dist
+            unzip -q /tmp/gradle.zip -d /tmp/gradle-dist
+            /tmp/gradle-dist/gradle-8.14.3/bin/gradle wrapper --gradle-version 8.14.3 --distribution-type bin
+          fi
           chmod +x gradlew
           ./gradlew assembleDebug --init-script /tmp/sdk-fix.gradle --console=plain --stacktrace 2>&1 | tee /tmp/gradle.log || {
             echo "=== FIRST FAILURE ==="
             grep -n -C 5 -E "FAILURE:|What went wrong:|Caused by:|Could not|Failed to find|error:" /tmp/gradle.log | head -n 60
             exit 1
           }
+
+      - name: Verify APK
+        run: |
+          test -f android/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: KM-STUDIO-Store-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
