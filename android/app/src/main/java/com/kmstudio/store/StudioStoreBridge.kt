@@ -34,6 +34,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -110,12 +111,71 @@ class StudioStoreBridge(
         mainHandler.post { onLaunchGoogleSignIn(cleanId) }
     }
 
+    @JavascriptInterface
+    fun getSigningSha1(): String {
+        return readSigningSha1()
+    }
+
+    @JavascriptInterface
+    fun openExternalUrl(url: String): Boolean {
+        if (!originAllowed) return false
+        val trimmed = url.trim()
+        val uri = try {
+            Uri.parse(trimmed)
+        } catch (_: Throwable) {
+            return false
+        }
+        if (uri.scheme?.lowercase() != "https") return false
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun readSigningSha1(): String {
+        return try {
+            val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = packageManager.getPackageInfo(
+                    appContext.packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                val signingInfo = info.signingInfo
+                val sig = if (signingInfo != null && signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners?.firstOrNull()
+                } else {
+                    signingInfo?.signingCertificateHistory?.firstOrNull()
+                }
+                sig?.toByteArray()
+            } else {
+                @Suppress("DEPRECATION")
+                val info = packageManager.getPackageInfo(
+                    appContext.packageName,
+                    PackageManager.GET_SIGNATURES
+                )
+                @Suppress("DEPRECATION")
+                info.signatures?.firstOrNull()?.toByteArray()
+            }
+            if (certBytes == null) return ""
+            val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+            digest.joinToString(":") { "%02X".format(it) }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
     fun dispatchGoogleAuthResult(
         idToken: String?,
         email: String?,
         displayName: String?,
         photoUrl: String?,
         error: String?,
+        sha1: String? = null,
+        code: Int? = null,
     ) {
         val payload = JSONObject().apply {
             if (!idToken.isNullOrBlank()) put("idToken", idToken)
@@ -123,6 +183,8 @@ class StudioStoreBridge(
             if (!displayName.isNullOrBlank()) put("displayName", displayName)
             if (!photoUrl.isNullOrBlank()) put("photoUrl", photoUrl)
             if (!error.isNullOrBlank()) put("error", error)
+            if (!sha1.isNullOrBlank()) put("sha1", sha1)
+            if (code != null) put("code", code)
         }.toString()
         mainHandler.post {
             if (!isOriginAllowed(webView.url)) return@post

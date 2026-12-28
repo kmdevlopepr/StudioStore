@@ -1,8 +1,12 @@
 import { useState } from 'react';
 import {
   Bell,
+  Check,
   Code2,
+  Copy,
   Download,
+  ExternalLink,
+  Fingerprint,
   Folder,
   Globe,
   Info,
@@ -27,6 +31,11 @@ import { useLanguage } from '../i18n.tsx';
 import { supportsDirectoryPicker } from '../utils/settingsStorage.ts';
 import { COMMON_COUNTRIES, getCountryLabel } from '../utils/countryAvailability.ts';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
+import { isCapacitorAndroidShell } from '../firebase.ts';
+import { getNativeSigningSha1, openNativeExternalUrl } from '../utils/nativeInstalledApps.ts';
+
+const FIREBASE_CONSOLE_URL =
+  'https://console.firebase.google.com/project/gen-lang-client-0433630960/settings/general';
 
 interface SettingsPageProps {
   settings: UserSettings;
@@ -97,7 +106,10 @@ export function SettingsPage({
   const [confirmClear, setConfirmClear] = useState(false);
   const [folderDraft, setFolderDraft] = useState(settings.downloadFolderLabel);
   const [editingFolder, setEditingFolder] = useState(false);
+  const [copiedSha1, setCopiedSha1] = useState(false);
   const canPickFolder = supportsDirectoryPicker();
+  const inAndroidApk = isCapacitorAndroidShell();
+  const liveApkSha1 = inAndroidApk ? getNativeSigningSha1() : null;
 
   const themeOptions: { id: ThemePreference; label: string; icon: typeof Sun }[] = [
     { id: 'light', label: t.lightMode, icon: Sun },
@@ -410,6 +422,63 @@ export function SettingsPage({
           {t.privacySection}
         </div>
         <div className="divide-y divide-slate-200 dark:divide-white/10">
+          <ToggleRow
+            label="Google Sign-In SHA-1 fingerprint"
+            description={
+              settings.googleSha1FingerprintEnabled
+                ? 'ON: uses native Android Google Sign-In (requires SHA-1 registered under com.kmstudio.store in Firebase Console).'
+                : 'OFF: skips the native SHA-1 picker so Google Sign-In opens in browser without error code 10.'
+            }
+            checked={settings.googleSha1FingerprintEnabled}
+            onChange={(val) => onUpdateSettings({ googleSha1FingerprintEnabled: val })}
+          />
+          {settings.googleSha1FingerprintEnabled && inAndroidApk && (
+            <div className="py-3 space-y-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <Fingerprint className="h-3.5 w-3.5 text-[#D91E18]" />
+                <span>This APK&apos;s SHA-1 fingerprint</span>
+              </div>
+              {liveApkSha1 ? (
+                <div className="flex items-center gap-2">
+                  <code className="flex-1 min-w-0 truncate rounded-xl bg-white dark:bg-[#23262E] px-3 py-2 font-mono text-[11px] text-slate-900 dark:text-slate-100">
+                    {liveApkSha1}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(liveApkSha1).then(() => {
+                        setCopiedSha1(true);
+                        window.setTimeout(() => setCopiedSha1(false), 1800);
+                      }).catch(() => {});
+                    }}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-[#FCE8E6] px-3 text-xs font-semibold text-[#B81D18] dark:bg-[#D91E18]/25 dark:text-[#FF8A85]"
+                  >
+                    {copiedSha1 ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedSha1 ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Update to the latest APK build to display and copy this APK&apos;s SHA-1 directly here.
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (openNativeExternalUrl(FIREBASE_CONSOLE_URL)) return;
+                  const a = document.createElement('a');
+                  a.href = FIREBASE_CONSOLE_URL;
+                  a.target = '_blank';
+                  a.rel = 'noopener noreferrer';
+                  a.click();
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D91E18] dark:text-[#FF8A85] hover:underline"
+              >
+                Open Firebase Console
+                <ExternalLink className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
           <ToggleRow
             label="Share anonymous usage metrics"
             description="Disabled by default. Helps improve store performance."

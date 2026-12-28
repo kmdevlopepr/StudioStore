@@ -580,8 +580,10 @@ export async function syncGoogleUserToSqlite(fbUser: {
   };
 }
 
-export async function signInWithGoogleAccount(): Promise<StoreUser> {
-  const fbUser = await signInWithGoogle();
+export async function signInWithGoogleAccount(options?: {
+  useNativeSha1?: boolean;
+}): Promise<StoreUser> {
+  const fbUser = await signInWithGoogle(options);
   return syncGoogleUserToSqlite(fbUser);
 }
 

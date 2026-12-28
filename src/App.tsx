@@ -2214,6 +2214,10 @@ function StudioStoreApp() {
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={handleAuthenticated}
+        useNativeSha1={settings.googleSha1FingerprintEnabled}
+        onToggleNativeSha1={(enabled) =>
+          handleUpdateSettings({ googleSha1FingerprintEnabled: enabled })
+        }
       />
 
       {toast && (

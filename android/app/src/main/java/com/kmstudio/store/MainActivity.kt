@@ -70,11 +70,16 @@ class MainActivity : BridgeActivity() {
                 )
             }
         } catch (e: ApiException) {
+            val liveSha1 = storeBridge?.readSigningSha1().orEmpty()
             val friendly = when (e.statusCode) {
                 GoogleSignInStatusCodes.SIGN_IN_CANCELLED ->
                     "Google Sign-In was cancelled."
                 GoogleSignInStatusCodes.DEVELOPER_ERROR ->
-                    "Google Sign-In needs this APK's SHA-1 fingerprint registered under com.kmstudio.store in Firebase Console (code 10)."
+                    if (liveSha1.isNotEmpty()) {
+                        "Google Sign-In needs this APK's SHA-1 fingerprint ($liveSha1) registered under com.kmstudio.store in Firebase Console (code 10)."
+                    } else {
+                        "Google Sign-In needs this APK's SHA-1 fingerprint registered under com.kmstudio.store in Firebase Console (code 10)."
+                    }
                 GoogleSignInStatusCodes.NETWORK_ERROR ->
                     "Network error during Google Sign-In. Check your connection and try again."
                 else ->
@@ -85,7 +90,9 @@ class MainActivity : BridgeActivity() {
                 email = null,
                 displayName = null,
                 photoUrl = null,
-                error = friendly
+                error = friendly,
+                sha1 = if (liveSha1.isNotEmpty()) liveSha1 else null,
+                code = e.statusCode
             )
         } catch (t: Throwable) {
             storeBridge?.dispatchGoogleAuthResult(

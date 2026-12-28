@@ -196,11 +196,10 @@ jobs:
           test -f "$APK_PATH"
           ls -lh "$APK_PATH"
           echo "=== SIGNING CERTIFICATE (Add SHA-1 to Firebase Console -> com.kmstudio.store) ==="
+          keytool -printcert -jarfile "$APK_PATH" 2>/dev/null | grep -E "SHA1:|SHA256:" || true
           APKSIGNER="${ANDROID_SDK_ROOT}/build-tools/36.0.0/apksigner"
           if [ -x "$APKSIGNER" ]; then
             "$APKSIGNER" verify --print-certs "$APK_PATH" || true
-          else
-            keytool -printcert -jarfile "$APK_PATH" || true
           fi
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
 

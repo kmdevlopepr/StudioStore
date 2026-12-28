@@ -154,14 +154,32 @@ export function isCapacitorAndroidShell(): boolean {
   );
 }
 
-export async function signInWithGoogle(): Promise<User> {
+export interface GoogleSignInOptions {
+  useNativeSha1?: boolean;
+}
+
+export interface GoogleAuthError extends Error {
+  sha1?: string;
+  code?: number;
+  sha1Disabled?: boolean;
+}
+
+export async function signInWithGoogle(options?: GoogleSignInOptions): Promise<User> {
   if (!firebaseAuth) {
     throw new Error('Google Sign-In is unavailable in this session. Use email sign-in below.');
   }
 
-  // Standalone Android APK: use the real native Google Sign-In bridge and exchange
-  // its genuine Google ID token with Firebase Auth via signInWithCredential().
+  // Standalone Android APK: use the real native Google Sign-In bridge when SHA-1
+  // fingerprint verification is enabled, or skip cleanly when the user toggles it off.
   if (isCapacitorAndroidShell()) {
+    const useNativeSha1 = options?.useNativeSha1 !== false;
+    if (!useNativeSha1) {
+      const err: GoogleAuthError = new Error(
+        'Native APK SHA-1 fingerprint check is turned OFF. Use Email & Password below or open the web app in your browser to sign in with Google.'
+      );
+      err.sha1Disabled = true;
+      throw err;
+    }
     if (!hasNativeGoogleSignIn()) {
       throw new Error(
         'Install the latest KM Studio Store APK update to enable native Google Sign-In, or sign in with email below.'
@@ -174,7 +192,10 @@ export async function signInWithGoogle(): Promise<User> {
     }
     const nativeRes = await requestNativeGoogleSignIn(googleOAuthClientId);
     if (nativeRes.error) {
-      throw new Error(nativeRes.error);
+      const err: GoogleAuthError = new Error(nativeRes.error);
+      if (nativeRes.sha1) err.sha1 = nativeRes.sha1;
+      if (typeof nativeRes.code === 'number') err.code = nativeRes.code;
+      throw err;
     }
     if (!nativeRes.idToken) {
       throw new Error('Google Sign-In was cancelled or did not return an ID token.');

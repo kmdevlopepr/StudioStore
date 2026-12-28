@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "801469978125",
+    "project_id": "gen-lang-client-0433630960",
+    "storage_bucket": "gen-lang-client-0433630960.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:801469978125:android:d3efe73f065d2be271e744",
+        "android_client_info": {
+          "package_name": "com.kmstudio.store"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "801469978125-l7oqqj5gsaclclig6a2lr5jiclufl8c9.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDdpPkjo_g4gk9yJI2xPiAAEF5P4_i6Zag"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "801469978125-l7oqqj5gsaclclig6a2lr5jiclufl8c9.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

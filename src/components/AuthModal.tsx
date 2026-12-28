@@ -1,5 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Database, Lock, Mail, ShieldCheck, User, X } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Database,
+  ExternalLink,
+  Fingerprint,
+  Lock,
+  Mail,
+  ShieldCheck,
+  User,
+  X,
+} from 'lucide-react';
 import { BOOTSTRAP_ADMIN_EMAIL, type StoreUser } from '../types.ts';
 import {
   getHasOwnerAccount,
@@ -8,16 +19,30 @@ import {
   signInWithGoogleAccount,
 } from '../services/storeService.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
-import { isCapacitorAndroidShell } from '../firebase.ts';
+import { isCapacitorAndroidShell, type GoogleAuthError } from '../firebase.ts';
+import { getNativeSigningSha1, openNativeExternalUrl } from '../utils/nativeInstalledApps.ts';
 import { useLanguage } from '../i18n.tsx';
+
+const FIREBASE_CONSOLE_URL =
+  'https://console.firebase.google.com/project/gen-lang-client-0433630960/settings/general';
+const WEB_STORE_URL =
+  'https://ais-pre-xxlwquuwrvf7yhsr6qnh6v-734966080533.europe-west2.run.app';
 
 interface AuthModalProps {
   open: boolean;
   onClose: () => void;
   onAuthenticated: (user: StoreUser) => void;
+  useNativeSha1?: boolean;
+  onToggleNativeSha1?: (enabled: boolean) => void;
 }
 
-export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
+export function AuthModal({
+  open,
+  onClose,
+  onAuthenticated,
+  useNativeSha1 = true,
+  onToggleNativeSha1,
+}: AuthModalProps) {
   const { lang } = useLanguage();
   const [mode, setMode] = useState<'signin' | 'register'>('signin');
   const [hasOwner, setHasOwner] = useState(true);
@@ -27,10 +52,19 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [sha1FromError, setSha1FromError] = useState<string | null>(null);
+  const [isCode10, setIsCode10] = useState(false);
+  const [copiedSha1, setCopiedSha1] = useState(false);
+
+  const inAndroidApk = isCapacitorAndroidShell();
+  const liveApkSha1 = sha1FromError || (inAndroidApk ? getNativeSigningSha1() : null);
 
   useEffect(() => {
     if (!open) return;
     setError('');
+    setSha1FromError(null);
+    setIsCode10(false);
+    setCopiedSha1(false);
     getHasOwnerAccount()
       .then((exists) => {
         setHasOwner(exists);
@@ -45,16 +79,46 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
 
   const isBusy = submitting || googleSubmitting;
 
+  const handleCopySha1 = (value: string) => {
+    navigator.clipboard?.writeText(value).then(() => {
+      setCopiedSha1(true);
+      window.setTimeout(() => setCopiedSha1(false), 1800);
+    }).catch(() => {});
+  };
+
+  const handleOpenExternal = (url: string) => {
+    if (inAndroidApk && openNativeExternalUrl(url)) return;
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.click();
+  };
+
   const handleGoogleSignIn = async () => {
     setError('');
+    setSha1FromError(null);
+    setIsCode10(false);
+
+    if (inAndroidApk && !useNativeSha1) {
+      handleOpenExternal(WEB_STORE_URL);
+      return;
+    }
+
     setGoogleSubmitting(true);
     try {
-      const user = await signInWithGoogleAccount();
+      const user = await signInWithGoogleAccount({ useNativeSha1 });
       onAuthenticated(user);
       setPassword('');
       onClose();
     } catch (err) {
-      setError(getReadableErrorMessage(err, 'Unable to sign in with Google.'));
+      const authErr = err as GoogleAuthError;
+      if (authErr?.sha1) setSha1FromError(authErr.sha1);
+      const rawMsg = getReadableErrorMessage(err, 'Unable to sign in with Google.');
+      if (authErr?.code === 10 || rawMsg.includes('code 10') || rawMsg.includes('SHA-1')) {
+        setIsCode10(true);
+      }
+      setError(rawMsg);
     } finally {
       setGoogleSubmitting(false);
     }
@@ -164,16 +228,100 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
                 ? lang === 'ar'
                   ? 'جارٍ الاتصال بـ Google...'
                   : 'Connecting to Google...'
+                : inAndroidApk && !useNativeSha1
+                ? lang === 'ar'
+                  ? 'فتح تسجيل الدخول بـ Google في المتصفح'
+                  : 'Sign in with Google in browser'
                 : lang === 'ar'
                 ? 'المتابعة باستخدام Google'
                 : 'Continue with Google'}
             </span>
           </button>
 
-          {isCapacitorAndroidShell() && (
-            <p className="text-[11px] leading-relaxed text-[var(--md-on-surface-variant)] text-center px-1">
-              Uses the native Android Google account picker (requires this APK&apos;s SHA-1 fingerprint registered once in Firebase Console).
-            </p>
+          {/* Toggle SHA-1 fingerprint check inside Android APK (or always accessible when code 10 occurs) */}
+          {(inAndroidApk || isCode10) && (
+            <div className="rounded-2xl bg-[var(--md-surface-container)] border border-[var(--md-outline-variant)]/35 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 flex items-center gap-2">
+                  <Fingerprint className="w-4 h-4 shrink-0 text-[var(--md-primary)]" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[var(--md-on-surface)]">
+                      APK SHA-1 fingerprint check
+                    </p>
+                    <p className="text-[11px] text-[var(--md-on-surface-variant)] leading-snug">
+                      {useNativeSha1
+                        ? 'ON: uses native Android Google Sign-In.'
+                        : 'OFF: skips native picker to avoid code 10.'}
+                    </p>
+                  </div>
+                </div>
+                {onToggleNativeSha1 && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={useNativeSha1}
+                    aria-label="Toggle APK SHA-1 fingerprint check"
+                    onClick={() => {
+                      onToggleNativeSha1(!useNativeSha1);
+                      setError('');
+                      setIsCode10(false);
+                    }}
+                    className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                      useNativeSha1 ? 'bg-[#D91E18]' : 'bg-slate-400 dark:bg-white/20'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                        useNativeSha1 ? 'start-[22px]' : 'start-0.5'
+                      }`}
+                    />
+                  </button>
+                )}
+              </div>
+
+              {useNativeSha1 && (liveApkSha1 || isCode10) && (
+                <div className="space-y-2 pt-2 border-t border-[var(--md-outline-variant)]/25">
+                  {liveApkSha1 && (
+                    <div className="flex items-center gap-2">
+                      <code className="flex-1 min-w-0 truncate rounded-xl bg-[var(--md-surface-container-highest)] px-2.5 py-1.5 font-mono text-[10.5px] text-[var(--md-on-surface)]">
+                        {liveApkSha1}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => handleCopySha1(liveApkSha1)}
+                        className="min-h-[30px] shrink-0 px-2.5 rounded-full bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] text-[11px] font-semibold inline-flex items-center gap-1"
+                      >
+                        {copiedSha1 ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        {copiedSha1 ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenExternal(FIREBASE_CONSOLE_URL)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#D91E18] dark:text-[#FF8A85] hover:underline"
+                    >
+                      Register SHA-1 in Firebase Console
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                    {isCode10 && onToggleNativeSha1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onToggleNativeSha1(false);
+                          setError('');
+                          setIsCode10(false);
+                        }}
+                        className="text-[11px] font-semibold text-[var(--md-on-surface-variant)] underline"
+                      >
+                        Turn off check
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           <div className="flex items-center gap-3 text-[11px] font-medium text-[var(--md-on-surface-variant)]">

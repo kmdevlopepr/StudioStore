@@ -50,6 +50,10 @@ export function loadUserSettings(): UserSettings {
         typeof parsed.preferredCountry === 'string'
           ? parsed.preferredCountry.trim().toUpperCase().slice(0, 2)
           : '',
+      googleSha1FingerprintEnabled:
+        typeof parsed.googleSha1FingerprintEnabled === 'boolean'
+          ? parsed.googleSha1FingerprintEnabled
+          : DEFAULT_USER_SETTINGS.googleSha1FingerprintEnabled,
     };
   } catch {
     return { ...DEFAULT_USER_SETTINGS };

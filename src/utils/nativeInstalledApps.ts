@@ -15,6 +15,8 @@ export interface BuildShelfNativeBridge {
   setKeepScreenOn?: (enabled: boolean) => void;
   getAppVersion?: () => string;
   signInWithGoogle?: (webClientId: string) => void;
+  getSigningSha1?: () => string;
+  openExternalUrl?: (url: string) => boolean;
 }
 
 declare global {
@@ -346,6 +348,33 @@ export interface NativeGoogleAuthResult {
   displayName?: string;
   photoUrl?: string;
   error?: string;
+  sha1?: string;
+  code?: number;
+}
+
+/** Read this APK's live SHA-1 signing certificate fingerprint when running in Android. */
+export function getNativeSigningSha1(): string | null {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.getSigningSha1 !== 'function') return null;
+  try {
+    const val = bridge.getSigningSha1()?.trim();
+    return val ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Open a trusted HTTPS URL in Android's system browser. */
+export function openNativeExternalUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!/^https:\/\//i.test(trimmed)) return false;
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.openExternalUrl !== 'function') return false;
+  try {
+    return Boolean(bridge.openExternalUrl(trimmed));
+  } catch {
+    return false;
+  }
 }
 
 /** True when the Android shell exposes native Google Sign-In (Play Services Auth). */
