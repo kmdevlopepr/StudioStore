@@ -54,22 +54,7 @@ jobs:
         working-directory: android
         run: |
           set -e
-          cat << 'EOF' >> build.gradle
-
-          subprojects { sub ->
-              afterEvaluate {
-                  if (sub.hasProperty('android')) {
-                      def ext = sub.android
-                      if (ext.hasProperty('compileSdk') && ext.compileSdk == 37) {
-                          ext.compileSdk = 35
-                      }
-                      if (ext.hasProperty('compileSdkVersion') && ext.compileSdkVersion == 'android-37') {
-                          ext.compileSdkVersion = 'android-35'
-                      }
-                  }
-              }
-          }
-          EOF
+          set -o pipefail
           ls -la
           if [ ! -f "./gradlew" ]; then
             echo "gradlew missing, downloading Gradle 8.14.3..."
@@ -79,7 +64,11 @@ jobs:
             /tmp/gradle-dist/gradle-8.14.3/bin/gradle wrapper --gradle-version 8.14.3 --distribution-type bin
           fi
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleDebug --console=plain --stacktrace 2>&1 | tee /tmp/gradle.log || {
+            echo "=== FIRST FAILURE ==="
+            grep -n -C 5 -E "FAILURE:|What went wrong:|Caused by:|Could not|Failed to find|error:" /tmp/gradle.log | head -n 60
+            exit 1
+          }
 
       - name: Verify APK
         run: |
