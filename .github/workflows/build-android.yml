@@ -38,8 +38,10 @@ jobs:
             "platform-tools" \
             "platforms;android-34" \
             "platforms;android-35" \
+            "platforms;android-36" \
             "build-tools;34.0.0" \
-            "build-tools;35.0.0"
+            "build-tools;35.0.0" \
+            "build-tools;36.0.0"
 
       - name: Install Dependencies
         run: bun install || bun install --no-save
@@ -57,15 +59,15 @@ jobs:
           set -o pipefail
           cat << 'EOF' > /tmp/sdk-fix.gradle
           gradle.beforeProject { p ->
-              p.ext.set("compileSdkVersion", 34)
-              p.ext.set("targetSdkVersion", 34)
+              p.ext.set("compileSdkVersion", 36)
+              p.ext.set("targetSdkVersion", 36)
           }
           gradle.projectsEvaluated {
               rootProject.allprojects { p ->
                   def androidExt = p.extensions.findByName("android")
                   if (androidExt != null) {
                       try {
-                          androidExt.compileSdk = 34
+                          androidExt.compileSdk = 36
                       } catch (ignored) {}
                   }
               }
