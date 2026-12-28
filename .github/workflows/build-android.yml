@@ -1,8 +1,8 @@
-name: Build KM STUDIO Store Android APK
+name: build km studio store android apk
 
 on:
   push:
-    branches: [main]
+    branches: [ main ]
   workflow_dispatch:
 
 permissions:
@@ -26,25 +26,14 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Verify and Install Android SDK Platforms
-        run: |
-          set -e
-          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
-          export ANDROID_HOME="$ANDROID_SDK_ROOT"
-          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          test -x "$SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" \
-            "platform-tools" \
-            "platforms;android-35" \
-            "platforms;android-36" \
-            "platforms;android-37" \
-            "build-tools;35.0.0" \
-            "build-tools;36.0.0"
-          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" "build-tools;37.0.0" || true
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          platforms: android-36,android-35
+          build-tools: 36.0.0,35.0.0
 
       - name: Install Dependencies
-        run: bun install --no-save || bun install
+        run: bun install || bun install --no-save
 
       - name: Build Web Application
         run: bun run build
@@ -55,19 +44,19 @@ jobs:
       - name: Build Android APK
         working-directory: android
         run: |
-          set -e
-          set -o pipefail
-          grep -rn "JavaVersion\.VERSION\b\|JavaVersion\.VERSION\." . ../node_modules/@capacitor 2>/dev/null || true
+          set -eo pipefail
+          ls -la
           if [ ! -f "./gradlew" ]; then
+            echo "gradlew missing, downloading Gradle 8.14.3..."
             curl -L https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -o /tmp/gradle.zip
             mkdir -p /tmp/gradle-dist
             unzip -q /tmp/gradle.zip -d /tmp/gradle-dist
             /tmp/gradle-dist/gradle-8.14.3/bin/gradle wrapper --gradle-version 8.14.3 --distribution-type bin
           fi
           chmod +x gradlew
-          ./gradlew assembleDebug --console=plain --stacktrace 2>&1 | tee /tmp/gradle.log || {
-            echo "=== FIRST FAILURE ==="
-            grep -n -C 6 -E "FAILURE:|What went wrong:|Caused by:|No such property|AAR metadata|compileSdk|platforms;android-|Could not|Failed to find" /tmp/gradle.log | head -n 80
+          ./gradlew assembleDebug --console=plain --stacktrace | tee /tmp/gradle.log || {
+            echo "Gradle build failed. Printing first failure stack trace:"
+            grep -B 2 -A 10 "FAILURE:" /tmp/gradle.log || head -n 100 /tmp/gradle.log
             exit 1
           }
 
