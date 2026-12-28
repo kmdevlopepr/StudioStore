@@ -36,15 +36,13 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" \
             "platform-tools" \
-            "platforms;android-34" \
             "platforms;android-35" \
             "platforms;android-36" \
-            "build-tools;34.0.0" \
             "build-tools;35.0.0" \
             "build-tools;36.0.0"
 
       - name: Install Dependencies
-        run: bun install || bun install --no-save
+        run: bun install --no-save || bun install
 
       - name: Build Web Application
         run: bun run build
@@ -57,22 +55,6 @@ jobs:
         run: |
           set -e
           set -o pipefail
-          cat << 'EOF' > /tmp/sdk-fix.gradle
-          gradle.beforeProject { p ->
-              p.ext.set("compileSdkVersion", 36)
-              p.ext.set("targetSdkVersion", 36)
-          }
-          gradle.projectsEvaluated {
-              rootProject.allprojects { p ->
-                  def androidExt = p.extensions.findByName("android")
-                  if (androidExt != null) {
-                      try {
-                          androidExt.compileSdk = 36
-                      } catch (ignored) {}
-                  }
-              }
-          }
-          EOF
           if [ ! -f "./gradlew" ]; then
             curl -L https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -o /tmp/gradle.zip
             mkdir -p /tmp/gradle-dist
@@ -80,9 +62,9 @@ jobs:
             /tmp/gradle-dist/gradle-8.14.3/bin/gradle wrapper --gradle-version 8.14.3 --distribution-type bin
           fi
           chmod +x gradlew
-          ./gradlew assembleDebug --init-script /tmp/sdk-fix.gradle --console=plain --stacktrace 2>&1 | tee /tmp/gradle.log || {
+          ./gradlew assembleDebug --console=plain --stacktrace 2>&1 | tee /tmp/gradle.log || {
             echo "=== FIRST FAILURE ==="
-            grep -n -C 5 -E "FAILURE:|What went wrong:|Caused by:|Could not|Failed to find|error:" /tmp/gradle.log | head -n 60
+            grep -n -C 6 -E "FAILURE:|What went wrong:|Caused by:|AAR metadata|compileSdk|Could not|Failed to find" /tmp/gradle.log | head -n 80
             exit 1
           }
 
