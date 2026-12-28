@@ -26,11 +26,45 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          platforms: android-34,android-35
-          build-tools: 34.0.0,35.0.0
+      - name: Verify and Install Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "Using Android SDK at: $SDK_ROOT"
+
+          SDKMANAGER=""
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          else
+            LATEST_TOOLS=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 2 -path "*/bin/sdkmanager" -type f 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_TOOLS" ] && [ -x "$LATEST_TOOLS" ]; then
+              SDKMANAGER="$LATEST_TOOLS"
+            fi
+          fi
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found under $SDK_ROOT/cmdline-tools"
+            ls -la "$SDK_ROOT" "$SDK_ROOT/cmdline-tools" 2>&1 || true
+            exit 1
+          fi
+
+          echo "Using sdkmanager: $SDKMANAGER"
+          { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-36" \
+            "platforms;android-35" \
+            "build-tools;36.0.0" \
+            "build-tools;35.0.0"
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          printf 'sdk.dir=%s\n' "$SDK_ROOT" > android/local.properties
+
+          ls -la "$SDK_ROOT/platforms" "$SDK_ROOT/build-tools"
 
       - name: Install Dependencies
         run: bun install || bun install --no-save
@@ -43,20 +77,22 @@ jobs:
 
       - name: Build Android APK
         working-directory: android
+        shell: bash
         run: |
           set -eo pipefail
           ls -la
           if [ ! -f "./gradlew" ]; then
             echo "gradlew missing, downloading Gradle 8.14.3..."
-            curl -L https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -o /tmp/gradle.zip
+            rm -rf /tmp/gradle.zip /tmp/gradle-dist
+            curl -fsSL https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -o /tmp/gradle.zip
             mkdir -p /tmp/gradle-dist
             unzip -q /tmp/gradle.zip -d /tmp/gradle-dist
             /tmp/gradle-dist/gradle-8.14.3/bin/gradle wrapper --gradle-version 8.14.3 --distribution-type bin
           fi
           chmod +x gradlew
           ./gradlew assembleDebug --console=plain --stacktrace | tee /tmp/gradle.log || {
-            echo "Gradle build failed. Printing first failure stack trace:"
-            grep -B 2 -A 10 "FAILURE:" /tmp/gradle.log || head -n 100 /tmp/gradle.log
+            echo "=== FIRST FAILURE ==="
+            grep -B 3 -A 15 -m 1 "FAILURE:" /tmp/gradle.log || tail -n 120 /tmp/gradle.log
             exit 1
           }
 
