@@ -6,9 +6,16 @@ export interface BuildShelfNativeBridge {
   getInstalledVersion?: (packageName: string) => string;
   openApp?: (packageName: string) => boolean;
   installOrUpdateApk?: (url: string, packageName: string, appTitle: string) => boolean;
+  installOrUpdateApkForApp?: (
+    url: string,
+    appId: string,
+    packageName: string,
+    appTitle: string
+  ) => boolean;
   downloadFile?: (url: string, fileName: string, title: string) => boolean;
   saveBase64File?: (base64Data: string, fileName: string, mimeType: string) => boolean;
   notifyAppUpdate?: (appId: string, title: string, body: string, packageName: string) => boolean;
+  notifyNewApp?: (appId: string, title: string, body: string) => boolean;
   requestNotificationPermission?: () => void;
   setRefreshing?: (refreshing: boolean) => void;
   hasNativeRefresh?: () => boolean;
@@ -17,6 +24,8 @@ export interface BuildShelfNativeBridge {
   signInWithGoogle?: (webClientId: string) => void;
   getSigningSha1?: () => string;
   openExternalUrl?: (url: string) => boolean;
+  isBiometricAvailable?: () => boolean;
+  authenticateBiometric?: (requestId: string, title: string, subtitle: string) => void;
 }
 
 declare global {
@@ -31,6 +40,7 @@ export const NATIVE_INSTALL_PROGRESS_EVENT = 'studiostore:install-progress';
 export const NATIVE_INSTALL_COMPLETE_EVENT = 'studiostore:install-complete';
 export const NATIVE_REFRESH_EVENT = 'studiostore:native-refresh';
 export const NATIVE_GOOGLE_AUTH_RESULT_EVENT = 'studiostore:google-auth-result';
+export const NATIVE_BIOMETRIC_RESULT_EVENT = 'studiostore:biometric-result';
 
 function getNativeBridge(): BuildShelfNativeBridge | undefined {
   if (typeof window === 'undefined') return undefined;
@@ -286,13 +296,22 @@ export function getNativeAppVersion(): string | null {
 export function installOrUpdateNativeApk(
   url: string,
   packageName: string,
-  appTitle?: string
+  appTitle?: string,
+  appId?: string
 ): boolean {
   const bridge = getNativeBridge();
-  if (!bridge || typeof bridge.installOrUpdateApk !== 'function') return false;
+  if (!bridge) return false;
   if (!/^https:\/\//i.test(url.trim())) return false;
   try {
-    return Boolean(bridge.installOrUpdateApk(url.trim(), packageName || '', appTitle || ''));
+    if (typeof bridge.installOrUpdateApkForApp === 'function') {
+      return Boolean(
+        bridge.installOrUpdateApkForApp(url.trim(), appId || '', packageName || '', appTitle || '')
+      );
+    }
+    if (typeof bridge.installOrUpdateApk === 'function') {
+      return Boolean(bridge.installOrUpdateApk(url.trim(), packageName || '', appTitle || ''));
+    }
+    return false;
   } catch {
     return false;
   }
@@ -320,6 +339,51 @@ export function notifyNativeAppUpdate(
   if (!bridge || typeof bridge.notifyAppUpdate !== 'function') return false;
   try {
     return Boolean(bridge.notifyAppUpdate(appId, title, body, packageName || ''));
+  } catch {
+    return false;
+  }
+}
+
+/** Show a real Android notification when a new app is uploaded or becomes available. */
+export function notifyNativeNewApp(
+  appId: string,
+  title: string,
+  body: string
+): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.notifyNewApp !== 'function') return false;
+  try {
+    return Boolean(bridge.notifyNewApp(appId, title, body));
+  } catch {
+    return false;
+  }
+}
+
+/** Request browser Notification permission when supported (no-op in unsupported webviews). */
+export function requestWebNotificationPermission(): void {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission === 'default') {
+    Notification.requestPermission().catch(() => {});
+  }
+}
+
+/** Send a browser/PWA notification using the custom Studio Store notification icon. */
+export function showWebNotification(
+  title: string,
+  body: string,
+  iconUrl: string,
+  tag?: string
+): boolean {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
+  try {
+    new Notification(title, {
+      body,
+      icon: iconUrl,
+      badge: iconUrl,
+      tag,
+    });
+    return true;
   } catch {
     return false;
   }
@@ -418,6 +482,87 @@ export function requestNativeGoogleSignIn(
       bridge.signInWithGoogle(webClientId);
     } catch {
       finish({ error: 'Could not launch Android Google Sign-In picker.' });
+    }
+  });
+}
+
+export interface NativeBiometricResult {
+  requestId: string;
+  success: boolean;
+  error?: string;
+  unavailable?: boolean;
+}
+
+/** True when running inside an Android APK that exposes native BiometricPrompt. */
+export function hasNativeBiometric(): boolean {
+  const bridge = getNativeBridge();
+  return Boolean(bridge && typeof bridge.authenticateBiometric === 'function');
+}
+
+/** Checks whether the device has biometric hardware/screen lock enrolled and ready. */
+export function isNativeBiometricAvailable(): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.isBiometricAvailable !== 'function') return false;
+  try {
+    return Boolean(bridge.isBiometricAvailable());
+  } catch {
+    return false;
+  }
+}
+
+/** Prompt the user for real Android fingerprint / device credential verification. */
+export function requestNativeBiometric(
+  title: string,
+  subtitle: string,
+  timeoutMs = 60000
+): Promise<NativeBiometricResult> {
+  return new Promise((resolve) => {
+    const bridge = getNativeBridge();
+    const requestId = `bio_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    if (!bridge || typeof bridge.authenticateBiometric !== 'function') {
+      resolve({
+        requestId,
+        success: false,
+        unavailable: true,
+        error: 'Fingerprint verification is only available inside the Android app.',
+      });
+      return;
+    }
+
+    let settled = false;
+    const cleanup = () => {
+      window.removeEventListener(NATIVE_BIOMETRIC_RESULT_EVENT, handleEvent as EventListener);
+      window.clearTimeout(timer);
+    };
+    const finish = (result: NativeBiometricResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+    const handleEvent = (event: Event) => {
+      const detail = (event as CustomEvent<NativeBiometricResult | undefined>).detail;
+      if (!detail || detail.requestId !== requestId) return;
+      finish(detail);
+    };
+    const timer = window.setTimeout(() => {
+      finish({
+        requestId,
+        success: false,
+        error: 'Fingerprint verification timed out. Please try again.',
+      });
+    }, timeoutMs);
+
+    window.addEventListener(NATIVE_BIOMETRIC_RESULT_EVENT, handleEvent as EventListener);
+    try {
+      bridge.authenticateBiometric(requestId, title, subtitle);
+    } catch {
+      finish({
+        requestId,
+        success: false,
+        unavailable: true,
+        error: 'Could not open fingerprint prompt.',
+      });
     }
   });
 }

@@ -31,6 +31,7 @@ import {
   type ReleaseAvailability,
   type StoreApp,
 } from '../types.ts';
+import { normalizeApkDownloadUrl } from '../utils/downloadManager.ts';
 import {
   COMMON_COUNTRIES,
   getAppListingCategory,
@@ -158,7 +159,9 @@ export function AdminAppForm({
       setId(slug);
     }
     if (!isEditing && !packageTouched && slug) {
-      setPackageName(`com.studiostore.${slug.replace(/[^a-z0-9]/g, '')}`);
+      const safeSegment = slug.replace(/[^a-z0-9]/g, '');
+      const validSegment = /^[a-z]/.test(safeSegment) ? safeSegment : `app${safeSegment}`;
+      setPackageName(`com.studiostore.${validSegment}`);
     }
   };
 
@@ -274,7 +277,7 @@ export function AdminAppForm({
           fileSizeBytes,
           license,
           platforms,
-          downloadUrl,
+          downloadUrl: normalizeApkDownloadUrl(downloadUrl),
           githubRepoUrl,
           coverUrl,
           coverPreset,

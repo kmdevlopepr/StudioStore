@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +17,8 @@ import android.app.Activity
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
@@ -138,6 +141,104 @@ class MainActivity : BridgeActivity() {
         }
     }
 
+    private fun getBiometricAuthenticators(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        } else {
+            BiometricManager.Authenticators.BIOMETRIC_WEAK
+        }
+    }
+
+    private fun canUseDeviceBiometric(): Boolean {
+        return try {
+            val manager = BiometricManager.from(this)
+            manager.canAuthenticate(getBiometricAuthenticators()) == BiometricManager.BIOMETRIC_SUCCESS
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun launchBiometricPrompt(requestId: String, title: String, subtitle: String) {
+        try {
+            val manager = BiometricManager.from(this)
+            val authenticators = getBiometricAuthenticators()
+            val status = manager.canAuthenticate(authenticators)
+            if (status != BiometricManager.BIOMETRIC_SUCCESS) {
+                val msg = when (status) {
+                    BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ->
+                        "No fingerprint or screen lock is set up on this device."
+                    BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE,
+                    BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE ->
+                        "Fingerprint sensor is unavailable on this device."
+                    else ->
+                        "Biometric verification is not available on this device."
+                }
+                storeBridge?.dispatchBiometricResult(
+                    requestId = requestId,
+                    success = false,
+                    error = msg,
+                    unavailable = true
+                )
+                return
+            }
+
+            val executor = ContextCompat.getMainExecutor(this)
+            val prompt = BiometricPrompt(
+                this,
+                executor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        super.onAuthenticationSucceeded(result)
+                        storeBridge?.dispatchBiometricResult(
+                            requestId = requestId,
+                            success = true,
+                            error = null,
+                            unavailable = false
+                        )
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        super.onAuthenticationError(errorCode, errString)
+                        val cancelled = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                            errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                            errorCode == BiometricPrompt.ERROR_CANCELED
+                        storeBridge?.dispatchBiometricResult(
+                            requestId = requestId,
+                            success = false,
+                            error = if (cancelled) "Fingerprint verification cancelled." else errString.toString(),
+                            unavailable = false
+                        )
+                    }
+
+                    override fun onAuthenticationFailed() {
+                        super.onAuthenticationFailed()
+                        // Prompt remains open for retry until user succeeds, cancels, or locks out
+                    }
+                }
+            )
+
+            val infoBuilder = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title.ifBlank { "Confirm your fingerprint" })
+                .setSubtitle(subtitle.ifBlank { "Verify your identity in KM Studio Store" })
+                .setAllowedAuthenticators(authenticators)
+
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                infoBuilder.setNegativeButtonText("Cancel")
+            }
+
+            prompt.authenticate(infoBuilder.build())
+        } catch (t: Throwable) {
+            storeBridge?.dispatchBiometricResult(
+                requestId = requestId,
+                success = false,
+                error = t.message?.take(140) ?: "Could not open fingerprint prompt.",
+                unavailable = true
+            )
+        }
+    }
+
     private val downloadCompleteReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
@@ -151,10 +252,12 @@ class MainActivity : BridgeActivity() {
     private val installResultReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != PackageInstallReceiver.ACTION_INSTALL_RESULT) return
+            val appId = intent.getStringExtra(PackageInstallReceiver.EXTRA_APP_ID) ?: ""
             val pkg = intent.getStringExtra(PackageInstallReceiver.EXTRA_TARGET_PACKAGE) ?: ""
+            val realPkg = intent.getStringExtra(PackageInstallReceiver.EXTRA_REAL_PACKAGE) ?: ""
             val success = intent.getBooleanExtra(PackageInstallReceiver.EXTRA_SUCCESS, false)
             val msg = intent.getStringExtra(PackageInstallReceiver.EXTRA_MESSAGE) ?: ""
-            storeBridge?.dispatchInstallComplete(pkg, success, msg)
+            storeBridge?.dispatchInstallComplete(pkg, success, msg, appId, realPkg)
         }
     }
 
@@ -216,6 +319,12 @@ class MainActivity : BridgeActivity() {
             },
             onLaunchGoogleSignIn = { webClientId ->
                 launchGoogleSignIn(webClientId)
+            },
+            onCheckBiometricAvailable = {
+                canUseDeviceBiometric()
+            },
+            onLaunchBiometric = { requestId, title, subtitle ->
+                launchBiometricPrompt(requestId, title, subtitle)
             },
         )
         storeBridge = nativeBridge

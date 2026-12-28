@@ -140,15 +140,34 @@ export function triggerBrowserSave(blob: Blob, fileName: string): string {
   return url;
 }
 
+/** Convert GitHub webpage blob URLs to direct raw download URLs so APKs download cleanly. */
+export function normalizeApkDownloadUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  const githubBlob = trimmed.match(
+    /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/i
+  );
+  if (githubBlob) {
+    const [, owner, repo, branch, path] = githubBlob;
+    return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${path}`;
+  }
+  return trimmed;
+}
+
 export function createManagedRecord(
   app: StoreApp,
   destinationFolder: string
 ): DownloadRecord {
-  const hasRealUrl = Boolean(app.downloadUrl && isSafeDownloadUrl(app.downloadUrl));
+  const normalizedUrl = normalizeApkDownloadUrl(app.downloadUrl);
+  const hasRealUrl = Boolean(normalizedUrl && isSafeDownloadUrl(normalizedUrl));
+  const rawName = (app.fileName || '').trim();
   const fileName = hasRealUrl
-    ? app.fileName || `${app.id}-${app.currentVersion}.apk`
+    ? rawName || `${app.id}-${app.currentVersion}.apk`
     : `${app.id}-${app.currentVersion}-release-info.txt`;
-  const isApk = hasRealUrl && /\.apk(\?.*)?$/i.test(fileName || app.downloadUrl);
+  const isApk =
+    hasRealUrl &&
+    (/\.apk(\?.*|#.*)?$/i.test(fileName) ||
+      /\.apk(\?.*|#.*)?$/i.test(normalizedUrl) ||
+      /github\.com\/[^/]+\/[^/]+\/releases\/download\//i.test(normalizedUrl));
   const estimatedBytes =
     app.fileSizeBytes > 0 ? app.fileSizeBytes : hasRealUrl ? 0 : 1280;
 
@@ -170,13 +189,20 @@ export function createManagedRecord(
     etaSeconds: null,
     speedBps: 0,
     destinationFolder: destinationFolder || 'Downloads/StudioStore',
-    downloadUrl: app.downloadUrl,
+    downloadUrl: normalizedUrl,
     isApk,
     isManifestFallback: !hasRealUrl,
     status: 'downloading',
     startedAt: Date.now(),
   };
 }
+
+export type TransferMode =
+  | 'native_streaming'
+  | 'native_download_manager'
+  | 'manifest_fallback'
+  | 'browser_file'
+  | 'browser_redirect';
 
 export async function runManagedTransfer(options: {
   record: DownloadRecord;
@@ -186,6 +212,7 @@ export async function runManagedTransfer(options: {
   directoryHandle?: FileSystemDirectoryHandle | null;
   onProgress: (patch: Partial<DownloadRecord>) => void;
 }): Promise<{
+  mode: TransferMode;
   blob: Blob;
   objectUrl: string;
   fileName: string;
@@ -221,7 +248,14 @@ export async function runManagedTransfer(options: {
       savedToFolder = await writeToDirectoryHandle(directoryHandle, record.fileName, blob);
     }
     const objectUrl = URL.createObjectURL(blob);
-    return { blob, objectUrl, fileName: record.fileName, totalBytes: total, savedToFolder };
+    return {
+      mode: 'manifest_fallback',
+      blob,
+      objectUrl,
+      fileName: record.fileName,
+      totalBytes: total,
+      savedToFolder,
+    };
   }
 
   // Inside the native Android APK shell, stream HTTPS APKs directly into Android's
@@ -231,17 +265,31 @@ export async function runManagedTransfer(options: {
     const streamed = installOrUpdateNativeApk(
       record.downloadUrl,
       record.packageName || '',
-      record.appTitle
+      record.appTitle,
+      app.id
     );
-    if (streamed || downloadNativeFile(record.downloadUrl, record.fileName, record.appTitle)) {
+    if (streamed) {
       const total = record.totalBytes || 0;
       onProgress({
-        downloadedBytes: total,
+        downloadedBytes: 0,
         totalBytes: total,
-        progress: streamed ? 5 : 100,
-        etaSeconds: streamed ? null : 0,
+        progress: 2,
+        etaSeconds: null,
       });
       return {
+        mode: 'native_streaming',
+        blob: new Blob([], { type: 'application/vnd.android.package-archive' }),
+        objectUrl: record.downloadUrl,
+        fileName: record.fileName,
+        totalBytes: total,
+        savedToFolder: true,
+      };
+    }
+
+    if (downloadNativeFile(record.downloadUrl, record.fileName, record.appTitle)) {
+      const total = record.totalBytes || 0;
+      return {
+        mode: 'native_download_manager',
         blob: new Blob([], { type: 'application/vnd.android.package-archive' }),
         objectUrl: record.downloadUrl,
         fileName: record.fileName,
@@ -271,6 +319,7 @@ export async function runManagedTransfer(options: {
         etaSeconds: 0,
       });
       return {
+        mode: 'browser_file',
         blob,
         objectUrl,
         fileName: record.fileName,
@@ -332,6 +381,7 @@ export async function runManagedTransfer(options: {
       etaSeconds: 0,
     });
     return {
+      mode: 'browser_file',
       blob,
       objectUrl,
       fileName: record.fileName,
@@ -359,13 +409,8 @@ export async function runManagedTransfer(options: {
         a.remove();
       }
       const total = record.totalBytes || 0;
-      onProgress({
-        downloadedBytes: total,
-        totalBytes: total,
-        progress: 100,
-        etaSeconds: 0,
-      });
       return {
+        mode: handledNatively ? 'native_download_manager' : 'browser_redirect',
         blob: new Blob([], { type: 'application/octet-stream' }),
         objectUrl: record.downloadUrl,
         fileName: record.fileName,

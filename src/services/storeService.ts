@@ -440,10 +440,7 @@ export async function registerLocalAccount(
     throw new Error('An account with that email already exists. Switch to Sign in.');
   }
 
-  const ownerExists = await getHasOwnerAccount();
-  // First account created on a fresh independent copy becomes the store owner.
-  // Once a store.sqlite containing an owner account is committed to GitHub, visitors register as regular members.
-  const assignOwner = !ownerExists;
+  const assignOwner = cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
 
   const { saltHex, hashHex } = await hashPassword(password);
   const uid = generateUserId();
@@ -558,8 +555,7 @@ export async function syncGoogleUserToSqlite(fbUser: {
     };
   }
 
-  const ownerExists = await getHasOwnerAccount();
-  const assignOwner = !ownerExists || isBootstrapOwner;
+  const assignOwner = isBootstrapOwner;
 
   db.run(
     `INSERT INTO users (

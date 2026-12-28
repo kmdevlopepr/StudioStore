@@ -12,6 +12,8 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -59,6 +61,8 @@ class StudioStoreBridge(
     allowedOrigins: Set<String>,
     private val onSetRefreshing: (Boolean) -> Unit,
     private val onLaunchGoogleSignIn: (String) -> Unit = {},
+    private val onCheckBiometricAvailable: () -> Boolean = { false },
+    private val onLaunchBiometric: (String, String, String) -> Unit = { _, _, _ -> },
 ) {
     private val appContext: Context = activity.applicationContext
     private val packageManager: PackageManager = appContext.packageManager
@@ -196,6 +200,48 @@ class StudioStoreBridge(
     }
 
     @JavascriptInterface
+    fun isBiometricAvailable(): Boolean {
+        if (!originAllowed) return false
+        return try {
+            onCheckBiometricAvailable()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun authenticateBiometric(requestId: String, title: String, subtitle: String) {
+        if (!originAllowed) {
+            dispatchBiometricResult(requestId, false, "Origin not allowed.", true)
+            return
+        }
+        mainHandler.post {
+            onLaunchBiometric(requestId, title, subtitle)
+        }
+    }
+
+    fun dispatchBiometricResult(
+        requestId: String,
+        success: Boolean,
+        error: String?,
+        unavailable: Boolean,
+    ) {
+        val payload = JSONObject().apply {
+            put("requestId", requestId)
+            put("success", success)
+            put("unavailable", unavailable)
+            if (!error.isNullOrBlank()) put("error", error)
+        }.toString()
+        mainHandler.post {
+            if (!isOriginAllowed(webView.url)) return@post
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('$JS_BIOMETRIC_RESULT_EVENT', { detail: $payload }));",
+                null
+            )
+        }
+    }
+
+    @JavascriptInterface
     fun requestNotificationPermission() {
         if (!originAllowed) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -214,6 +260,33 @@ class StudioStoreBridge(
             }
         }
     }
+
+    private fun loadNotificationLargeIcon(): Bitmap? {
+        return try {
+            BitmapFactory.decodeResource(appContext.resources, R.drawable.ic_notification_large)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun buildNotification(
+        channelId: String,
+        title: String,
+        body: String,
+        pendingIntent: PendingIntent,
+    ) = NotificationCompat.Builder(appContext, channelId)
+        .setSmallIcon(R.drawable.ic_stat_studio_store)
+        .setColor(NOTIFICATION_ACCENT_COLOR)
+        .setContentTitle(title)
+        .setContentText(body)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        .setAutoCancel(true)
+        .setContentIntent(pendingIntent)
+        .apply {
+            loadNotificationLargeIcon()?.let { setLargeIcon(it) }
+        }
+        .build()
 
     @JavascriptInterface
     fun notifyAppUpdate(appId: String, title: String, body: String, packageName: String): Boolean {
@@ -241,15 +314,52 @@ class StudioStoreBridge(
                 launchIntent,
                 pendingFlags
             )
-            val notification = NotificationCompat.Builder(appContext, UPDATES_CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(title.ifBlank { "App update available" })
-                .setContentText(body.ifBlank { "Tap to update in KM Studio Store." })
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                .setAutoCancel(true)
-                .setContentIntent(pendingIntent)
-                .build()
+            val notification = buildNotification(
+                channelId = UPDATES_CHANNEL_ID,
+                title = title.ifBlank { "App update available" },
+                body = body.ifBlank { "Tap to update in KM Studio Store." },
+                pendingIntent = pendingIntent,
+            )
             NotificationManagerCompat.from(appContext).notify(appId.hashCode(), notification)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun notifyNewApp(appId: String, title: String, body: String): Boolean {
+        if (!originAllowed) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ActivityCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        return try {
+            ensureNotificationChannel()
+            val launchIntent = Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_section", "apps")
+                putExtra("app_id", appId)
+            }
+            val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val notificationId = "new-app:$appId".hashCode()
+            val pendingIntent = PendingIntent.getActivity(
+                appContext,
+                notificationId,
+                launchIntent,
+                pendingFlags
+            )
+            val notification = buildNotification(
+                channelId = NEW_APPS_CHANNEL_ID,
+                title = title.ifBlank { "New app available" },
+                body = body.ifBlank { "Open KM Studio Store to check it out." },
+                pendingIntent = pendingIntent,
+            )
+            NotificationManagerCompat.from(appContext).notify(notificationId, notification)
             true
         } catch (_: Throwable) {
             false
@@ -315,11 +425,35 @@ class StudioStoreBridge(
         return result.toString()
     }
 
+    private fun isAllowedOrInstalledPackage(pkg: String): Boolean {
+        return pkg in allowedPackageSet || isStoreInstalledPackage(pkg)
+    }
+
+    private fun isStoreInstalledPackage(pkg: String): Boolean {
+        return try {
+            val prefs = appContext.getSharedPreferences(PREFS_INSTALLED_PKGS, Context.MODE_PRIVATE)
+            prefs.getBoolean(pkg, false)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun recordStoreInstalledPackage(pkg: String) {
+        val clean = pkg.trim().lowercase()
+        if (clean.isEmpty() || !PACKAGE_NAME_REGEX.matches(clean)) return
+        try {
+            val prefs = appContext.getSharedPreferences(PREFS_INSTALLED_PKGS, Context.MODE_PRIVATE)
+            prefs.edit().putBoolean(clean, true).apply()
+        } catch (_: Throwable) {
+            // Ignore
+        }
+    }
+
     @JavascriptInterface
     fun getInstalledVersion(packageName: String): String {
         if (!originAllowed) return ""
         val pkg = packageName.trim().lowercase()
-        if (!PACKAGE_NAME_REGEX.matches(pkg) || pkg !in allowedPackageSet) return ""
+        if (!PACKAGE_NAME_REGEX.matches(pkg) || !isAllowedOrInstalledPackage(pkg)) return ""
         return getPackageInfoSafe(pkg)?.versionName?.trim().orEmpty()
     }
 
@@ -327,7 +461,7 @@ class StudioStoreBridge(
     fun openApp(packageName: String): Boolean {
         if (!originAllowed) return false
         val pkg = packageName.trim().lowercase()
-        if (!PACKAGE_NAME_REGEX.matches(pkg) || pkg !in allowedPackageSet) return false
+        if (!PACKAGE_NAME_REGEX.matches(pkg) || !isAllowedOrInstalledPackage(pkg)) return false
         return try {
             val launchIntent = packageManager.getLaunchIntentForPackage(pkg) ?: return false
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -346,9 +480,29 @@ class StudioStoreBridge(
      */
     @JavascriptInterface
     fun installOrUpdateApk(url: String, packageName: String, appTitle: String): Boolean {
+        return installOrUpdateApkForApp(url, "", packageName, appTitle)
+    }
+
+    @JavascriptInterface
+    fun installOrUpdateApkForApp(
+        url: String,
+        appId: String,
+        packageName: String,
+        appTitle: String,
+    ): Boolean {
         if (!originAllowed) return false
-        val trimmed = url.trim()
-        if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+        val normalizedUrl = normalizeApkUrl(url.trim())
+        if (!normalizedUrl.startsWith("https://", ignoreCase = true)) {
+            dispatchInstallComplete(
+                packageName.trim().lowercase(),
+                false,
+                "Only HTTPS APK download links are supported.",
+                appId.trim(),
+                ""
+            )
+            return true
+        }
+        val cleanAppId = appId.trim()
         val cleanPkg = packageName.trim().lowercase()
         val hasValidPkg = PACKAGE_NAME_REGEX.matches(cleanPkg)
 
@@ -369,40 +523,137 @@ class StudioStoreBridge(
                 }
             }
             dispatchInstallComplete(
-                cleanPkg,
+                if (hasValidPkg) cleanPkg else "",
                 false,
-                "Allow KM Studio Store to install apps, then tap Update again."
+                "Allow KM Studio Store to install unknown apps in Settings, then tap Install again.",
+                cleanAppId,
+                ""
             )
             return true
         }
 
         executor.execute {
-            streamApkIntoPackageInstaller(trimmed, if (hasValidPkg) cleanPkg else "", appTitle)
+            streamApkIntoPackageInstaller(
+                apkUrl = normalizedUrl,
+                appId = cleanAppId,
+                targetPkg = if (hasValidPkg) cleanPkg else "",
+                appTitle = appTitle
+            )
         }
         return true
     }
 
+    private fun normalizeApkUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val githubBlob = Regex("^https://github\\.com/([^/]+)/([^/]+)/blob/([^/]+)/(.+)$", RegexOption.IGNORE_CASE)
+        val match = githubBlob.matchEntire(trimmed)
+        if (match != null) {
+            val (owner, repo, branch, path) = match.destructured
+            return "https://raw.githubusercontent.com/$owner/$repo/$branch/$path"
+        }
+        return trimmed
+    }
+
     private fun streamApkIntoPackageInstaller(
         apkUrl: String,
+        appId: String,
         targetPkg: String,
         appTitle: String,
     ) {
         var session: PackageInstaller.Session? = null
         var connection: HttpURLConnection? = null
+        var tempApkFile: File? = null
         try {
-            dispatchInstallProgress(targetPkg, 0, "downloading")
-            connection = openHttpsConnectionWithRedirects(apkUrl, 5)
-            val totalBytes = connection.contentLengthLong
-            if (connection.responseCode !in 200..299) {
-                throw IllegalStateException("Server returned HTTP ${connection.responseCode}")
+            dispatchInstallProgress(targetPkg, 0, "downloading", appId)
+            connection = openHttpsConnectionWithRedirects(apkUrl, 6)
+            val responseCode = connection.responseCode
+            if (responseCode !in 200..299) {
+                throw IllegalStateException("Download server returned HTTP $responseCode.")
             }
+
+            val contentType = connection.contentType?.lowercase().orEmpty()
+            if (contentType.contains("text/html") || contentType.contains("application/json")) {
+                throw IllegalStateException(
+                    "That download link returned a webpage instead of an APK file. Use a direct .apk URL (like raw.githubusercontent.com or GitHub Releases)."
+                )
+            }
+
+            val totalBytes = connection.contentLengthLong
+            val cacheDir = File(appContext.cacheDir, "apk_installs")
+            if (!cacheDir.exists()) cacheDir.mkdirs()
+            val safeFilePrefix = (appId.ifBlank { "app" }).replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            val apkFile = File(cacheDir, "${safeFilePrefix}_${System.currentTimeMillis()}.apk")
+            tempApkFile = apkFile
+
+            var downloaded = 0L
+            var lastEmit = 0L
+            connection.inputStream.use { input ->
+                FileOutputStream(apkFile).use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        out.write(buffer, 0, read)
+                        downloaded += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit >= 160L || (totalBytes > 0L && downloaded >= totalBytes)) {
+                            lastEmit = now
+                            val pct = if (totalBytes > 0L) {
+                                ((downloaded * 90L) / totalBytes).toInt().coerceIn(0, 90)
+                            } else {
+                                45
+                            }
+                            dispatchInstallProgress(targetPkg, pct, "downloading", appId)
+                        }
+                    }
+                    out.flush()
+                }
+            }
+            connection.disconnect()
+            connection = null
+
+            if (downloaded < 100L) {
+                throw IllegalStateException("Downloaded file is too small to be a valid APK.")
+            }
+
+            // Validate real ZIP/APK magic header (PK\x03\x04) so HTML/error payloads never crash PackageInstaller
+            val header = ByteArray(4)
+            apkFile.inputStream().use { it.read(header) }
+            val isZipMagic = header[0] == 0x50.toByte() &&
+                header[1] == 0x4B.toByte() &&
+                header[2] == 0x03.toByte() &&
+                header[3] == 0x04.toByte()
+            if (!isZipMagic) {
+                throw IllegalStateException(
+                    "The downloaded file is not a valid APK. Make sure the URL points directly to the .apk file."
+                )
+            }
+
+            // Read the APK's ACTUAL manifest package name so setAppPackageName never mismatches!
+            val archiveInfo = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageArchiveInfo(
+                        apkFile.absolutePath,
+                        PackageManager.PackageInfoFlags.of(0L)
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            val realPkg = archiveInfo?.packageName?.trim()?.lowercase().orEmpty()
+            val effectivePkg = if (realPkg.isNotEmpty()) realPkg else targetPkg
+
+            dispatchInstallProgress(targetPkg, 94, "installing", appId)
 
             val installer = packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(
                 PackageInstaller.SessionParams.MODE_FULL_INSTALL
             ).apply {
-                if (targetPkg.isNotEmpty()) {
-                    setAppPackageName(targetPkg)
+                if (realPkg.isNotEmpty() && PACKAGE_NAME_REGEX.matches(realPkg)) {
+                    setAppPackageName(realPkg)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
@@ -410,47 +661,34 @@ class StudioStoreBridge(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     setRequestUpdateOwnership(true)
                 }
-                if (totalBytes > 0L) {
-                    setSize(totalBytes)
-                }
+                setSize(apkFile.length())
             }
 
             val sessionId = installer.createSession(params)
             session = installer.openSession(sessionId)
 
-            connection.inputStream.use { input ->
+            apkFile.inputStream().use { input ->
                 session.openWrite(
-                    if (targetPkg.isNotEmpty()) "$targetPkg.apk" else "package.apk",
+                    if (effectivePkg.isNotEmpty()) "$effectivePkg.apk" else "package.apk",
                     0L,
-                    if (totalBytes > 0L) totalBytes else -1L
+                    apkFile.length()
                 ).use { out ->
                     val buffer = ByteArray(64 * 1024)
-                    var copied = 0L
-                    var lastEmit = 0L
                     while (true) {
                         val read = input.read(buffer)
                         if (read == -1) break
                         out.write(buffer, 0, read)
-                        copied += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmit >= 160L || (totalBytes > 0 && copied >= totalBytes)) {
-                            lastEmit = now
-                            val pct = if (totalBytes > 0L) {
-                                ((copied * 98L) / totalBytes).toInt().coerceIn(0, 98)
-                            } else {
-                                50
-                            }
-                            session.setStagingProgress(pct / 100f)
-                            dispatchInstallProgress(targetPkg, pct, "downloading")
-                        }
                     }
                     session.fsync(out)
                 }
             }
+            session.setStagingProgress(1.0f)
 
-            dispatchInstallProgress(targetPkg, 99, "installing")
+            dispatchInstallProgress(targetPkg, 99, "installing", appId)
             val receiverIntent = Intent(appContext, PackageInstallReceiver::class.java).apply {
+                putExtra(PackageInstallReceiver.EXTRA_APP_ID, appId)
                 putExtra(PackageInstallReceiver.EXTRA_TARGET_PACKAGE, targetPkg)
+                putExtra(PackageInstallReceiver.EXTRA_REAL_PACKAGE, realPkg)
             }
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
@@ -475,10 +713,17 @@ class StudioStoreBridge(
             dispatchInstallComplete(
                 targetPkg,
                 false,
-                t.message?.take(120) ?: "Failed to update ${appTitle.ifBlank { "app" }}."
+                t.message?.take(180) ?: "Failed to install ${appTitle.ifBlank { "app" }}.",
+                appId,
+                ""
             )
         } finally {
             connection?.disconnect()
+            try {
+                tempApkFile?.delete()
+            } catch (_: Throwable) {
+                // Ignore
+            }
         }
     }
 
@@ -492,9 +737,10 @@ class StudioStoreBridge(
             }
             val conn = (URL(current).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 15_000
-                readTimeout = 30_000
+                connectTimeout = 20_000
+                readTimeout = 60_000
                 requestMethod = "GET"
+                setRequestProperty("Accept", "application/vnd.android.package-archive,application/octet-stream,*/*")
             }
             val code = conn.responseCode
             if (code in listOf(301, 302, 303, 307, 308)) {
@@ -511,9 +757,15 @@ class StudioStoreBridge(
         }
     }
 
-    fun dispatchInstallProgress(packageName: String, progress: Int, phase: String) {
+    fun dispatchInstallProgress(
+        packageName: String,
+        progress: Int,
+        phase: String,
+        appId: String = "",
+    ) {
         val payload = JSONObject().apply {
             put("packageName", packageName)
+            if (appId.isNotEmpty()) put("appId", appId)
             put("progress", progress)
             put("phase", phase)
         }.toString()
@@ -526,9 +778,21 @@ class StudioStoreBridge(
         }
     }
 
-    fun dispatchInstallComplete(packageName: String, success: Boolean, message: String) {
+    fun dispatchInstallComplete(
+        packageName: String,
+        success: Boolean,
+        message: String,
+        appId: String = "",
+        realPackageName: String = "",
+    ) {
+        if (success) {
+            if (realPackageName.isNotEmpty()) recordStoreInstalledPackage(realPackageName)
+            if (packageName.isNotEmpty()) recordStoreInstalledPackage(packageName)
+        }
         val payload = JSONObject().apply {
             put("packageName", packageName)
+            if (appId.isNotEmpty()) put("appId", appId)
+            if (realPackageName.isNotEmpty()) put("realPackageName", realPackageName)
             put("success", success)
             put("message", message)
         }.toString()
@@ -553,7 +817,7 @@ class StudioStoreBridge(
         title: String?,
         mimeType: String?,
     ): Boolean {
-        val trimmed = url.trim()
+        val trimmed = normalizeApkUrl(url.trim())
         val uri = try {
             Uri.parse(trimmed)
         } catch (_: Throwable) {
@@ -711,16 +975,25 @@ class StudioStoreBridge(
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val existing = manager.getNotificationChannel(UPDATES_CHANNEL_ID)
-            if (existing == null) {
-                val channel = NotificationChannel(
+            if (manager.getNotificationChannel(UPDATES_CHANNEL_ID) == null) {
+                val updatesChannel = NotificationChannel(
                     UPDATES_CHANNEL_ID,
                     "App Updates",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
                     description = "Notifications when apps you follow have a new update."
                 }
-                manager.createNotificationChannel(channel)
+                manager.createNotificationChannel(updatesChannel)
+            }
+            if (manager.getNotificationChannel(NEW_APPS_CHANNEL_ID) == null) {
+                val newAppsChannel = NotificationChannel(
+                    NEW_APPS_CHANNEL_ID,
+                    "New Apps",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Notifications when a new app is uploaded or becomes available."
+                }
+                manager.createNotificationChannel(newAppsChannel)
             }
         }
     }
@@ -799,7 +1072,7 @@ class StudioStoreBridge(
                 val rawPkg = array.optString(i, "").trim().lowercase()
                 if (rawPkg.isEmpty()) continue
                 if (!PACKAGE_NAME_REGEX.matches(rawPkg)) continue
-                if (rawPkg !in allowedPackageSet) continue
+                if (!isAllowedOrInstalledPackage(rawPkg)) continue
                 if (seen.add(rawPkg)) result.add(rawPkg)
             }
             result
@@ -843,7 +1116,11 @@ class StudioStoreBridge(
         const val JS_INSTALL_PROGRESS_EVENT = "studiostore:install-progress"
         const val JS_INSTALL_COMPLETE_EVENT = "studiostore:install-complete"
         const val JS_GOOGLE_AUTH_RESULT_EVENT = "studiostore:google-auth-result"
+        const val JS_BIOMETRIC_RESULT_EVENT = "studiostore:biometric-result"
         const val UPDATES_CHANNEL_ID = "studio_store_updates"
+        const val NEW_APPS_CHANNEL_ID = "studio_store_new_apps"
+        private const val PREFS_INSTALLED_PKGS = "studio_store_installed_pkgs"
+        private const val NOTIFICATION_ACCENT_COLOR = 0xFFD91E18.toInt()
         const val REQ_POST_NOTIFICATIONS = 1042
         private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
         private const val MAX_BATCH_SIZE = 200

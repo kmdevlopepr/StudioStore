@@ -7,13 +7,11 @@ import {
   Fingerprint,
   Lock,
   Mail,
-  ShieldCheck,
   User,
   X,
 } from 'lucide-react';
-import { BOOTSTRAP_ADMIN_EMAIL, type StoreUser } from '../types.ts';
+import { type StoreUser } from '../types.ts';
 import {
-  getHasOwnerAccount,
   registerLocalAccount,
   signInLocalAccount,
   signInWithGoogleAccount,
@@ -45,7 +43,6 @@ export function AuthModal({
 }: AuthModalProps) {
   const { lang } = useLanguage();
   const [mode, setMode] = useState<'signin' | 'register'>('signin');
-  const [hasOwner, setHasOwner] = useState(true);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -65,14 +62,6 @@ export function AuthModal({
     setSha1FromError(null);
     setIsCode10(false);
     setCopiedSha1(false);
-    getHasOwnerAccount()
-      .then((exists) => {
-        setHasOwner(exists);
-        if (!exists) {
-          setMode('register');
-        }
-      })
-      .catch(() => setHasOwner(true));
   }, [open]);
 
   if (!open) return null;
@@ -179,26 +168,6 @@ export function AuthModal({
         </div>
 
         <div className="p-6 space-y-4">
-          {!hasOwner && (
-            <div className="p-3.5 rounded-2xl bg-[var(--md-primary-container)]/50 text-[var(--md-on-primary-container)] text-xs leading-relaxed flex items-start gap-2.5">
-              <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-semibold">First-time store owner setup</p>
-                <p className="mt-0.5 opacity-90">
-                  No owner account exists in this SQLite database yet. The first account you sign in with will receive full admin rights (default owner email:{' '}
-                  <button
-                    type="button"
-                    onClick={() => setEmail(BOOTSTRAP_ADMIN_EMAIL)}
-                    className="underline font-semibold"
-                  >
-                    {BOOTSTRAP_ADMIN_EMAIL}
-                  </button>
-                  ).
-                </p>
-              </div>
-            </div>
-          )}
-
           <button
             type="button"
             onClick={handleGoogleSignIn}
@@ -432,9 +401,7 @@ export function AuthModal({
                 ? 'Please wait...'
                 : mode === 'signin'
                 ? 'Sign in'
-                : hasOwner
-                ? 'Create account'
-                : 'Create owner account'}
+                : 'Create account'}
             </button>
 
             <p className="text-[11px] text-center text-[var(--md-on-surface-variant)] leading-relaxed">

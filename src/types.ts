@@ -562,6 +562,7 @@ export interface UserSettings {
   anonymousUsageMetrics: boolean;
   backgroundKeepAlive: boolean;
   preferredCountry: string;
+  requireFingerprintBeforeDownload: boolean;
   googleSha1FingerprintEnabled: boolean;
 }
 
@@ -576,5 +577,6 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   anonymousUsageMetrics: false,
   backgroundKeepAlive: true,
   preferredCountry: '',
+  requireFingerprintBeforeDownload: true,
   googleSha1FingerprintEnabled: true,
 };

@@ -64,7 +64,7 @@ import {
   syncUserProfile,
   toggleBookmark,
 } from './services/storeService.ts';
-import { onFirebaseAuthChanged } from './firebase.ts';
+import { isCapacitorAndroidShell, onFirebaseAuthChanged } from './firebase.ts';
 import {
   awardGuestDiamonds,
   buildDiamondClaimId,
@@ -120,19 +120,25 @@ import {
   saveLastScanTime,
   type InstalledDeviceApp,
 } from './utils/deviceUpdates.ts';
+import { NOTIFICATION_ICON_SRC } from './components/SplashScreen.tsx';
 import {
   NATIVE_INSTALLED_APPS_EVENT,
   NATIVE_INSTALL_COMPLETE_EVENT,
   NATIVE_INSTALL_PROGRESS_EVENT,
   NATIVE_REFRESH_EVENT,
   hasNativeAppDetector,
+  hasNativeBiometric,
   launchNativeApp,
   normalizeInstalledAppsMap,
   normalizeInstalledVersionsMap,
   notifyNativeAppUpdate,
+  notifyNativeNewApp,
+  requestNativeBiometric,
   requestNativeInstalledScan,
   requestNativeNotificationPermission,
+  requestWebNotificationPermission,
   setNativeRefreshing,
+  showWebNotification,
   type InstalledAppsMap,
   type InstalledVersionsMap,
 } from './utils/nativeInstalledApps.ts';
@@ -216,6 +222,18 @@ function StudioStoreApp() {
     loadDownloadHistory()
   );
   const [installStates, setInstallStates] = useState<Record<string, PlayInstallState>>({});
+  const [realPkgByAppId, setRealPkgByAppId] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem('studiostore-real-pkgs-v1');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, string>)
+        : {};
+    } catch {
+      return {};
+    }
+  });
   const [highlightedDownloadId, setHighlightedDownloadId] = useState<string | null>(null);
   const folderHandleRef = useRef<FileSystemDirectoryHandle | null>(null);
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -595,14 +613,14 @@ function StudioStoreApp() {
       const appId = match.app.id;
       const targetVer = match.app.currentVersion;
       if (notifiedMap[appId] === targetVer) continue;
+      const title = `${match.app.title} update available`;
+      const body = `Version ${targetVer} is ready to install in KM Studio Store.`;
       if (nativeAvailable) {
         requestNativeNotificationPermission();
-        notifyNativeAppUpdate(
-          appId,
-          `${match.app.title} update available`,
-          `Version ${targetVer} is ready to install in KM Studio Store.`,
-          getAppPackageName(match.app)
-        );
+        notifyNativeAppUpdate(appId, title, body, getAppPackageName(match.app));
+      } else {
+        requestWebNotificationPermission();
+        showWebNotification(title, body, NOTIFICATION_ICON_SRC, `update:${appId}:${targetVer}`);
       }
       notifiedMap[appId] = targetVer;
       changed = true;
@@ -616,14 +634,14 @@ function StudioStoreApp() {
         notifiedMap[`follow:${app.id}`] = app.currentVersion;
         changed = true;
       } else if (seenVer !== app.currentVersion) {
+        const title = `${app.title} updated to v${app.currentVersion}`;
+        const body = 'An app you follow has a new release in KM Studio Store.';
         if (nativeAvailable) {
           requestNativeNotificationPermission();
-          notifyNativeAppUpdate(
-            `follow-${app.id}`,
-            `${app.title} updated to v${app.currentVersion}`,
-            'An app you follow has a new release in KM Studio Store.',
-            getAppPackageName(app)
-          );
+          notifyNativeAppUpdate(`follow-${app.id}`, title, body, getAppPackageName(app));
+        } else {
+          requestWebNotificationPermission();
+          showWebNotification(title, body, NOTIFICATION_ICON_SRC, `follow:${app.id}:${app.currentVersion}`);
         }
         showToast(`${app.title} updated to v${app.currentVersion}!`);
         notifiedMap[`follow:${app.id}`] = app.currentVersion;
@@ -658,9 +676,79 @@ function StudioStoreApp() {
     showToast,
   ]);
 
+  // Push notifications whenever a new published app is uploaded or becomes available
+  useEffect(() => {
+    if (!authReady || loadingApps || publicApps.length === 0) return;
+
+    const SEEN_APPS_KEY = 'studiostore-seen-apps-v1';
+    let seenRaw: string | null = null;
+    try {
+      seenRaw = localStorage.getItem(SEEN_APPS_KEY);
+    } catch {
+      return;
+    }
+
+    const currentIds = publicApps.map((a) => a.id);
+    if (!seenRaw) {
+      // Seed baseline silently on first launch so pre-existing apps do not spam notifications
+      try {
+        localStorage.setItem(SEEN_APPS_KEY, JSON.stringify(currentIds));
+      } catch {
+        // Ignore storage errors
+      }
+      return;
+    }
+
+    let seenSet: Set<string>;
+    try {
+      const parsed = JSON.parse(seenRaw);
+      seenSet = new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []);
+    } catch {
+      seenSet = new Set();
+    }
+
+    const newlyAvailable = publicApps.filter((a) => !seenSet.has(a.id));
+    if (newlyAvailable.length === 0) return;
+
+    for (const app of newlyAvailable) {
+      seenSet.add(app.id);
+      if (settings.updateNotifications) {
+        const title = `New app available: ${app.title}`;
+        const body = `${app.title} v${app.currentVersion} is now available on KM Studio Store.`;
+        if (nativeAvailable) {
+          requestNativeNotificationPermission();
+          notifyNativeNewApp(app.id, title, body);
+        } else {
+          requestWebNotificationPermission();
+          showWebNotification(title, body, NOTIFICATION_ICON_SRC, `new-app:${app.id}`);
+        }
+      }
+    }
+
+    if (settings.updateNotifications) {
+      if (newlyAvailable.length === 1) {
+        const first = newlyAvailable[0];
+        showToast(`New app available: ${first.title} v${first.currentVersion}`);
+      } else {
+        showToast(`${newlyAvailable.length} new apps are now available in Studio Store!`);
+      }
+    }
+
+    try {
+      localStorage.setItem(SEEN_APPS_KEY, JSON.stringify(Array.from(seenSet)));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [authReady, loadingApps, publicApps, nativeAvailable, settings.updateNotifications, showToast]);
+
   // Sync installed-app map and versions from Android WebView bridge (`window.StudioStoreNative` / legacy `window.BuildShelfNative`)
   useEffect(() => {
-    const packageNames = publicApps.map(getAppPackageName);
+    const packageNames = Array.from(
+      new Set([
+        ...publicApps.map(getAppPackageName),
+        ...Object.values(realPkgByAppId).filter(Boolean),
+      ])
+    );
     let deferredTimer: number | null = null;
 
     const runScan = (force = false) => {
@@ -987,11 +1075,13 @@ function StudioStoreApp() {
 
   const handleOpenNativeApp = useCallback(
     (app: StoreApp) => {
-      const pkg = getAppPackageName(app);
-      if (launchNativeApp(pkg)) return;
-      showToast(`${app.title} is installed on this device (${pkg}).`);
+      const realPkg = realPkgByAppId[app.id];
+      const listingPkg = getAppPackageName(app);
+      if (realPkg && launchNativeApp(realPkg)) return;
+      if (launchNativeApp(listingPkg)) return;
+      showToast(`${app.title} is installed on this device (${realPkg || listingPkg}).`);
     },
-    [showToast]
+    [realPkgByAppId, showToast]
   );
 
   const startManagedDownload = async (app: StoreApp) => {
@@ -1005,7 +1095,9 @@ function StudioStoreApp() {
       return;
     }
     const pkg = getAppPackageName(app);
-    if (nativeAvailable && nativeInstalledMap[pkg] && !updatesMapRef.current[app.id]) {
+    const realPkg = realPkgByAppId[app.id];
+    const isAppInstalled = Boolean(nativeInstalledMap[pkg] || (realPkg && nativeInstalledMap[realPkg]));
+    if (nativeAvailable && isAppInstalled && !updatesMapRef.current[app.id]) {
       handleOpenNativeApp(app);
       return;
     }
@@ -1064,9 +1156,38 @@ function StudioStoreApp() {
         },
       });
 
-      if (!result.savedToFolder && !record.isManifestFallback && result.blob.size > 0) {
-        triggerBrowserSave(result.blob, result.fileName);
-      } else if (record.isManifestFallback && !result.savedToFolder) {
+      if (result.mode === 'native_streaming') {
+        // Real Android PackageInstaller session is downloading asynchronously.
+        // Progress and completion will arrive via studiostore:install-progress / install-complete.
+        setHighlightedDownloadId(record.id);
+        handleRecordDownload(app, record.version);
+        return;
+      }
+
+      if (result.mode === 'native_download_manager') {
+        setManagedDownloads((prev) =>
+          prev.map((item) =>
+            item.id === record.id
+              ? {
+                  ...item,
+                  status: 'downloading',
+                  progress: 10,
+                }
+              : item
+          )
+        );
+        setInstallStates((prev) => {
+          const next = { ...prev };
+          delete next[app.id];
+          return next;
+        });
+        setHighlightedDownloadId(record.id);
+        showToast(`Downloading ${record.fileName} to Android Downloads. Tap the notification to install.`);
+        handleRecordDownload(app, record.version);
+        return;
+      }
+
+      if (!result.savedToFolder && result.blob.size > 0) {
         triggerBrowserSave(result.blob, result.fileName);
       }
 
@@ -1082,35 +1203,28 @@ function StudioStoreApp() {
                 etaSeconds: 0,
                 completedAt: Date.now(),
                 objectUrl: result.objectUrl,
-                blobStored: true,
+                blobStored: result.blob.size > 0,
               }
             : item
         )
       );
 
-      // Play-Store-style transition: downloading -> installing -> installed checkmark
-      setInstallStates((prev) => ({
-        ...prev,
-        [app.id]: { phase: 'installing', progress: 100 },
-      }));
-      window.setTimeout(() => {
-        setInstallStates((prev) => ({
-          ...prev,
-          [app.id]: { phase: 'installed', progress: 100 },
-        }));
-      }, 950);
-      window.setTimeout(() => {
-        setInstallStates((prev) => {
-          if (prev[app.id]?.phase !== 'installed') return prev;
-          const next = { ...prev };
-          delete next[app.id];
-          return next;
-        });
-      }, 4200);
+      // Clear active progress ring without faking an Android OS install!
+      setInstallStates((prev) => {
+        const next = { ...prev };
+        delete next[app.id];
+        return next;
+      });
 
       setHighlightedDownloadId(record.id);
       if (settings.downloadNotifications) {
-        showToast(`${app.title} installed and ready.`);
+        if (result.mode === 'manifest_fallback') {
+          showToast('No direct APK link is attached to this listing yet — saved release info only.');
+        } else if (result.mode === 'browser_redirect') {
+          showToast(`Opening download for ${result.fileName}. Open the APK on Android to install.`);
+        } else {
+          showToast(`Downloaded ${result.fileName}. Open it on Android to install.`);
+        }
       }
       handleRecordDownload(app, record.version);
     } catch (err) {
@@ -1273,8 +1387,28 @@ function StudioStoreApp() {
     const pkg = getAppPackageName(app);
     const isInstalled = Boolean(nativeInstalledMap[pkg]);
     const isUnlocked = Boolean(unlockedAppIds[app.id]);
+    const needsDiamondPurchase = price > 0 && !isUnlocked && !isInstalled;
+    const isNativeUpdateReady = nativeAvailable && isInstalled && Boolean(updatesMapRef.current[app.id]);
+    const willLaunchOnly = nativeAvailable && isInstalled && !isNativeUpdateReady;
 
-    if (price > 0 && !isUnlocked && !isInstalled) {
+    const inAndroidApk = isCapacitorAndroidShell();
+    const canPromptBiometric = hasNativeBiometric();
+
+    if (needsDiamondPurchase) {
+      // Buying content with Diamonds ALWAYS requires fingerprint/device-credential verification on Android.
+      if (inAndroidApk || canPromptBiometric) {
+        const bio = await requestNativeBiometric(
+          'Confirm purchase with fingerprint',
+          `Spend ${price} Diamonds to unlock ${app.title}`
+        );
+        if (!bio.success) {
+          showToast(
+            bio.error || 'Fingerprint verification is required to buy content with Diamonds.'
+          );
+          return;
+        }
+      }
+
       const res = await purchaseAppWithDiamonds(app, user);
       if (!res.unlocked) {
         showToast(t.needMoreDiamonds);
@@ -1295,7 +1429,18 @@ function StudioStoreApp() {
         showToast(`${t.unlockSuccess}`);
       }
       setOfferPopupOpen(false);
+    } else if (!willLaunchOnly && settings.requireFingerprintBeforeDownload && canPromptBiometric) {
+      // Free downloads/updates prompt fingerprint when the Privacy setting is enabled.
+      const bio = await requestNativeBiometric(
+        'Confirm download with fingerprint',
+        `Verify to download ${app.title} v${app.currentVersion}`
+      );
+      if (!bio.success) {
+        showToast(bio.error || 'Fingerprint verification cancelled.');
+        return;
+      }
     }
+
     await startManagedDownload(app);
   };
 
@@ -1459,12 +1604,22 @@ function StudioStoreApp() {
     };
 
     const onInstallProgress = (event: Event) => {
-      const detail = (event as CustomEvent<{ packageName?: string; progress?: number; phase?: string }>).detail;
-      if (!detail || !detail.packageName) return;
-      const pkg = detail.packageName.toLowerCase();
+      const detail = (
+        event as CustomEvent<{
+          appId?: string;
+          packageName?: string;
+          progress?: number;
+          phase?: string;
+        }>
+      ).detail;
+      if (!detail) return;
+      const appId = (detail.appId || '').trim();
+      const pkg = (detail.packageName || '').toLowerCase();
       const pct = typeof detail.progress === 'number' ? detail.progress : 0;
       const phase = detail.phase === 'installing' ? 'installing' : 'downloading';
-      const matchedApp = publicApps.find((a) => getAppPackageName(a).toLowerCase() === pkg);
+      const matchedApp =
+        (appId ? publicApps.find((a) => a.id === appId) : undefined) ||
+        (pkg ? publicApps.find((a) => getAppPackageName(a).toLowerCase() === pkg) : undefined);
       if (matchedApp) {
         setInstallStates((prev) => ({
           ...prev,
@@ -1472,27 +1627,58 @@ function StudioStoreApp() {
         }));
       }
       setManagedDownloads((prev) =>
-        prev.map((item) =>
-          (item.packageName || '').toLowerCase() === pkg &&
-          (item.status === 'downloading' || item.status === 'completed')
-            ? {
-                ...item,
-                status: 'downloading',
-                progress: pct,
-              }
-            : item
-        )
+        prev.map((item) => {
+          const matchesId = Boolean(appId && item.appId === appId);
+          const matchesPkg = Boolean(pkg && (item.packageName || '').toLowerCase() === pkg);
+          if ((matchesId || matchesPkg) && (item.status === 'downloading' || item.status === 'completed')) {
+            return {
+              ...item,
+              status: 'downloading',
+              progress: pct,
+            };
+          }
+          return item;
+        })
       );
     };
 
     const onInstallComplete = (event: Event) => {
-      const detail = (event as CustomEvent<{ packageName?: string; success?: boolean; message?: string }>).detail;
+      const detail = (
+        event as CustomEvent<{
+          appId?: string;
+          packageName?: string;
+          realPackageName?: string;
+          success?: boolean;
+          message?: string;
+        }>
+      ).detail;
       if (!detail) return;
+      const appId = (detail.appId || '').trim();
       const pkg = (detail.packageName || '').toLowerCase();
-      const matchedApp = publicApps.find((a) => getAppPackageName(a).toLowerCase() === pkg);
+      const realPkg = (detail.realPackageName || '').toLowerCase();
+      const matchedApp =
+        (appId ? publicApps.find((a) => a.id === appId) : undefined) ||
+        (pkg ? publicApps.find((a) => getAppPackageName(a).toLowerCase() === pkg) : undefined) ||
+        (realPkg ? publicApps.find((a) => getAppPackageName(a).toLowerCase() === realPkg) : undefined);
+      const listingPkg = matchedApp ? getAppPackageName(matchedApp).toLowerCase() : pkg;
+
       if (detail.success) {
-        if (pkg) {
-          setNativeInstalledMap((prev) => ({ ...prev, [pkg]: true }));
+        setNativeInstalledMap((prev) => ({
+          ...prev,
+          ...(listingPkg ? { [listingPkg]: true } : {}),
+          ...(realPkg ? { [realPkg]: true } : {}),
+        }));
+        if (matchedApp && realPkg) {
+          setRealPkgByAppId((prev) => {
+            if (prev[matchedApp.id] === realPkg) return prev;
+            const next = { ...prev, [matchedApp.id]: realPkg };
+            try {
+              localStorage.setItem('studiostore-real-pkgs-v1', JSON.stringify(next));
+            } catch {
+              // Ignore storage quota errors
+            }
+            return next;
+          });
         }
         if (matchedApp) {
           setInstallStates((prev) => ({
@@ -1509,11 +1695,14 @@ function StudioStoreApp() {
           }, 4200);
         }
         setManagedDownloads((prev) =>
-          prev.map((item) =>
-            pkg && (item.packageName || '').toLowerCase() === pkg
-              ? { ...item, status: 'completed', progress: 100, completedAt: Date.now() }
-              : item
-          )
+          prev.map((item) => {
+            const matchesId = Boolean(appId && item.appId === appId);
+            const matchesPkg = Boolean(pkg && (item.packageName || '').toLowerCase() === pkg);
+            if (matchesId || matchesPkg) {
+              return { ...item, status: 'completed', progress: 100, completedAt: Date.now() };
+            }
+            return item;
+          })
         );
         const res = requestNativeInstalledScan(publicApps.map(getAppPackageName));
         if (Object.keys(res.installed).length > 0) {
@@ -1522,7 +1711,7 @@ function StudioStoreApp() {
         if (Object.keys(res.versions).length > 0) {
           setNativeVersionsMap((prev) => ({ ...prev, ...res.versions }));
         }
-        showToast(detail.message || 'App installed and updated successfully!');
+        showToast(detail.message || 'App installed successfully!');
       } else {
         if (matchedApp) {
           setInstallStates((prev) => ({
@@ -1531,11 +1720,14 @@ function StudioStoreApp() {
           }));
         }
         setManagedDownloads((prev) =>
-          prev.map((item) =>
-            pkg && (item.packageName || '').toLowerCase() === pkg && item.status === 'downloading'
-              ? { ...item, status: 'failed' }
-              : item
-          )
+          prev.map((item) => {
+            const matchesId = Boolean(appId && item.appId === appId);
+            const matchesPkg = Boolean(pkg && (item.packageName || '').toLowerCase() === pkg);
+            if ((matchesId || matchesPkg) && item.status === 'downloading') {
+              return { ...item, status: 'failed', error: detail.message };
+            }
+            return item;
+          })
         );
         if (detail.message) {
           showToast(detail.message);
@@ -2145,7 +2337,10 @@ function StudioStoreApp() {
           isBookmarked={bookmarks.some((b) => b.appId === selectedApp.id)}
           onToggleBookmark={handleToggleBookmark}
           deviceMatch={deviceEvaluation.byAppId[selectedApp.id]}
-          isNativeInstalled={Boolean(nativeInstalledMap[getAppPackageName(selectedApp)])}
+          isNativeInstalled={Boolean(
+            nativeInstalledMap[getAppPackageName(selectedApp)] ||
+              (realPkgByAppId[selectedApp.id] && nativeInstalledMap[realPkgByAppId[selectedApp.id]])
+          )}
           onOpenNativeApp={handleOpenNativeApp}
           user={user}
           onSignIn={handleSignIn}

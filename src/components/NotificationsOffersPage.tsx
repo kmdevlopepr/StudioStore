@@ -21,6 +21,7 @@ import { evaluateAppAvailability } from '../utils/countryAvailability.ts';
 import { getAppPackageName } from '../utils/deviceUpdates.ts';
 import { AppChartRow } from './AppCard.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
+import { NOTIFICATION_ICON_SRC } from './SplashScreen.tsx';
 import type { NavSection } from './Header.tsx';
 
 interface NotificationsOffersPageProps {
@@ -106,6 +107,18 @@ function OfferLeadingBadge({
       : badgeKind === 'app'
       ? Package
       : Sparkles;
+
+  if (badgeKind === 'app' && !linkedApp) {
+    return (
+      <span className="w-11 h-11 rounded-full bg-[var(--md-surface-container-highest)] ring-1 ring-inset ring-[var(--md-outline-variant)]/30 flex items-center justify-center shrink-0 p-2">
+        <img
+          src={NOTIFICATION_ICON_SRC}
+          alt="Studio Store"
+          className="w-full h-full object-contain"
+        />
+      </span>
+    );
+  }
 
   return (
     <span

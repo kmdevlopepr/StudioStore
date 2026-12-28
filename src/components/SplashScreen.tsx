@@ -6,6 +6,7 @@ const PUBLIC_BASE = (import.meta.env.BASE_URL || './').replace(/\/?$/, '/');
 export const BRAND_ICON_SRC = `${PUBLIC_BASE}assets/aistudio/file_00000000891491fdb599d49ec7319b0d_89221359.png`;
 export const BRAND_SPLASH_SRC = `${PUBLIC_BASE}assets/aistudio/file_00000000891491fdb599d49ec7319b0d_89221359.png`;
 export const HEADER_LOGO_SRC = `${PUBLIC_BASE}assets/aistudio/studio_store_s_play_transparent_fd7b1b28.png`;
+export const NOTIFICATION_ICON_SRC = `${PUBLIC_BASE}assets/aistudio/file_00000000a81c91f4988d0bee0c4b982a_db7ef862.png`;
 
 interface SplashScreenProps {
   onDone: () => void;
