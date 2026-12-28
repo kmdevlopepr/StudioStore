@@ -3,12 +3,12 @@ apply plugin: 'kotlin-android'
 
 android {
     namespace "com.kmstudio.store"
-    compileSdk 34
+    compileSdk 36
 
     defaultConfig {
         applicationId "com.kmstudio.store"
         minSdk 22
-        targetSdk 34
+        targetSdk 36
         versionCode 1
         versionName "3.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -22,8 +22,8 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
+        sourceCompatibility JavaVersion.VERSION.17
+        targetCompatibility JavaVersion.VERSION.17
     }
 
     kotlinOptions {
