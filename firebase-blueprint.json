@@ -163,6 +163,15 @@
         "trendingItems": {
           "type": "array"
         },
+        "offers": {
+          "type": "array"
+        },
+        "hideDefaultCatalog": {
+          "type": "boolean"
+        },
+        "hiddenDefaultAppIds": {
+          "type": "array"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
@@ -356,6 +365,9 @@
         "reviewNote": {
           "type": "string",
           "maxLength": 500
+        },
+        "diamondPrice": {
+          "type": "integer"
         },
         "createdAt": {
           "type": "string",

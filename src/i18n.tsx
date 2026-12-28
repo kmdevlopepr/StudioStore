@@ -181,9 +181,6 @@ interface Translations {
   maybeLater: string;
   needMoreDiamonds: string;
   unlockSuccess: string;
-  pullToRefresh: string;
-  releaseToRefresh: string;
-  refreshing: string;
 }
 
 const EN: Translations = {
@@ -249,7 +246,7 @@ const EN: Translations = {
   diamondsClaimed: 'Diamonds earned for this version',
   diamondsHistory: 'Recent rewards',
   diamondsEmpty: 'Download any app, tool, or game to earn your first 25 diamonds.',
-  diamondsSignInHint: 'Sign in to your local account to track diamonds.',
+  diamondsSignInHint: 'Sign in with Google or email to track Diamonds.',
   totalEarned: 'Total earned',
   downloadsRewarded: 'Apps rewarded',
   nextTier: 'Next rank',
@@ -358,9 +355,6 @@ const EN: Translations = {
   maybeLater: 'Maybe later',
   needMoreDiamonds: 'Need more Diamonds to unlock this app. Claim your daily +10 or download free apps.',
   unlockSuccess: 'Unlocked! Ready to install.',
-  pullToRefresh: 'Pull to refresh',
-  releaseToRefresh: 'Release to refresh',
-  refreshing: 'Refreshing…',
 };
 
 const AR: Translations = {
@@ -426,7 +420,7 @@ const AR: Translations = {
   diamondsClaimed: 'تم كسب الألماس لهذا الإصدار',
   diamondsHistory: 'أحدث المكافآت',
   diamondsEmpty: 'نزّل أي تطبيق أو أداة أو لعبة لكسب أول 25 ماسة.',
-  diamondsSignInHint: 'سجّل الدخول إلى حسابك المحلي لحفظ الألماس.',
+  diamondsSignInHint: 'سجّل الدخول عبر Google أو البريد الإلكتروني لحفظ الألماس.',
   totalEarned: 'إجمالي المكتسب',
   downloadsRewarded: 'تطبيقات مُكافأة',
   nextTier: 'المرتبة التالية',
@@ -535,9 +529,6 @@ const AR: Translations = {
   maybeLater: 'لاحقًا',
   needMoreDiamonds: 'تحتاج إلى مزيد من الألماس لفتح هذا التطبيق. احصل على مكافأتك اليومية +10 أو نزّل تطبيقات مجانية.',
   unlockSuccess: 'تم الفتح بنجاح! جاهز للتثبيت.',
-  pullToRefresh: 'اسحب للتحديث',
-  releaseToRefresh: 'اتركه للتحديث',
-  refreshing: 'جارٍ التحديث…',
 };
 
 interface LanguageContextValue {

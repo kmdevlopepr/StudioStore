@@ -394,7 +394,7 @@ export const DEFAULT_STORE_CONFIG: StoreConfig = {
   defaultTags: ['offline', 'open-source', 'privacy', 'material-you', 'productivity', 'arcade', 'utilities', 'backup'],
   trendingItems: [],
   offers: [],
-  hideDefaultCatalog: false,
+  hideDefaultCatalog: true,
   hiddenDefaultAppIds: [],
 };
 
@@ -563,7 +563,6 @@ export interface UserSettings {
   backgroundKeepAlive: boolean;
   preferredCountry: string;
   requireFingerprintBeforeDownload: boolean;
-  googleSha1FingerprintEnabled: boolean;
 }
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -578,5 +577,4 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   backgroundKeepAlive: true,
   preferredCountry: '',
   requireFingerprintBeforeDownload: true,
-  googleSha1FingerprintEnabled: true,
 };

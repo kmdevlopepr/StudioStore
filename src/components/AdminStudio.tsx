@@ -14,7 +14,6 @@ import {
   Lock,
   Palette,
   Pencil,
-  RefreshCw,
   Shield,
   ShieldCheck,
   Tag,
@@ -42,18 +41,19 @@ import {
 import {
   addAdminEmailRecord,
   addAdminRecord,
-  deleteDefaultApps,
   deleteDraftApps,
   deleteStoreApp,
+  discardLocalOnlyApps,
   fetchAdminEmails,
   fetchAdmins,
-  hideSingleDefaultApp,
-  importSampleCatalog,
+  getCloudAuthEmail,
+  getUnsyncedLocalApps,
+  hasCloudAuthSession,
   publishNewRelease,
   removeAdminEmailRecord,
   removeAdminRecord,
-  restoreDefaultApps,
   saveApp,
+  syncLocalAppsToCloud,
   toggleAppStatus,
   updateAdminEmailRole,
   updateAdminRole,
@@ -92,6 +92,7 @@ interface AdminStudioProps {
   onSaveStoreConfig?: (next: StoreConfig) => void;
   onRefresh: () => Promise<void>;
   onNotify: (message: string) => void;
+  onConnectGoogle?: () => void;
   initialTab?: AdminTab;
   initialEditApp?: StoreApp | null;
   initialReleaseApp?: StoreApp | null;
@@ -107,6 +108,7 @@ export function AdminStudio({
   onSaveStoreConfig,
   onRefresh,
   onNotify,
+  onConnectGoogle,
   initialTab = 'catalog',
   initialEditApp = null,
   initialReleaseApp = null,
@@ -120,9 +122,12 @@ export function AdminStudio({
   const [deleteTargetApp, setDeleteTargetApp] = useState<StoreApp | null>(null);
   const [deletingApp, setDeletingApp] = useState(false);
   const [deletingDrafts, setDeletingDrafts] = useState(false);
-  const [clearingDefaults, setClearingDefaults] = useState(false);
   const [deleteError, setDeleteError] = useState('');
-  const [importing, setImporting] = useState(false);
+  const [unsyncedLocalApps, setUnsyncedLocalApps] = useState<StoreApp[]>([]);
+  const [syncingLocal, setSyncingLocal] = useState(false);
+
+  const cloudConnected = hasCloudAuthSession();
+  const cloudEmail = getCloudAuthEmail();
 
   // Team State (Full Admins only)
   const [emailMembers, setEmailMembers] = useState<AdminEmailRecord[]>([]);
@@ -188,6 +193,21 @@ export function AdminStudio({
     }
   }, [staffAccess.isFullAdmin, tab]);
 
+  useEffect(() => {
+    let active = true;
+    const liveIds = apps.filter((a) => !a.isSamplePreview).map((a) => a.id);
+    getUnsyncedLocalApps(liveIds)
+      .then((list) => {
+        if (active) setUnsyncedLocalApps(list);
+      })
+      .catch(() => {
+        if (active) setUnsyncedLocalApps([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [apps, cloudConnected]);
+
   const openReleaseDialog = (app: StoreApp) => {
     setReleaseApp(app);
     const parts = app.currentVersion.split('.');
@@ -212,29 +232,15 @@ export function AdminStudio({
   }
 
   const handleSaveApp = async (input: AppFormInput, isEditing: boolean) => {
-    const isPersistedEdit = isEditing && !editingApp?.isSamplePreview;
-    await saveApp(input, user, isPersistedEdit);
+    await saveApp(input, user, isEditing);
     await onRefresh();
     setEditingApp(null);
     setTab('catalog');
     onNotify(
-      isPersistedEdit
+      isEditing
         ? `Saved changes to ${input.title}.`
         : `Published ${input.title} v${input.currentVersion}.`
     );
-  };
-
-  const handleImportSample = async () => {
-    setImporting(true);
-    try {
-      await importSampleCatalog(user);
-      await onRefresh();
-      onNotify('Starter catalog imported into your database.');
-    } catch (err) {
-      onNotify(getReadableErrorMessage(err, 'Could not import starter catalog.'));
-    } finally {
-      setImporting(false);
-    }
   };
 
   const handleDeleteDrafts = async () => {
@@ -245,7 +251,7 @@ export function AdminStudio({
     }
     setDeletingDrafts(true);
     try {
-      const deleted = await deleteDraftApps();
+      const deleted = await deleteDraftApps(apps);
       await onRefresh();
       onNotify(`Deleted ${deleted} draft and unpublished app(s).`);
     } catch (err) {
@@ -255,34 +261,41 @@ export function AdminStudio({
     }
   };
 
-  const handleClearDefaultApps = async () => {
-    setClearingDefaults(true);
+  const handleSyncLocalToCloud = async () => {
+    if (!cloudConnected) {
+      onConnectGoogle?.();
+      return;
+    }
+    setSyncingLocal(true);
     try {
-      await deleteDefaultApps(storeConfig || DEFAULT_STORE_CONFIG);
+      const targetIds = unsyncedLocalApps.map((a) => a.id);
+      const res = await syncLocalAppsToCloud(user, targetIds);
       await onRefresh();
-      onNotify('Cleared all default starter apps from the store catalog.');
+      onNotify(
+        `Synced ${res.syncedApps} app(s)${res.syncedConfig ? ' and storefront settings' : ''} to the live store.`
+      );
     } catch (err) {
-      onNotify(getReadableErrorMessage(err, 'Could not clear default apps.'));
+      onNotify(getReadableErrorMessage(err, 'Could not sync local apps to the live store.'));
     } finally {
-      setClearingDefaults(false);
+      setSyncingLocal(false);
     }
   };
 
-  const handleRestoreDefaultApps = async () => {
-    setClearingDefaults(true);
+  const handleDiscardLocalApps = async () => {
+    if (unsyncedLocalApps.length === 0) return;
+    setSyncingLocal(true);
     try {
-      await restoreDefaultApps(storeConfig || DEFAULT_STORE_CONFIG);
+      await discardLocalOnlyApps(unsyncedLocalApps.map((a) => a.id));
       await onRefresh();
-      onNotify('Restored default starter apps to the store catalog.');
+      onNotify('Cleared unsynced local-only drafts.');
     } catch (err) {
-      onNotify(getReadableErrorMessage(err, 'Could not restore default apps.'));
+      onNotify(getReadableErrorMessage(err, 'Could not clear local apps.'));
     } finally {
-      setClearingDefaults(false);
+      setSyncingLocal(false);
     }
   };
 
   const handleToggleStatus = async (app: StoreApp) => {
-    if (app.isSamplePreview) return;
     try {
       await toggleAppStatus(app);
       await onRefresh();
@@ -297,7 +310,7 @@ export function AdminStudio({
   };
 
   const handleDelete = async (app: StoreApp) => {
-    if (app.isSamplePreview || !staffAccess.isFullAdmin) return;
+    if (!staffAccess.isFullAdmin) return;
     setDeletingApp(true);
     setDeleteError('');
     try {
@@ -603,41 +616,6 @@ export function AdminStudio({
                       {deletingDrafts ? 'Deleting drafts…' : `Delete drafts (${draftAppsCount})`}
                     </button>
                   )}
-
-                  {!storeConfig?.hideDefaultCatalog ? (
-                    <button
-                      type="button"
-                      disabled={clearingDefaults}
-                      onClick={handleClearDefaultApps}
-                      className="px-4 py-2 rounded-full border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#191D25] text-slate-700 dark:text-zinc-200 text-xs sm:text-sm font-medium hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors disabled:opacity-50 whitespace-nowrap inline-flex items-center gap-1.5"
-                      title="Clear starter preview apps from theme"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 text-slate-500" />
-                      {clearingDefaults ? 'Clearing…' : 'Clear default theme apps'}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={clearingDefaults}
-                      onClick={handleRestoreDefaultApps}
-                      className="px-4 py-2 rounded-full border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#191D25] text-slate-700 dark:text-zinc-200 text-xs sm:text-sm font-medium hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors disabled:opacity-50 whitespace-nowrap inline-flex items-center gap-1.5"
-                      title="Restore starter showcase apps"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
-                      {clearingDefaults ? 'Restoring…' : 'Restore default apps'}
-                    </button>
-                  )}
-
-                  {!hasCloudApps && !storeConfig?.hideDefaultCatalog && (
-                    <button
-                      type="button"
-                      disabled={importing}
-                      onClick={handleImportSample}
-                      className="px-4 py-2 rounded-full border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#191D25] text-sm font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors disabled:opacity-60 whitespace-nowrap"
-                    >
-                      {importing ? 'Importing...' : 'Load starter catalog'}
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -652,14 +630,64 @@ export function AdminStudio({
                 </div>
               </div>
 
-              {!hasCloudApps && (
-                <div className="rounded-2xl border border-[#FDECEC] dark:border-[#D91E18]/30 bg-[#FDECEC]/40 dark:bg-[#D91E18]/10 p-5">
-                  <p className="text-sm font-semibold text-[#111318] dark:text-white">
-                    Showing starter preview items
-                  </p>
-                  <p className="text-xs text-slate-600 dark:text-zinc-400 mt-1">
-                    Upload your first Android app, tool, or game above — or click &ldquo;Load starter catalog&rdquo; to copy starter items into your live database.
-                  </p>
+              {!cloudConnected ? (
+                <div className="rounded-2xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/35 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-amber-950 dark:text-amber-100">
+                        Signed in locally only — Live Cloud Hosting disconnected
+                      </p>
+                      <p className="text-xs text-amber-900/85 dark:text-amber-200/85 mt-0.5">
+                        Connect with Google ({BOOTSTRAP_ADMIN_EMAIL}) so every app upload, edit, offer, and storefront change publishes live to all users and Android APK installers.
+                      </p>
+                    </div>
+                  </div>
+                  {onConnectGoogle && (
+                    <button
+                      type="button"
+                      onClick={onConnectGoogle}
+                      className="shrink-0 px-4 py-2 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors"
+                    >
+                      Sign in with Google
+                    </button>
+                  )}
+                </div>
+              ) : unsyncedLocalApps.length > 0 ? (
+                <div className="rounded-2xl border border-emerald-300/80 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-emerald-950 dark:text-emerald-100">
+                      {unsyncedLocalApps.length} local-only app{unsyncedLocalApps.length === 1 ? '' : 's'} ready to publish live
+                    </p>
+                    <p className="text-xs text-emerald-900/80 dark:text-emerald-200/80 mt-0.5 truncate">
+                      {unsyncedLocalApps.map((a) => a.title).join(', ')}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={syncingLocal}
+                      onClick={handleSyncLocalToCloud}
+                      className="px-4 py-2 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-xs font-semibold transition-colors disabled:opacity-60"
+                    >
+                      {syncingLocal ? 'Syncing…' : 'Sync to Live Store'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={syncingLocal}
+                      onClick={handleDiscardLocalApps}
+                      className="px-3.5 py-2 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#191D25] text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors disabled:opacity-60"
+                    >
+                      Discard local copies
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/20 px-4 py-2.5 flex items-center gap-2 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>
+                    Live Cloud Hosting active · Syncing globally{cloudEmail ? ` as ${cloudEmail}` : ''}
+                  </span>
                 </div>
               )}
 
@@ -749,9 +777,7 @@ export function AdminStudio({
                             <td className="py-3 px-4 whitespace-nowrap">
                               <span
                                 className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                                  app.isSamplePreview
-                                    ? 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400'
-                                    : app.status === 'published'
+                                  app.status === 'published'
                                     ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                                     : app.status === 'pending_review'
                                     ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
@@ -760,94 +786,63 @@ export function AdminStudio({
                                     : 'bg-slate-200 dark:bg-zinc-700 text-slate-700 dark:text-zinc-300'
                                 }`}
                               >
-                                {app.isSamplePreview ? 'Preview' : APP_STATUS_LABELS[app.status]}
+                                {APP_STATUS_LABELS[app.status]}
                               </span>
                             </td>
                             <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-zinc-300 whitespace-nowrap">
                               {app.downloadCount.toLocaleString()}
                             </td>
                             <td className="py-3 px-4 text-right whitespace-nowrap">
-                              {app.isSamplePreview ? (
-                                <div className="inline-flex items-center gap-1">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openReleaseDialog(app)}
+                                  title="Release new APK version"
+                                  aria-label={`Release new version for ${app.title}`}
+                                  className="p-2 rounded-lg text-slate-500 hover:text-[#D91E18] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/15 transition-colors"
+                                >
+                                  <Tag className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingApp(app);
+                                    setTab('upload');
+                                  }}
+                                  title="Edit app"
+                                  aria-label={`Edit ${app.title}`}
+                                  className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+                                >
+                                  <Pencil className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleStatus(app)}
+                                  title={app.status === 'published' ? 'Move to draft' : 'Publish'}
+                                  aria-label={app.status === 'published' ? `Unpublish ${app.title}` : `Publish ${app.title}`}
+                                  className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+                                >
+                                  {app.status === 'published' ? (
+                                    <EyeOff className="w-4 h-4" />
+                                  ) : (
+                                    <Eye className="w-4 h-4" />
+                                  )}
+                                </button>
+                                {staffAccess.isFullAdmin && (
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      setEditingApp(app);
-                                      setTab('upload');
+                                      setDeleteError('');
+                                      setDeleteTargetApp(app);
                                     }}
-                                    title="Edit and publish to store"
-                                    aria-label={`Edit ${app.title}`}
-                                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:text-[#D91E18] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/15 inline-flex items-center gap-1 transition-colors"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                    Edit
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      await hideSingleDefaultApp(app.id, storeConfig || DEFAULT_STORE_CONFIG);
-                                      await onRefresh();
-                                      onNotify(`Deleted preview app "${app.title}".`);
-                                    }}
-                                    title="Delete default app from theme"
-                                    aria-label={`Delete default app ${app.title}`}
+                                    title="Delete app"
+                                    aria-label={`Delete ${app.title}`}
                                     className="p-2 rounded-lg text-slate-500 hover:text-[#D91E18] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/15 transition-colors"
                                   >
                                     <Trash2 className="w-4 h-4" />
                                   </button>
-                                </div>
-                              ) : (
-                                <div className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => openReleaseDialog(app)}
-                                    title="Release new APK version"
-                                    aria-label={`Release new version for ${app.title}`}
-                                    className="p-2 rounded-lg text-slate-500 hover:text-[#D91E18] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/15 transition-colors"
-                                  >
-                                    <Tag className="w-4 h-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingApp(app);
-                                      setTab('upload');
-                                    }}
-                                    title="Edit app"
-                                    aria-label={`Edit ${app.title}`}
-                                    className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
-                                  >
-                                    <Pencil className="w-4 h-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleToggleStatus(app)}
-                                    title={app.status === 'published' ? 'Move to draft' : 'Publish'}
-                                    aria-label={app.status === 'published' ? `Unpublish ${app.title}` : `Publish ${app.title}`}
-                                    className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
-                                  >
-                                    {app.status === 'published' ? (
-                                      <EyeOff className="w-4 h-4" />
-                                    ) : (
-                                      <Eye className="w-4 h-4" />
-                                    )}
-                                  </button>
-                                  {staffAccess.isFullAdmin && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setDeleteError('');
-                                        setDeleteTargetApp(app);
-                                      }}
-                                      title="Delete app"
-                                      aria-label={`Delete ${app.title}`}
-                                      className="p-2 rounded-lg text-slate-500 hover:text-[#D91E18] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/15 transition-colors"
-                                    >
-                                      <Trash2 className="w-4 h-4" />
-                                    </button>
-                                  )}
-                                </div>
-                              )}
+                                )}
+                              </div>
                             </td>
                           </tr>
                         ))
@@ -861,7 +856,7 @@ export function AdminStudio({
 
           {tab === 'upload' && (
             <AdminAppForm
-              key={`${editingApp?.id || 'new'}-${editingApp?.isSamplePreview ? 'preview' : 'live'}`}
+              key={editingApp?.id || 'new'}
               initialApp={editingApp}
               onSubmit={handleSaveApp}
               onCancel={() => {
@@ -928,7 +923,7 @@ export function AdminStudio({
                   Administrators &amp; Moderators
                 </h2>
                 <p className="mt-1 text-sm text-slate-600 dark:text-zinc-400">
-                  Add people by email. <strong>Moderators</strong> can upload, edit, and release apps. <strong>Administrators</strong> can also delete apps, export SQLite, and manage the team.
+                  Add people by email. <strong>Moderators</strong> can upload, edit, and release apps. <strong>Administrators</strong> can also delete apps, manage store backups, and manage the team.
                 </p>
               </div>
 

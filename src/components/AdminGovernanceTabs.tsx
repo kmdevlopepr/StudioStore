@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -47,7 +47,7 @@ import {
   setAppStatus,
   updateAppFeatured,
 } from '../services/storeService.ts';
-import { DEFAULT_OFFER_BANNER, SHOWCASE_OFFERS } from '../data/showcaseOffers.ts';
+import { DEFAULT_OFFER_BANNER } from '../data/showcaseOffers.ts';
 import { compressUploadedFeaturedBackground } from '../utils/apkValidator.ts';
 import { getImageFileAccept } from '../utils/mobileFilePicker.ts';
 import { AppIconTile } from './AppIconTile.tsx';
@@ -61,6 +61,20 @@ const SECTION_LABELS: Record<StoreSectionId, string> = {
   tools: 'Tools & utilities',
   games: 'Recommended games',
   recent: 'Recently updated',
+};
+
+const resolveConfiguredOffers = (cfg: StoreConfig): StoreOfferItem[] => {
+  return Array.isArray(cfg.offers) ? cfg.offers : [];
+};
+
+const normalizeSectionOrder = (order: StoreSectionId[]): StoreSectionId[] => {
+  const base = order.length > 0 ? [...order] : [...DEFAULT_STORE_CONFIG.sectionOrder];
+  if (!base.includes('trending')) {
+    const fIdx = base.indexOf('featured');
+    if (fIdx >= 0) base.splice(fIdx + 1, 0, 'trending');
+    else base.unshift('trending');
+  }
+  return base;
 };
 
 export function StorefrontCustomizerTab({
@@ -80,30 +94,37 @@ export function StorefrontCustomizerTab({
     storeConfig.announcementEnabled
   );
   const [announcementText, setAnnouncementText] = useState(storeConfig.announcementText);
-  const [sectionOrder, setSectionOrder] = useState<StoreSectionId[]>(() => {
-    const base =
-      storeConfig.sectionOrder.length > 0
-        ? [...storeConfig.sectionOrder]
-        : [...DEFAULT_STORE_CONFIG.sectionOrder];
-    if (!base.includes('trending')) {
-      const fIdx = base.indexOf('featured');
-      if (fIdx >= 0) base.splice(fIdx + 1, 0, 'trending');
-      else base.unshift('trending');
-    }
-    return base;
-  });
+  const [sectionOrder, setSectionOrder] = useState<StoreSectionId[]>(() =>
+    normalizeSectionOrder(storeConfig.sectionOrder)
+  );
   const [tagsDraft, setTagsDraft] = useState(storeConfig.defaultTags.join(', '));
   const [trendingItems, setTrendingItems] = useState<TrendingItem[]>(
     () => (Array.isArray(storeConfig.trendingItems) ? storeConfig.trendingItems : [])
   );
   const [offers, setOffers] = useState<StoreOfferItem[]>(() =>
-    Array.isArray(storeConfig.offers) && storeConfig.offers.length > 0
-      ? storeConfig.offers
-      : SHOWCASE_OFFERS
+    resolveConfiguredOffers(storeConfig)
   );
+  const configSyncToken =
+    typeof storeConfig.updatedAt === 'string'
+      ? storeConfig.updatedAt
+      : storeConfig.updatedAt
+      ? String(storeConfig.updatedAt)
+      : '';
+  const lastConfigSyncRef = useRef<string>(configSyncToken);
   const [uploadingTrendId, setUploadingTrendId] = useState<string | null>(null);
   const [uploadingOfferId, setUploadingOfferId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!configSyncToken || configSyncToken === lastConfigSyncRef.current) return;
+    lastConfigSyncRef.current = configSyncToken;
+    setAnnouncementEnabled(storeConfig.announcementEnabled);
+    setAnnouncementText(storeConfig.announcementText);
+    setSectionOrder(normalizeSectionOrder(storeConfig.sectionOrder));
+    setTagsDraft(storeConfig.defaultTags.join(', '));
+    setTrendingItems(Array.isArray(storeConfig.trendingItems) ? storeConfig.trendingItems : []);
+    setOffers(resolveConfiguredOffers(storeConfig));
+  }, [configSyncToken, storeConfig]);
 
   const liveApps = apps.filter((a) => !a.isSamplePreview);
 
@@ -967,12 +988,23 @@ export function AdminOffersAlertsTab({
   onNotify: (msg: string) => void;
 }) {
   const [offers, setOffers] = useState<StoreOfferItem[]>(() =>
-    Array.isArray(storeConfig.offers) && storeConfig.offers.length > 0
-      ? storeConfig.offers
-      : SHOWCASE_OFFERS
+    resolveConfiguredOffers(storeConfig)
   );
+  const configSyncToken =
+    typeof storeConfig.updatedAt === 'string'
+      ? storeConfig.updatedAt
+      : storeConfig.updatedAt
+      ? String(storeConfig.updatedAt)
+      : '';
+  const lastConfigSyncRef = useRef<string>(configSyncToken);
   const [saving, setSaving] = useState(false);
   const [uploadingOfferId, setUploadingOfferId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!configSyncToken || configSyncToken === lastConfigSyncRef.current) return;
+    lastConfigSyncRef.current = configSyncToken;
+    setOffers(resolveConfiguredOffers(storeConfig));
+  }, [configSyncToken, storeConfig]);
 
   const addSpecialOffer = () => {
     if (offers.length >= FIELD_LIMITS.offersMax) return;

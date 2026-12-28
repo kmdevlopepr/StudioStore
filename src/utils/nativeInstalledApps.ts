@@ -17,12 +17,9 @@ export interface BuildShelfNativeBridge {
   notifyAppUpdate?: (appId: string, title: string, body: string, packageName: string) => boolean;
   notifyNewApp?: (appId: string, title: string, body: string) => boolean;
   requestNotificationPermission?: () => void;
-  setRefreshing?: (refreshing: boolean) => void;
-  hasNativeRefresh?: () => boolean;
   setKeepScreenOn?: (enabled: boolean) => void;
   getAppVersion?: () => string;
   signInWithGoogle?: (webClientId: string) => void;
-  getSigningSha1?: () => string;
   openExternalUrl?: (url: string) => boolean;
   isBiometricAvailable?: () => boolean;
   authenticateBiometric?: (requestId: string, title: string, subtitle: string) => void;
@@ -38,7 +35,6 @@ declare global {
 export const NATIVE_INSTALLED_APPS_EVENT = 'buildshelf:installed-apps';
 export const NATIVE_INSTALL_PROGRESS_EVENT = 'studiostore:install-progress';
 export const NATIVE_INSTALL_COMPLETE_EVENT = 'studiostore:install-complete';
-export const NATIVE_REFRESH_EVENT = 'studiostore:native-refresh';
 export const NATIVE_GOOGLE_AUTH_RESULT_EVENT = 'studiostore:google-auth-result';
 export const NATIVE_BIOMETRIC_RESULT_EVENT = 'studiostore:biometric-result';
 
@@ -389,43 +385,13 @@ export function showWebNotification(
   }
 }
 
-/** Stop/start the native Android SwipeRefreshLayout spinner. */
-export function setNativeRefreshing(refreshing: boolean): void {
-  const bridge = getNativeBridge();
-  if (!bridge || typeof bridge.setRefreshing !== 'function') return;
-  try {
-    bridge.setRefreshing(Boolean(refreshing));
-  } catch {
-    // Ignore
-  }
-}
-
-/** True when the Android shell provides native SwipeRefreshLayout. */
-export function hasNativeSwipeRefresh(): boolean {
-  const bridge = getNativeBridge();
-  return Boolean(bridge && typeof bridge.hasNativeRefresh === 'function' && bridge.hasNativeRefresh());
-}
-
 export interface NativeGoogleAuthResult {
   idToken?: string;
   email?: string;
   displayName?: string;
   photoUrl?: string;
   error?: string;
-  sha1?: string;
   code?: number;
-}
-
-/** Read this APK's live SHA-1 signing certificate fingerprint when running in Android. */
-export function getNativeSigningSha1(): string | null {
-  const bridge = getNativeBridge();
-  if (!bridge || typeof bridge.getSigningSha1 !== 'function') return null;
-  try {
-    const val = bridge.getSigningSha1()?.trim();
-    return val ? val : null;
-  } catch {
-    return null;
-  }
 }
 
 /** Open a trusted HTTPS URL in Android's system browser. */

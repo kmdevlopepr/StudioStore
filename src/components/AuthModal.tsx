@@ -1,15 +1,5 @@
 import { useEffect, useState } from 'react';
-import {
-  Check,
-  Copy,
-  Database,
-  ExternalLink,
-  Fingerprint,
-  Lock,
-  Mail,
-  User,
-  X,
-} from 'lucide-react';
+import { Lock, Mail, User, X } from 'lucide-react';
 import { type StoreUser } from '../types.ts';
 import {
   registerLocalAccount,
@@ -17,30 +7,15 @@ import {
   signInWithGoogleAccount,
 } from '../services/storeService.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
-import { isCapacitorAndroidShell, type GoogleAuthError } from '../firebase.ts';
-import { getNativeSigningSha1, openNativeExternalUrl } from '../utils/nativeInstalledApps.ts';
 import { useLanguage } from '../i18n.tsx';
-
-const FIREBASE_CONSOLE_URL =
-  'https://console.firebase.google.com/project/gen-lang-client-0433630960/settings/general';
-const WEB_STORE_URL =
-  'https://ais-pre-xxlwquuwrvf7yhsr6qnh6v-734966080533.europe-west2.run.app';
 
 interface AuthModalProps {
   open: boolean;
   onClose: () => void;
   onAuthenticated: (user: StoreUser) => void;
-  useNativeSha1?: boolean;
-  onToggleNativeSha1?: (enabled: boolean) => void;
 }
 
-export function AuthModal({
-  open,
-  onClose,
-  onAuthenticated,
-  useNativeSha1 = true,
-  onToggleNativeSha1,
-}: AuthModalProps) {
+export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
   const { lang } = useLanguage();
   const [mode, setMode] = useState<'signin' | 'register'>('signin');
   const [email, setEmail] = useState('');
@@ -49,65 +24,26 @@ export function AuthModal({
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [sha1FromError, setSha1FromError] = useState<string | null>(null);
-  const [isCode10, setIsCode10] = useState(false);
-  const [copiedSha1, setCopiedSha1] = useState(false);
-
-  const inAndroidApk = isCapacitorAndroidShell();
-  const liveApkSha1 = sha1FromError || (inAndroidApk ? getNativeSigningSha1() : null);
 
   useEffect(() => {
     if (!open) return;
     setError('');
-    setSha1FromError(null);
-    setIsCode10(false);
-    setCopiedSha1(false);
   }, [open]);
 
   if (!open) return null;
 
   const isBusy = submitting || googleSubmitting;
 
-  const handleCopySha1 = (value: string) => {
-    navigator.clipboard?.writeText(value).then(() => {
-      setCopiedSha1(true);
-      window.setTimeout(() => setCopiedSha1(false), 1800);
-    }).catch(() => {});
-  };
-
-  const handleOpenExternal = (url: string) => {
-    if (inAndroidApk && openNativeExternalUrl(url)) return;
-    const link = document.createElement('a');
-    link.href = url;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.click();
-  };
-
   const handleGoogleSignIn = async () => {
     setError('');
-    setSha1FromError(null);
-    setIsCode10(false);
-
-    if (inAndroidApk && !useNativeSha1) {
-      handleOpenExternal(WEB_STORE_URL);
-      return;
-    }
-
     setGoogleSubmitting(true);
     try {
-      const user = await signInWithGoogleAccount({ useNativeSha1 });
+      const user = await signInWithGoogleAccount();
       onAuthenticated(user);
       setPassword('');
       onClose();
     } catch (err) {
-      const authErr = err as GoogleAuthError;
-      if (authErr?.sha1) setSha1FromError(authErr.sha1);
-      const rawMsg = getReadableErrorMessage(err, 'Unable to sign in with Google.');
-      if (authErr?.code === 10 || rawMsg.includes('code 10') || rawMsg.includes('SHA-1')) {
-        setIsCode10(true);
-      }
-      setError(rawMsg);
+      setError(getReadableErrorMessage(err, 'Unable to sign in with Google.'));
     } finally {
       setGoogleSubmitting(false);
     }
@@ -150,11 +86,18 @@ export function AuthModal({
               id="auth-modal-title"
               className="font-display text-lg font-bold text-[var(--md-on-surface)]"
             >
-              {mode === 'signin' ? 'Sign in to Studio Store' : 'Create account'}
+              {mode === 'signin'
+                ? lang === 'ar'
+                  ? 'تسجيل الدخول إلى ستوديو ستور'
+                  : 'Sign in to Studio Store'
+                : lang === 'ar'
+                ? 'إنشاء حساب جديد'
+                : 'Create account'}
             </h2>
-            <p className="text-xs text-[var(--md-on-surface-variant)] mt-0.5 inline-flex items-center gap-1.5">
-              <Database className="w-3.5 h-3.5 text-[var(--md-primary)]" />
-              Google Sign-In or local SQLite account
+            <p className="text-xs text-[var(--md-on-surface-variant)] mt-0.5">
+              {lang === 'ar'
+                ? 'استخدم حساب Google أو البريد الإلكتروني'
+                : 'Sign in with Google or email'}
             </p>
           </div>
           <button
@@ -197,105 +140,17 @@ export function AuthModal({
                 ? lang === 'ar'
                   ? 'جارٍ الاتصال بـ Google...'
                   : 'Connecting to Google...'
-                : inAndroidApk && !useNativeSha1
-                ? lang === 'ar'
-                  ? 'فتح تسجيل الدخول بـ Google في المتصفح'
-                  : 'Sign in with Google in browser'
                 : lang === 'ar'
                 ? 'المتابعة باستخدام Google'
                 : 'Continue with Google'}
             </span>
           </button>
 
-          {/* Toggle SHA-1 fingerprint check inside Android APK (or always accessible when code 10 occurs) */}
-          {(inAndroidApk || isCode10) && (
-            <div className="rounded-2xl bg-[var(--md-surface-container)] border border-[var(--md-outline-variant)]/35 p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0 flex items-center gap-2">
-                  <Fingerprint className="w-4 h-4 shrink-0 text-[var(--md-primary)]" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[var(--md-on-surface)]">
-                      APK SHA-1 fingerprint check
-                    </p>
-                    <p className="text-[11px] text-[var(--md-on-surface-variant)] leading-snug">
-                      {useNativeSha1
-                        ? 'ON: uses native Android Google Sign-In.'
-                        : 'OFF: skips native picker to avoid code 10.'}
-                    </p>
-                  </div>
-                </div>
-                {onToggleNativeSha1 && (
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={useNativeSha1}
-                    aria-label="Toggle APK SHA-1 fingerprint check"
-                    onClick={() => {
-                      onToggleNativeSha1(!useNativeSha1);
-                      setError('');
-                      setIsCode10(false);
-                    }}
-                    className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
-                      useNativeSha1 ? 'bg-[#D91E18]' : 'bg-slate-400 dark:bg-white/20'
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                        useNativeSha1 ? 'start-[22px]' : 'start-0.5'
-                      }`}
-                    />
-                  </button>
-                )}
-              </div>
-
-              {useNativeSha1 && (liveApkSha1 || isCode10) && (
-                <div className="space-y-2 pt-2 border-t border-[var(--md-outline-variant)]/25">
-                  {liveApkSha1 && (
-                    <div className="flex items-center gap-2">
-                      <code className="flex-1 min-w-0 truncate rounded-xl bg-[var(--md-surface-container-highest)] px-2.5 py-1.5 font-mono text-[10.5px] text-[var(--md-on-surface)]">
-                        {liveApkSha1}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => handleCopySha1(liveApkSha1)}
-                        className="min-h-[30px] shrink-0 px-2.5 rounded-full bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] text-[11px] font-semibold inline-flex items-center gap-1"
-                      >
-                        {copiedSha1 ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                        {copiedSha1 ? 'Copied' : 'Copy'}
-                      </button>
-                    </div>
-                  )}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenExternal(FIREBASE_CONSOLE_URL)}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#D91E18] dark:text-[#FF8A85] hover:underline"
-                    >
-                      Register SHA-1 in Firebase Console
-                      <ExternalLink className="w-3 h-3" />
-                    </button>
-                    {isCode10 && onToggleNativeSha1 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onToggleNativeSha1(false);
-                          setError('');
-                          setIsCode10(false);
-                        }}
-                        className="text-[11px] font-semibold text-[var(--md-on-surface-variant)] underline"
-                      >
-                        Turn off check
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
           <div className="flex items-center gap-3 text-[11px] font-medium text-[var(--md-on-surface-variant)]">
             <span className="h-px flex-1 bg-[var(--md-outline-variant)]/35" />
-            <span>or continue with email</span>
+            <span>
+              {lang === 'ar' ? 'أو المتابعة بالبريد الإلكتروني' : 'or continue with email'}
+            </span>
             <span className="h-px flex-1 bg-[var(--md-outline-variant)]/35" />
           </div>
 
@@ -314,7 +169,7 @@ export function AuthModal({
                     : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
                 }`}
               >
-                Sign in
+                {lang === 'ar' ? 'تسجيل الدخول' : 'Sign in'}
               </button>
               <button
                 type="button"
@@ -329,20 +184,22 @@ export function AuthModal({
                     : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
                 }`}
               >
-                Create account
+                {lang === 'ar' ? 'إنشاء حساب' : 'Create account'}
               </button>
             </div>
 
             {mode === 'register' && (
               <label className="block space-y-1.5">
-                <span className="text-xs font-semibold text-[var(--md-on-surface)]">Display name</span>
+                <span className="text-xs font-semibold text-[var(--md-on-surface)]">
+                  {lang === 'ar' ? 'الاسم المعروض' : 'Display name'}
+                </span>
                 <div className="relative">
                   <User className="w-4 h-4 text-[var(--md-on-surface-variant)] absolute start-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Your name or studio"
+                    placeholder={lang === 'ar' ? 'اسمك أو الاستوديو' : 'Your name or studio'}
                     disabled={isBusy}
                     required
                     className="w-full min-h-[44px] ps-10 pe-4 rounded-2xl bg-[var(--md-surface-container)] text-sm text-[var(--md-on-surface)] placeholder:text-[var(--md-on-surface-variant)]/60 outline-none focus:ring-2 focus:ring-[var(--md-primary)]"
@@ -352,7 +209,9 @@ export function AuthModal({
             )}
 
             <label className="block space-y-1.5">
-              <span className="text-xs font-semibold text-[var(--md-on-surface)]">Email address</span>
+              <span className="text-xs font-semibold text-[var(--md-on-surface)]">
+                {lang === 'ar' ? 'البريد الإلكتروني' : 'Email address'}
+              </span>
               <div className="relative">
                 <Mail className="w-4 h-4 text-[var(--md-on-surface-variant)] absolute start-3.5 top-1/2 -translate-y-1/2" />
                 <input
@@ -369,14 +228,24 @@ export function AuthModal({
             </label>
 
             <label className="block space-y-1.5">
-              <span className="text-xs font-semibold text-[var(--md-on-surface)]">Password</span>
+              <span className="text-xs font-semibold text-[var(--md-on-surface)]">
+                {lang === 'ar' ? 'كلمة المرور' : 'Password'}
+              </span>
               <div className="relative">
                 <Lock className="w-4 h-4 text-[var(--md-on-surface-variant)] absolute start-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={mode === 'register' ? 'Minimum 6 characters' : 'Enter your password'}
+                  placeholder={
+                    mode === 'register'
+                      ? lang === 'ar'
+                        ? '6 أحرف على الأقل'
+                        : 'Minimum 6 characters'
+                      : lang === 'ar'
+                      ? 'أدخل كلمة المرور'
+                      : 'Enter your password'
+                  }
                   autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                   minLength={mode === 'register' ? 6 : 1}
                   disabled={isBusy}
@@ -398,14 +267,22 @@ export function AuthModal({
               className="w-full min-h-[46px] rounded-full bg-[var(--md-primary)] hover:opacity-92 text-[var(--md-on-primary)] text-sm font-semibold transition-all disabled:opacity-60"
             >
               {submitting
-                ? 'Please wait...'
+                ? lang === 'ar'
+                  ? 'يرجى الانتظار...'
+                  : 'Please wait...'
                 : mode === 'signin'
-                ? 'Sign in'
+                ? lang === 'ar'
+                  ? 'تسجيل الدخول'
+                  : 'Sign in'
+                : lang === 'ar'
+                ? 'إنشاء حساب'
                 : 'Create account'}
             </button>
 
             <p className="text-[11px] text-center text-[var(--md-on-surface-variant)] leading-relaxed">
-              Google Sign-In uses Firebase Authentication; local passwords are salted and hashed with PBKDF2-SHA-256 directly in SQLite.
+              {lang === 'ar'
+                ? 'سجّل الدخول باستخدام Google أو بالبريد الإلكتروني لحفظ مكتبتك ومكافآت الألماس.'
+                : 'Sign in with Google or email to sync your library and Diamonds rewards.'}
             </p>
           </form>
         </div>

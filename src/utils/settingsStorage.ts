@@ -54,10 +54,6 @@ export function loadUserSettings(): UserSettings {
         typeof parsed.requireFingerprintBeforeDownload === 'boolean'
           ? parsed.requireFingerprintBeforeDownload
           : DEFAULT_USER_SETTINGS.requireFingerprintBeforeDownload,
-      googleSha1FingerprintEnabled:
-        typeof parsed.googleSha1FingerprintEnabled === 'boolean'
-          ? parsed.googleSha1FingerprintEnabled
-          : DEFAULT_USER_SETTINGS.googleSha1FingerprintEnabled,
     };
   } catch {
     return { ...DEFAULT_USER_SETTINGS };

@@ -48,7 +48,6 @@ import {
   type UserDownload,
   type UserOfferState,
 } from '../types.ts';
-import { SHOWCASE_APPS, SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
 import { DEFAULT_OFFER_BANNER } from '../data/showcaseOffers.ts';
 import { compareVersions } from '../utils/deviceUpdates.ts';
 import {
@@ -63,25 +62,48 @@ import {
 import { normalizeCountriesList } from '../utils/countryAvailability.ts';
 import { signInWithGoogle, signOutUser } from '../firebase.ts';
 import {
+  deleteCloudAdminEmail,
   deleteCloudApp,
   deleteCloudReview,
+  fetchCloudAdminEmails,
+  fetchCloudAllDeveloperProfiles,
   fetchCloudBookmarks,
+  fetchCloudDeveloperApps,
+  fetchCloudDeveloperProfile,
   fetchCloudPublishedApps,
   fetchCloudReleases,
+  fetchCloudReports,
   fetchCloudReviews,
   fetchCloudStaffApps,
+  fetchCloudStaffRole,
   fetchCloudStoreConfig,
+  getCloudAuthEmail,
+  hasCloudAuthSession,
   incrementCloudDownloadCount,
+  isOnlineWithDb,
+  resolveCloudReport,
+  reviewCloudDeveloperProfile,
   saveCloudStoreConfig,
+  submitCloudReport,
+  subscribeCloudPublishedApps,
+  subscribeCloudStaffApps,
+  subscribeCloudStoreConfig,
   syncCloudBookmark,
+  syncCloudDeveloperProfile,
+  syncCloudStaffEmail,
+  updateCloudAppFeatured,
   updateCloudAppStatus,
   upsertCloudApp,
   upsertCloudRelease,
   upsertCloudReview,
 } from './firestoreSync.ts';
 
+export { getCloudAuthEmail, hasCloudAuthSession, isOnlineWithDb };
+
 const SESSION_STORAGE_KEY = 'studiostore-session-v1';
 const SESSION_PROVIDER_KEY = 'studiostore-session-provider-v1';
+const PUBLIC_CATALOG_CACHE_KEY = 'studiostore-public-catalog-v1';
+const STORE_CONFIG_CACHE_KEY = 'studiostore-store-config-v1';
 
 export type SessionProvider = 'local' | 'google';
 
@@ -576,10 +598,8 @@ export async function syncGoogleUserToSqlite(fbUser: {
   };
 }
 
-export async function signInWithGoogleAccount(options?: {
-  useNativeSha1?: boolean;
-}): Promise<StoreUser> {
-  const fbUser = await signInWithGoogle(options);
+export async function signInWithGoogleAccount(): Promise<StoreUser> {
+  const fbUser = await signInWithGoogle();
   return syncGoogleUserToSqlite(fbUser);
 }
 
@@ -717,13 +737,26 @@ export async function checkStaffAccess(user: StoreUser | null): Promise<StaffAcc
     }
   }
 
-  // Also check if user has an approved developer profile
+  if (hasCloudAuthSession() && isOnlineWithDb()) {
+    const cloudRole = await fetchCloudStaffRole(user.uid, emailLower);
+    if (cloudRole === 'admin' || (cloudRole && !matchedRole)) {
+      matchedRole = cloudRole;
+    }
+  }
+
+  // Also check if user has an approved developer profile (local or cloud)
   const devRow = queryOne<Record<string, SqlValue>>(
     db,
     "SELECT status FROM developer_profiles WHERE uid = ? AND status = 'approved'",
     [user.uid]
   );
-  const isApprovedDev = Boolean(devRow);
+  let isApprovedDev = Boolean(devRow);
+  if (!isApprovedDev && hasCloudAuthSession() && isOnlineWithDb()) {
+    const cloudDev = await fetchCloudDeveloperProfile(user.uid);
+    if (cloudDev?.status === 'approved') {
+      isApprovedDev = true;
+    }
+  }
 
   if (!matchedRole && isApprovedDev) {
     matchedRole = 'developer';
@@ -765,59 +798,119 @@ export async function syncUserProfile(user: StoreUser): Promise<void> {
 }
 
 export function clearStorefrontCache(): void {
-  // SQLite reads directly from memory — kept as a no-op for caller compatibility.
-}
-
-export function readCachedPublicApps(): StoreApp[] {
-  return [];
-}
-
-// ---------------------------------------------------------
-// Store Config
-// ---------------------------------------------------------
-export async function fetchStoreConfig(_forceRefresh = false): Promise<StoreConfig> {
   try {
-    const db = await getSqliteDb();
-    const localConfig = readStoreConfigRow(db);
-    const cloudConfig = await fetchCloudStoreConfig();
-    if (!cloudConfig) return localConfig;
-    return {
-      ...localConfig,
-      announcementEnabled:
-        typeof cloudConfig.announcementEnabled === 'boolean'
-          ? cloudConfig.announcementEnabled
-          : localConfig.announcementEnabled,
-      announcementText:
-        typeof cloudConfig.announcementText === 'string'
-          ? cloudConfig.announcementText
-          : localConfig.announcementText,
-      featuredIds:
-        cloudConfig.featuredIds && cloudConfig.featuredIds.length > 0
-          ? cloudConfig.featuredIds
-          : localConfig.featuredIds,
-      sectionOrder:
-        cloudConfig.sectionOrder && cloudConfig.sectionOrder.length > 0
-          ? cloudConfig.sectionOrder
-          : localConfig.sectionOrder,
-      categories:
-        cloudConfig.categories && cloudConfig.categories.length > 0
-          ? cloudConfig.categories
-          : localConfig.categories,
-      defaultTags:
-        cloudConfig.defaultTags && cloudConfig.defaultTags.length > 0
-          ? cloudConfig.defaultTags
-          : localConfig.defaultTags,
-      trendingItems: cloudConfig.trendingItems ?? localConfig.trendingItems,
-    };
-  } catch (err) {
-    console.warn('Could not read store config from SQLite:', err);
-    return { ...DEFAULT_STORE_CONFIG };
+    localStorage.removeItem(PUBLIC_CATALOG_CACHE_KEY);
+    localStorage.removeItem(STORE_CONFIG_CACHE_KEY);
+  } catch {
+    // Ignore storage removal errors
   }
 }
 
-export async function saveStoreConfig(config: StoreConfig): Promise<void> {
+export function readCachedPublicApps(): StoreApp[] {
+  try {
+    const raw = localStorage.getItem(PUBLIC_CATALOG_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? (parsed as StoreApp[]).filter(
+          (a) => a && a.ownerId !== 'studio-store-seed' && !a.isSamplePreview
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedPublicApps(apps: StoreApp[]): void {
+  try {
+    const published = apps.filter((a) => a.status === 'published' && !a.isSamplePreview).slice(0, 60);
+    localStorage.setItem(PUBLIC_CATALOG_CACHE_KEY, JSON.stringify(published));
+  } catch {
+    // Retry without inline base64 data URLs if storage quota is tight
+    try {
+      const compact = apps
+        .filter((a) => a.status === 'published' && !a.isSamplePreview)
+        .slice(0, 60)
+        .map((a) => ({
+          ...a,
+          coverUrl: a.coverUrl.startsWith('data:') ? '' : a.coverUrl,
+          featuredBgUrl: (a.featuredBgUrl || '').startsWith('data:') ? '' : a.featuredBgUrl,
+          screenshots: (a.screenshots || []).filter((s) => !s.startsWith('data:')),
+        }));
+      localStorage.setItem(PUBLIC_CATALOG_CACHE_KEY, JSON.stringify(compact));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+}
+
+export function readCachedStoreConfig(): StoreConfig | null {
+  try {
+    const raw = localStorage.getItem(STORE_CONFIG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoreConfig;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedStoreConfig(config: StoreConfig): void {
+  try {
+    localStorage.setItem(STORE_CONFIG_CACHE_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function sortAppsByRecency(apps: StoreApp[]): StoreApp[] {
+  return [...apps].sort((a, b) =>
+    String(b.updatedAt || b.releaseDate || '').localeCompare(
+      String(a.updatedAt || a.releaseDate || '')
+    )
+  );
+}
+
+function mergeCloudAndBaseConfig(
+  base: StoreConfig,
+  cloudConfig: Partial<StoreConfig>
+): StoreConfig {
+  return {
+    announcementEnabled:
+      typeof cloudConfig.announcementEnabled === 'boolean'
+        ? cloudConfig.announcementEnabled
+        : base.announcementEnabled,
+    announcementText:
+      typeof cloudConfig.announcementText === 'string'
+        ? cloudConfig.announcementText
+        : base.announcementText,
+    featuredIds: cloudConfig.featuredIds ?? base.featuredIds,
+    sectionOrder:
+      cloudConfig.sectionOrder && cloudConfig.sectionOrder.length > 0
+        ? cloudConfig.sectionOrder
+        : base.sectionOrder,
+    categories:
+      cloudConfig.categories && cloudConfig.categories.length > 0
+        ? cloudConfig.categories
+        : base.categories,
+    defaultTags: cloudConfig.defaultTags ?? base.defaultTags,
+    trendingItems: cloudConfig.trendingItems ?? base.trendingItems ?? [],
+    offers: cloudConfig.offers ?? base.offers ?? [],
+    hideDefaultCatalog:
+      typeof cloudConfig.hideDefaultCatalog === 'boolean'
+        ? cloudConfig.hideDefaultCatalog
+        : base.hideDefaultCatalog ?? false,
+    hiddenDefaultAppIds: cloudConfig.hiddenDefaultAppIds ?? base.hiddenDefaultAppIds ?? [],
+    updatedAt: cloudConfig.updatedAt ?? base.updatedAt,
+  };
+}
+
+async function writeStoreConfigToSqliteOnly(config: StoreConfig): Promise<void> {
   const db = await getSqliteDb();
-  const now = new Date().toISOString();
+  const now =
+    typeof config.updatedAt === 'string' && config.updatedAt
+      ? config.updatedAt
+      : new Date().toISOString();
   db.run(
     `INSERT OR REPLACE INTO store_config (
       id, announcement_enabled, announcement_text, featured_ids_json,
@@ -829,10 +922,10 @@ export async function saveStoreConfig(config: StoreConfig): Promise<void> {
       'main',
       config.announcementEnabled ? 1 : 0,
       sanitizeString(config.announcementText, FIELD_LIMITS.announcementMax),
-      JSON.stringify(config.featuredIds.slice(0, FIELD_LIMITS.featuredIdsMax)),
-      JSON.stringify(config.sectionOrder.slice(0, FIELD_LIMITS.sectionOrderMax)),
-      JSON.stringify(config.categories.slice(0, FIELD_LIMITS.categoriesMax)),
-      JSON.stringify(sanitizeTags(config.defaultTags).slice(0, FIELD_LIMITS.defaultTagsMax)),
+      JSON.stringify((config.featuredIds || []).slice(0, FIELD_LIMITS.featuredIdsMax)),
+      JSON.stringify((config.sectionOrder || DEFAULT_STORE_CONFIG.sectionOrder).slice(0, FIELD_LIMITS.sectionOrderMax)),
+      JSON.stringify((config.categories || DEFAULT_STORE_CONFIG.categories).slice(0, FIELD_LIMITS.categoriesMax)),
+      JSON.stringify(sanitizeTags(config.defaultTags || []).slice(0, FIELD_LIMITS.defaultTagsMax)),
       JSON.stringify(sanitizeTrendingItems(config.trendingItems)),
       JSON.stringify(sanitizeStoreOffers(config.offers)),
       config.hideDefaultCatalog ? 1 : 0,
@@ -841,18 +934,201 @@ export async function saveStoreConfig(config: StoreConfig): Promise<void> {
     ]
   );
   await persistSqliteDb();
-  saveCloudStoreConfig(config).catch((err) => {
-    console.warn('Cloud storeConfig save deferred:', err);
-  });
+  writeCachedStoreConfig(config);
+}
+
+async function mirrorCloudAppsToSqlite(
+  cloudApps: StoreApp[],
+  includeDrafts: boolean
+): Promise<void> {
+  const db = await getSqliteDb();
+  const cloudIds = new Set(cloudApps.map((a) => a.id));
+
+  db.run('BEGIN TRANSACTION');
+  try {
+    // Always clear static seed rows once live cloud responds
+    db.run("DELETE FROM apps WHERE owner_id = 'studio-store-seed'");
+
+    if (!includeDrafts) {
+      const existingPub = queryRows<Record<string, SqlValue>>(
+        db,
+        "SELECT id FROM apps WHERE status = 'published'"
+      );
+      for (const row of existingPub) {
+        const rowId = String(row.id || '');
+        if (rowId && !cloudIds.has(rowId)) {
+          db.run('DELETE FROM apps WHERE id = ?', [rowId]);
+        }
+      }
+    } else if (!hasCloudAuthSession()) {
+      const existingAll = queryRows<Record<string, SqlValue>>(db, 'SELECT id FROM apps');
+      for (const row of existingAll) {
+        const rowId = String(row.id || '');
+        if (rowId && !cloudIds.has(rowId)) {
+          db.run('DELETE FROM apps WHERE id = ?', [rowId]);
+        }
+      }
+    }
+
+    for (const app of cloudApps) {
+      const now = new Date().toISOString();
+      const createdAt =
+        typeof app.createdAt === 'string' && app.createdAt ? app.createdAt : now;
+      const updatedAt =
+        typeof app.updatedAt === 'string' && app.updatedAt ? app.updatedAt : now;
+      db.run(
+        `INSERT INTO apps (
+          id, title, tagline, description, category, listing_category,
+          release_availability, country_mode, countries_json,
+          author_name, owner_id, current_version, release_date,
+          file_name, file_size, file_size_bytes, license, platforms_json,
+          download_url, github_repo_url, cover_url, cover_preset,
+          featured_bg_url, featured_gradient, featured_order, sha256,
+          featured, status, download_count, changelog, package_name,
+          min_android, apk_arch, age_rating_system, age_rating_value,
+          screenshots_json, tags_json, review_note, diamond_price, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title,
+          tagline = excluded.tagline,
+          description = excluded.description,
+          category = excluded.category,
+          listing_category = excluded.listing_category,
+          release_availability = excluded.release_availability,
+          country_mode = excluded.country_mode,
+          countries_json = excluded.countries_json,
+          author_name = excluded.author_name,
+          owner_id = excluded.owner_id,
+          current_version = excluded.current_version,
+          release_date = excluded.release_date,
+          file_name = excluded.file_name,
+          file_size = excluded.file_size,
+          file_size_bytes = excluded.file_size_bytes,
+          license = excluded.license,
+          platforms_json = excluded.platforms_json,
+          download_url = excluded.download_url,
+          github_repo_url = excluded.github_repo_url,
+          cover_url = excluded.cover_url,
+          cover_preset = excluded.cover_preset,
+          featured_bg_url = excluded.featured_bg_url,
+          featured_gradient = excluded.featured_gradient,
+          featured_order = excluded.featured_order,
+          sha256 = excluded.sha256,
+          featured = excluded.featured,
+          status = excluded.status,
+          download_count = excluded.download_count,
+          changelog = excluded.changelog,
+          package_name = excluded.package_name,
+          min_android = excluded.min_android,
+          apk_arch = excluded.apk_arch,
+          age_rating_system = excluded.age_rating_system,
+          age_rating_value = excluded.age_rating_value,
+          screenshots_json = excluded.screenshots_json,
+          tags_json = excluded.tags_json,
+          review_note = excluded.review_note,
+          diamond_price = excluded.diamond_price,
+          updated_at = excluded.updated_at`,
+        [
+          app.id,
+          app.title,
+          app.tagline,
+          app.description,
+          app.category,
+          app.listingCategory || app.category,
+          app.releaseAvailability || 'available',
+          app.countryMode || 'all',
+          JSON.stringify(app.countries || []),
+          app.authorName || 'Studio Store',
+          app.ownerId || 'studio-store',
+          app.currentVersion,
+          app.releaseDate,
+          app.fileName,
+          app.fileSize,
+          Math.max(0, Math.floor(app.fileSizeBytes || 0)),
+          app.license || 'Free',
+          JSON.stringify(app.platforms || ['Android']),
+          app.downloadUrl || '',
+          app.githubRepoUrl || '',
+          app.coverUrl || '',
+          app.coverPreset || 'minimal-slate',
+          app.featuredBgUrl || '',
+          app.featuredGradient || '',
+          Math.max(0, Math.floor(app.featuredOrder || 0)),
+          app.sha256 || '',
+          app.featured ? 1 : 0,
+          app.status || 'published',
+          Math.max(0, Math.floor(app.downloadCount || 0)),
+          app.changelog || '',
+          app.packageName || '',
+          app.minAndroid || 'Android 8.0+',
+          app.apkArch || 'universal',
+          app.ageRatingSystem || 'PEGI',
+          app.ageRatingValue || '3',
+          JSON.stringify(app.screenshots || []),
+          JSON.stringify(app.tags || []),
+          app.reviewNote || '',
+          Math.max(0, Math.floor(app.diamondPrice || 0)),
+          createdAt,
+          updatedAt,
+        ]
+      );
+    }
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+  await persistSqliteDb();
 }
 
 // ---------------------------------------------------------
-// Apps & Releases
+// Store Config
+// ---------------------------------------------------------
+export async function fetchStoreConfig(_forceRefresh = false): Promise<StoreConfig> {
+  try {
+    const db = await getSqliteDb();
+    const localConfig = readStoreConfigRow(db);
+    const cloudConfig = await fetchCloudStoreConfig();
+    if (!cloudConfig) return localConfig;
+    const merged = mergeCloudAndBaseConfig(DEFAULT_STORE_CONFIG, cloudConfig);
+    writeStoreConfigToSqliteOnly(merged).catch(() => {});
+    return merged;
+  } catch (err) {
+    console.warn('Could not read store config:', err);
+    return readCachedStoreConfig() || { ...DEFAULT_STORE_CONFIG };
+  }
+}
+
+export async function saveStoreConfig(config: StoreConfig): Promise<void> {
+  await saveCloudStoreConfig(config);
+  const savedConfig: StoreConfig = {
+    ...config,
+    updatedAt: new Date().toISOString(),
+  };
+  await writeStoreConfigToSqliteOnly(savedConfig);
+}
+
+// ---------------------------------------------------------
+// Apps & Releases (Live Hosted Firestore + SQLite Offline Cache)
 // ---------------------------------------------------------
 export async function fetchStoreApps(
   includeDrafts: boolean,
   _forceRefresh = false
 ): Promise<StoreApp[]> {
+  const cloudApps =
+    includeDrafts && hasCloudAuthSession()
+      ? (await fetchCloudStaffApps()) ?? (await fetchCloudPublishedApps())
+      : await fetchCloudPublishedApps();
+
+  if (cloudApps !== null) {
+    const sorted = sortAppsByRecency(cloudApps);
+    writeCachedPublicApps(sorted);
+    mirrorCloudAppsToSqlite(sorted, includeDrafts).catch((err) => {
+      console.warn('Could not mirror live catalog to offline SQLite cache:', err);
+    });
+    return sorted;
+  }
+
   const db = await getSqliteDb();
   const rows = includeDrafts
     ? queryRows<Record<string, SqlValue>>(db, 'SELECT * FROM apps ORDER BY updated_at DESC')
@@ -860,34 +1136,110 @@ export async function fetchStoreApps(
         db,
         "SELECT * FROM apps WHERE status = 'published' ORDER BY updated_at DESC"
       );
-  const localApps = rows.map(rowToStoreApp);
+  return rows.map(rowToStoreApp);
+}
 
-  // Pull live catalog from Firestore when online and merge with local SQLite cache
-  const cloudApps = includeDrafts
-    ? (await fetchCloudStaffApps()) ?? (await fetchCloudPublishedApps())
-    : await fetchCloudPublishedApps();
+export function subscribeToLiveCatalog(
+  includeDrafts: boolean,
+  onApps: (apps: StoreApp[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const handleSnapshot = (apps: StoreApp[]) => {
+    const sorted = sortAppsByRecency(apps);
+    writeCachedPublicApps(sorted);
+    mirrorCloudAppsToSqlite(sorted, includeDrafts).catch(() => {});
+    onApps(sorted);
+  };
 
-  if (!cloudApps || cloudApps.length === 0) {
-    return localApps;
+  if (includeDrafts && hasCloudAuthSession()) {
+    return subscribeCloudStaffApps(handleSnapshot, onError);
   }
+  return subscribeCloudPublishedApps(handleSnapshot, onError);
+}
 
-  const byId = new Map<string, StoreApp>();
-  for (const app of localApps) byId.set(app.id, app);
-  for (const app of cloudApps) {
-    const existing = byId.get(app.id);
-    // Preserve local diamondPrice while letting cloud win on live catalog fields
-    byId.set(app.id, {
-      ...app,
-      diamondPrice: existing?.diamondPrice ?? app.diamondPrice ?? 0,
-    });
-  }
+export function subscribeToLiveStoreConfig(
+  onConfig: (config: StoreConfig) => void,
+  onError?: (err: Error) => void
+): () => void {
+  return subscribeCloudStoreConfig((cloudConfig) => {
+    if (!cloudConfig) return;
+    const merged = mergeCloudAndBaseConfig(DEFAULT_STORE_CONFIG, cloudConfig);
+    writeStoreConfigToSqliteOnly(merged).catch(() => {});
+    onConfig(merged);
+  }, onError);
+}
 
-  return Array.from(byId.values()).sort((a, b) =>
-    String(b.updatedAt || b.releaseDate || '').localeCompare(String(a.updatedAt || a.releaseDate || ''))
+export async function getUnsyncedLocalApps(cloudAppIds: string[]): Promise<StoreApp[]> {
+  const db = await getSqliteDb();
+  const rows = queryRows<Record<string, SqlValue>>(
+    db,
+    "SELECT * FROM apps WHERE owner_id != 'studio-store-seed' ORDER BY updated_at DESC"
   );
+  const cloudSet = new Set(cloudAppIds);
+  return rows.map(rowToStoreApp).filter((app) => !cloudSet.has(app.id));
+}
+
+export async function syncLocalAppsToCloud(
+  user: StoreUser,
+  appIds?: string[]
+): Promise<{ syncedApps: number; syncedConfig: boolean }> {
+  const db = await getSqliteDb();
+  const rows = queryRows<Record<string, SqlValue>>(
+    db,
+    "SELECT * FROM apps WHERE owner_id != 'studio-store-seed' ORDER BY updated_at DESC"
+  );
+  const localApps = rows.map(rowToStoreApp);
+  const filterSet = appIds && appIds.length > 0 ? new Set(appIds) : null;
+  const targets = filterSet ? localApps.filter((a) => filterSet.has(a.id)) : localApps;
+
+  let syncedApps = 0;
+  for (const app of targets) {
+    await upsertCloudApp({ ...app, ownerId: user.uid }, true);
+    const relRows = queryRows<Record<string, SqlValue>>(
+      db,
+      'SELECT * FROM releases WHERE app_id = ?',
+      [app.id]
+    );
+    for (const relRow of relRows) {
+      await upsertCloudRelease(rowToRelease(relRow));
+    }
+    syncedApps += 1;
+  }
+
+  let syncedConfig = false;
+  const cloudCfg = await fetchCloudStoreConfig();
+  if (!cloudCfg) {
+    const localCfg = readStoreConfigRow(db);
+    await saveCloudStoreConfig(localCfg);
+    syncedConfig = true;
+  }
+
+  return { syncedApps, syncedConfig };
+}
+
+export async function discardLocalOnlyApps(appIds: string[]): Promise<void> {
+  if (appIds.length === 0) return;
+  const db = await getSqliteDb();
+  db.run('BEGIN TRANSACTION');
+  try {
+    for (const id of appIds) {
+      db.run('DELETE FROM releases WHERE app_id = ?', [id]);
+      db.run('DELETE FROM reviews WHERE app_id = ?', [id]);
+      db.run('DELETE FROM apps WHERE id = ?', [id]);
+    }
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+  await persistSqliteDb();
 }
 
 export async function fetchDeveloperApps(uid: string): Promise<StoreApp[]> {
+  const cloudApps = await fetchCloudDeveloperApps(uid);
+  if (cloudApps !== null) {
+    return sortAppsByRecency(cloudApps);
+  }
   const db = await getSqliteDb();
   const rows = queryRows<Record<string, SqlValue>>(
     db,
@@ -965,199 +1317,226 @@ export async function saveApp(
   const countries = countryMode === 'all' ? [] : normalizeCountriesList(input.countries);
 
   const db = await getSqliteDb();
+  const existing = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT featured, featured_gradient, featured_order, owner_id, download_count, created_at FROM apps WHERE id = ?',
+    [id]
+  );
 
-  if (isEditing) {
-    const existing = queryOne<Record<string, SqlValue>>(
-      db,
-      'SELECT featured, featured_gradient, featured_order FROM apps WHERE id = ?',
-      [id]
+  if (!isEditing && existing) {
+    throw new Error(
+      `An app with Store ID "${id}" already exists. Choose a different Store ID or edit the existing app.`
     );
-    if (!existing) {
-      throw new Error(`App "${id}" was not found in the database.`);
-    }
-    const featured = isStaffWrite ? (input.featured ? 1 : 0) : Number(existing.featured || 0);
-    const featuredGradient = isStaffWrite
-      ? sanitizeString(input.featuredGradient || '', FIELD_LIMITS.featuredGradientMax)
-      : String(existing.featured_gradient || '');
-    const featuredOrder = isStaffWrite
-      ? Math.max(0, Math.min(999, Math.floor(input.featuredOrder || 0)))
-      : Number(existing.featured_order || 0);
+  }
 
-    const safeDiamondPrice = Math.max(0, Math.min(10000, Math.floor(Number(input.diamondPrice || 0))));
+  const safeDiamondPrice = isStaffWrite
+    ? Math.max(0, Math.min(10000, Math.floor(Number(input.diamondPrice || 0))))
+    : 0;
+  const featured = isStaffWrite
+    ? Boolean(input.featured)
+    : existing
+    ? Number(existing.featured || 0) === 1
+    : false;
+  const featuredGradient = isStaffWrite
+    ? sanitizeString(input.featuredGradient || '', FIELD_LIMITS.featuredGradientMax)
+    : existing
+    ? String(existing.featured_gradient || '')
+    : '';
+  const featuredOrder = isStaffWrite
+    ? Math.max(0, Math.min(999, Math.floor(input.featuredOrder || 0)))
+    : existing
+    ? Number(existing.featured_order || 0)
+    : 0;
 
+  const cleanTags = sanitizeTags(input.tags || []);
+  const cleanShots = sanitizeScreenshots(input.screenshots || []);
+  const cleanPlatforms = input.platforms.slice(0, 6);
+  const releaseId = `v-${input.currentVersion.trim().replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 48) || 'initial'}`;
+
+  const appToSave: StoreApp = {
+    id,
+    title: sanitizeString(input.title, FIELD_LIMITS.titleMax),
+    tagline: sanitizeString(input.tagline, FIELD_LIMITS.taglineMax),
+    description: sanitizeString(input.description, FIELD_LIMITS.descriptionMax),
+    category: input.category,
+    listingCategory,
+    releaseAvailability,
+    countryMode,
+    countries,
+    authorName: sanitizeString(input.authorName, FIELD_LIMITS.authorNameMax),
+    ownerId: existing ? String(existing.owner_id || user.uid) : user.uid,
+    currentVersion: sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
+    releaseDate: input.releaseDate.trim(),
+    fileName: sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
+    fileSize: sanitizeString(input.fileSize, FIELD_LIMITS.fileSizeMax),
+    fileSizeBytes: Math.max(0, Math.floor(input.fileSizeBytes || 0)),
+    license: sanitizeString(input.license, FIELD_LIMITS.licenseMax),
+    platforms: cleanPlatforms,
+    downloadUrl: sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
+    githubRepoUrl: sanitizeString(input.githubRepoUrl, FIELD_LIMITS.urlMax),
+    coverUrl: sanitizeString(input.coverUrl, FIELD_LIMITS.coverDataUrlMax),
+    coverPreset: sanitizeString(input.coverPreset || 'minimal-slate', 64),
+    featuredBgUrl: sanitizeString(input.featuredBgUrl || '', FIELD_LIMITS.coverDataUrlMax),
+    featuredGradient,
+    featuredOrder,
+    sha256: sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
+    featured,
+    status: safeStatus,
+    downloadCount: existing ? Math.max(0, Math.floor(Number(existing.download_count || 0))) : 0,
+    changelog: sanitizeString(input.changelog, FIELD_LIMITS.changelogMax),
+    packageName: sanitizeString(input.packageName, FIELD_LIMITS.packageNameMax),
+    minAndroid: sanitizeString(input.minAndroid || 'Android 8.0+', FIELD_LIMITS.minAndroidMax),
+    apkArch: sanitizeString(input.apkArch || 'universal', FIELD_LIMITS.apkArchMax),
+    ageRatingSystem: sanitizeString(input.ageRatingSystem || 'PEGI', FIELD_LIMITS.ageRatingSystemMax),
+    ageRatingValue: sanitizeString(input.ageRatingValue || '3', FIELD_LIMITS.ageRatingValueMax),
+    screenshots: cleanShots,
+    tags: cleanTags,
+    reviewNote: '',
+    diamondPrice: safeDiamondPrice,
+    createdAt: existing ? String(existing.created_at || now) : now,
+    updatedAt: now,
+  };
+
+  // Publish to Cloud Firestore FIRST so failures surface immediately rather than silently saving locally
+  await upsertCloudApp(appToSave, isStaffWrite);
+  if (!isEditing) {
+    await upsertCloudRelease({
+      id: releaseId,
+      appId: id,
+      version: appToSave.currentVersion,
+      releaseDate: appToSave.releaseDate,
+      notes: appToSave.changelog || 'Initial release.',
+      fileName: appToSave.fileName,
+      fileSize: appToSave.fileSize,
+      downloadUrl: appToSave.downloadUrl,
+      sha256: appToSave.sha256,
+      ownerId: user.uid,
+      createdAt: now,
+    });
+  }
+
+  db.run('BEGIN TRANSACTION');
+  try {
     db.run(
-      `UPDATE apps SET
-        title = ?, tagline = ?, description = ?, category = ?, listing_category = ?,
-        release_availability = ?, country_mode = ?, countries_json = ?,
-        author_name = ?, current_version = ?, release_date = ?, file_name = ?,
-        file_size = ?, file_size_bytes = ?, license = ?, platforms_json = ?,
-        download_url = ?, github_repo_url = ?, cover_url = ?, cover_preset = ?,
-        featured_bg_url = ?, featured_gradient = ?, featured_order = ?, sha256 = ?,
-        featured = ?, status = ?, changelog = ?, package_name = ?, min_android = ?,
-        apk_arch = ?, age_rating_system = ?, age_rating_value = ?,
-        screenshots_json = ?, tags_json = ?, diamond_price = ?, updated_at = ?
-      WHERE id = ?`,
+      `INSERT INTO apps (
+        id, title, tagline, description, category, listing_category,
+        release_availability, country_mode, countries_json,
+        author_name, owner_id, current_version, release_date,
+        file_name, file_size, file_size_bytes, license, platforms_json,
+        download_url, github_repo_url, cover_url, cover_preset,
+        featured_bg_url, featured_gradient, featured_order, sha256,
+        featured, status, download_count, changelog, package_name,
+        min_android, apk_arch, age_rating_system, age_rating_value,
+        screenshots_json, tags_json, review_note, diamond_price, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        tagline = excluded.tagline,
+        description = excluded.description,
+        category = excluded.category,
+        listing_category = excluded.listing_category,
+        release_availability = excluded.release_availability,
+        country_mode = excluded.country_mode,
+        countries_json = excluded.countries_json,
+        author_name = excluded.author_name,
+        current_version = excluded.current_version,
+        release_date = excluded.release_date,
+        file_name = excluded.file_name,
+        file_size = excluded.file_size,
+        file_size_bytes = excluded.file_size_bytes,
+        license = excluded.license,
+        platforms_json = excluded.platforms_json,
+        download_url = excluded.download_url,
+        github_repo_url = excluded.github_repo_url,
+        cover_url = excluded.cover_url,
+        cover_preset = excluded.cover_preset,
+        featured_bg_url = excluded.featured_bg_url,
+        featured_gradient = excluded.featured_gradient,
+        featured_order = excluded.featured_order,
+        sha256 = excluded.sha256,
+        featured = excluded.featured,
+        status = excluded.status,
+        changelog = excluded.changelog,
+        package_name = excluded.package_name,
+        min_android = excluded.min_android,
+        apk_arch = excluded.apk_arch,
+        age_rating_system = excluded.age_rating_system,
+        age_rating_value = excluded.age_rating_value,
+        screenshots_json = excluded.screenshots_json,
+        tags_json = excluded.tags_json,
+        diamond_price = excluded.diamond_price,
+        updated_at = excluded.updated_at`,
       [
-        sanitizeString(input.title, FIELD_LIMITS.titleMax),
-        sanitizeString(input.tagline, FIELD_LIMITS.taglineMax),
-        sanitizeString(input.description, FIELD_LIMITS.descriptionMax),
-        input.category,
+        appToSave.id,
+        appToSave.title,
+        appToSave.tagline,
+        appToSave.description,
+        appToSave.category,
         listingCategory,
-        releaseAvailability,
-        countryMode,
+        appToSave.releaseAvailability || 'available',
+        appToSave.countryMode || 'all',
         JSON.stringify(countries),
-        sanitizeString(input.authorName, FIELD_LIMITS.authorNameMax),
-        sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
-        input.releaseDate.trim(),
-        sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
-        sanitizeString(input.fileSize, FIELD_LIMITS.fileSizeMax),
-        Math.max(0, Math.floor(input.fileSizeBytes || 0)),
-        sanitizeString(input.license, FIELD_LIMITS.licenseMax),
-        JSON.stringify(input.platforms.slice(0, 6)),
-        sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
-        sanitizeString(input.githubRepoUrl, FIELD_LIMITS.urlMax),
-        sanitizeString(input.coverUrl, FIELD_LIMITS.coverDataUrlMax),
-        sanitizeString(input.coverPreset || 'minimal-slate', 64),
-        sanitizeString(input.featuredBgUrl || '', FIELD_LIMITS.coverDataUrlMax),
+        appToSave.authorName,
+        appToSave.ownerId,
+        appToSave.currentVersion,
+        appToSave.releaseDate,
+        appToSave.fileName,
+        appToSave.fileSize,
+        appToSave.fileSizeBytes,
+        appToSave.license,
+        JSON.stringify(cleanPlatforms),
+        appToSave.downloadUrl,
+        appToSave.githubRepoUrl,
+        appToSave.coverUrl,
+        appToSave.coverPreset,
+        appToSave.featuredBgUrl || '',
         featuredGradient,
         featuredOrder,
-        sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
-        featured,
+        appToSave.sha256,
+        featured ? 1 : 0,
         safeStatus,
-        sanitizeString(input.changelog, FIELD_LIMITS.changelogMax),
-        sanitizeString(input.packageName, FIELD_LIMITS.packageNameMax),
-        sanitizeString(input.minAndroid || 'Android 8.0+', FIELD_LIMITS.minAndroidMax),
-        sanitizeString(input.apkArch || 'universal', FIELD_LIMITS.apkArchMax),
-        sanitizeString(input.ageRatingSystem || 'PEGI', FIELD_LIMITS.ageRatingSystemMax),
-        sanitizeString(input.ageRatingValue || '3', FIELD_LIMITS.ageRatingValueMax),
-        JSON.stringify(sanitizeScreenshots(input.screenshots || [])),
-        JSON.stringify(sanitizeTags(input.tags || [])),
+        appToSave.downloadCount,
+        appToSave.changelog,
+        appToSave.packageName || '',
+        appToSave.minAndroid || 'Android 8.0+',
+        appToSave.apkArch || 'universal',
+        appToSave.ageRatingSystem || 'PEGI',
+        appToSave.ageRatingValue || '3',
+        JSON.stringify(cleanShots),
+        JSON.stringify(cleanTags),
+        '',
         safeDiamondPrice,
+        String(appToSave.createdAt || now),
         now,
-        id,
       ]
     );
-  } else {
-    const existing = queryOne<Record<string, SqlValue>>(
-      db,
-      'SELECT id FROM apps WHERE id = ?',
-      [id]
-    );
-    if (existing) {
-      throw new Error(
-        `An app with Store ID "${id}" already exists. Choose a different Store ID or edit the existing app.`
-      );
-    }
-
-    const safeDiamondPrice = Math.max(0, Math.min(10000, Math.floor(Number(input.diamondPrice || 0))));
-    const releaseId = `v-${input.currentVersion.trim().replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 48) || 'initial'}`;
-    db.run('BEGIN TRANSACTION');
-    try {
+    if (!isEditing) {
       db.run(
-        `INSERT INTO apps (
-          id, title, tagline, description, category, listing_category,
-          release_availability, country_mode, countries_json,
-          author_name, owner_id, current_version, release_date,
-          file_name, file_size, file_size_bytes, license, platforms_json,
-          download_url, github_repo_url, cover_url, cover_preset,
-          featured_bg_url, featured_gradient, featured_order, sha256,
-          featured, status, download_count, changelog, package_name,
-          min_android, apk_arch, age_rating_system, age_rating_value,
-          screenshots_json, tags_json, review_note, diamond_price, created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [
-          id,
-          sanitizeString(input.title, FIELD_LIMITS.titleMax),
-          sanitizeString(input.tagline, FIELD_LIMITS.taglineMax),
-          sanitizeString(input.description, FIELD_LIMITS.descriptionMax),
-          input.category,
-          listingCategory,
-          releaseAvailability,
-          countryMode,
-          JSON.stringify(countries),
-          sanitizeString(input.authorName, FIELD_LIMITS.authorNameMax),
-          user.uid,
-          sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
-          input.releaseDate.trim(),
-          sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
-          sanitizeString(input.fileSize, FIELD_LIMITS.fileSizeMax),
-          Math.max(0, Math.floor(input.fileSizeBytes || 0)),
-          sanitizeString(input.license, FIELD_LIMITS.licenseMax),
-          JSON.stringify(input.platforms.slice(0, 6)),
-          sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
-          sanitizeString(input.githubRepoUrl, FIELD_LIMITS.urlMax),
-          sanitizeString(input.coverUrl, FIELD_LIMITS.coverDataUrlMax),
-          sanitizeString(input.coverPreset || 'minimal-slate', 64),
-          sanitizeString(input.featuredBgUrl || '', FIELD_LIMITS.coverDataUrlMax),
-          isStaffWrite ? sanitizeString(input.featuredGradient || '', FIELD_LIMITS.featuredGradientMax) : '',
-          isStaffWrite ? Math.max(0, Math.min(999, Math.floor(input.featuredOrder || 0))) : 0,
-          sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
-          isStaffWrite && input.featured ? 1 : 0,
-          safeStatus,
-          0,
-          sanitizeString(input.changelog, FIELD_LIMITS.changelogMax),
-          sanitizeString(input.packageName, FIELD_LIMITS.packageNameMax),
-          sanitizeString(input.minAndroid || 'Android 8.0+', FIELD_LIMITS.minAndroidMax),
-          sanitizeString(input.apkArch || 'universal', FIELD_LIMITS.apkArchMax),
-          sanitizeString(input.ageRatingSystem || 'PEGI', FIELD_LIMITS.ageRatingSystemMax),
-          sanitizeString(input.ageRatingValue || '3', FIELD_LIMITS.ageRatingValueMax),
-          JSON.stringify(sanitizeScreenshots(input.screenshots || [])),
-          JSON.stringify(sanitizeTags(input.tags || [])),
-          '',
-          safeDiamondPrice,
-          now,
-          now,
-        ]
-      );
-      db.run(
-        `INSERT INTO releases (
+        `INSERT OR REPLACE INTO releases (
           id, app_id, version, release_date, notes, file_name,
           file_size, download_url, sha256, owner_id, created_at
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
         [
           releaseId,
           id,
-          sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
-          input.releaseDate.trim(),
-          sanitizeString(input.changelog || 'Initial release.', FIELD_LIMITS.changelogMax),
-          sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
-          sanitizeString(input.fileSize, FIELD_LIMITS.fileSizeMax),
-          sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
-          sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
+          appToSave.currentVersion,
+          appToSave.releaseDate,
+          appToSave.changelog || 'Initial release.',
+          appToSave.fileName,
+          appToSave.fileSize,
+          appToSave.downloadUrl,
+          appToSave.sha256,
           user.uid,
           now,
         ]
       );
-      db.run('COMMIT');
-    } catch (err) {
-      db.run('ROLLBACK');
-      throw err;
     }
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
   }
   await persistSqliteDb();
-  const savedRow = queryOne<Record<string, SqlValue>>(db, 'SELECT * FROM apps WHERE id = ?', [id]);
-  if (savedRow) {
-    const savedApp = rowToStoreApp(savedRow);
-    upsertCloudApp(savedApp, !isEditing).catch((err) => {
-      console.warn('Cloud app sync deferred:', err);
-    });
-    if (!isEditing) {
-      const releaseId = `v-${input.currentVersion.trim().replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 48) || 'initial'}`;
-      upsertCloudRelease({
-        id: releaseId,
-        appId: id,
-        version: sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
-        releaseDate: input.releaseDate.trim(),
-        notes: sanitizeString(input.changelog || 'Initial release.', FIELD_LIMITS.changelogMax),
-        fileName: sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
-        fileSize: sanitizeString(input.fileSize, FIELD_LIMITS.fileSizeMax),
-        downloadUrl: sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
-        sha256: sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
-        ownerId: user.uid,
-        createdAt: now,
-      }).catch(() => {});
-    }
-  }
 }
 
 export async function publishNewRelease(
@@ -1172,7 +1551,8 @@ export async function publishNewRelease(
     downloadUrl: string;
     sha256: string;
   },
-  user: StoreUser
+  user: StoreUser,
+  options?: { isStaffWrite?: boolean }
 ): Promise<void> {
   if (!FIELD_PATTERNS.version.test(release.version.trim())) {
     throw new Error('Version must look like 1.2.0 or 2.0.0-rc1.');
@@ -1187,6 +1567,7 @@ export async function publishNewRelease(
     throw new Error('SHA-256 must be 64 hex characters (or stay empty).');
   }
 
+  const isStaffWrite = options?.isStaffWrite !== false;
   const releaseId = `v-${release.version.trim().replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 48)}`;
   const now = new Date().toISOString();
   const db = await getSqliteDb();
@@ -1201,52 +1582,7 @@ export async function publishNewRelease(
     );
   }
 
-  db.run('BEGIN TRANSACTION');
-  try {
-    db.run(
-      `INSERT INTO releases (
-        id, app_id, version, release_date, notes, file_name,
-        file_size, download_url, sha256, owner_id, created_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-      [
-        releaseId,
-        app.id,
-        sanitizeString(release.version, FIELD_LIMITS.versionMax),
-        release.releaseDate.trim(),
-        sanitizeString(release.notes, FIELD_LIMITS.changelogMax),
-        sanitizeString(release.fileName, FIELD_LIMITS.fileNameMax),
-        sanitizeString(release.fileSize, FIELD_LIMITS.fileSizeMax),
-        sanitizeString(release.downloadUrl, FIELD_LIMITS.urlMax),
-        sanitizeString(release.sha256, FIELD_LIMITS.sha256Max),
-        user.uid,
-        now,
-      ]
-    );
-    db.run(
-      `UPDATE apps SET
-        current_version = ?, release_date = ?, file_name = ?, file_size = ?,
-        file_size_bytes = ?, download_url = ?, sha256 = ?, changelog = ?, updated_at = ?
-      WHERE id = ?`,
-      [
-        sanitizeString(release.version, FIELD_LIMITS.versionMax),
-        release.releaseDate.trim(),
-        sanitizeString(release.fileName, FIELD_LIMITS.fileNameMax),
-        sanitizeString(release.fileSize, FIELD_LIMITS.fileSizeMax),
-        Math.max(0, Math.floor(release.fileSizeBytes || 0)),
-        sanitizeString(release.downloadUrl, FIELD_LIMITS.urlMax),
-        sanitizeString(release.sha256, FIELD_LIMITS.sha256Max),
-        sanitizeString(release.notes, FIELD_LIMITS.changelogMax),
-        now,
-        app.id,
-      ]
-    );
-    db.run('COMMIT');
-  } catch (err) {
-    db.run('ROLLBACK');
-    throw err;
-  }
-  await persistSqliteDb();
-  upsertCloudRelease({
+  const releasePayload: Release = {
     id: releaseId,
     appId: app.id,
     version: sanitizeString(release.version, FIELD_LIMITS.versionMax),
@@ -1258,11 +1594,69 @@ export async function publishNewRelease(
     sha256: sanitizeString(release.sha256, FIELD_LIMITS.sha256Max),
     ownerId: user.uid,
     createdAt: now,
-  }).catch(() => {});
-  const updatedRow = queryOne<Record<string, SqlValue>>(db, 'SELECT * FROM apps WHERE id = ?', [app.id]);
-  if (updatedRow) {
-    upsertCloudApp(rowToStoreApp(updatedRow), false).catch(() => {});
+  };
+
+  const nextApp: StoreApp = {
+    ...app,
+    currentVersion: releasePayload.version,
+    releaseDate: releasePayload.releaseDate,
+    fileName: releasePayload.fileName,
+    fileSize: releasePayload.fileSize,
+    fileSizeBytes: Math.max(0, Math.floor(release.fileSizeBytes || 0)),
+    downloadUrl: releasePayload.downloadUrl,
+    sha256: releasePayload.sha256,
+    changelog: releasePayload.notes,
+    updatedAt: now,
+  };
+
+  await upsertCloudRelease(releasePayload);
+  await upsertCloudApp(nextApp, isStaffWrite);
+
+  db.run('BEGIN TRANSACTION');
+  try {
+    db.run(
+      `INSERT OR REPLACE INTO releases (
+        id, app_id, version, release_date, notes, file_name,
+        file_size, download_url, sha256, owner_id, created_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      [
+        releasePayload.id,
+        releasePayload.appId,
+        releasePayload.version,
+        releasePayload.releaseDate,
+        releasePayload.notes,
+        releasePayload.fileName,
+        releasePayload.fileSize,
+        releasePayload.downloadUrl,
+        releasePayload.sha256,
+        user.uid,
+        now,
+      ]
+    );
+    db.run(
+      `UPDATE apps SET
+        current_version = ?, release_date = ?, file_name = ?, file_size = ?,
+        file_size_bytes = ?, download_url = ?, sha256 = ?, changelog = ?, updated_at = ?
+      WHERE id = ?`,
+      [
+        releasePayload.version,
+        releasePayload.releaseDate,
+        releasePayload.fileName,
+        releasePayload.fileSize,
+        nextApp.fileSizeBytes,
+        releasePayload.downloadUrl,
+        releasePayload.sha256,
+        releasePayload.notes,
+        now,
+        app.id,
+      ]
+    );
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
   }
+  await persistSqliteDb();
 }
 
 export async function setAppStatus(
@@ -1270,6 +1664,7 @@ export async function setAppStatus(
   status: AppStatus,
   reviewNote?: string
 ): Promise<void> {
+  await updateCloudAppStatus(appId, status, reviewNote);
   const db = await getSqliteDb();
   const now = new Date().toISOString();
   if (typeof reviewNote === 'string') {
@@ -1281,7 +1676,6 @@ export async function setAppStatus(
     db.run('UPDATE apps SET status = ?, updated_at = ? WHERE id = ?', [status, now, appId]);
   }
   await persistSqliteDb();
-  updateCloudAppStatus(appId, status, reviewNote).catch(() => {});
 }
 
 export async function toggleAppStatus(app: StoreApp): Promise<void> {
@@ -1294,9 +1688,10 @@ export async function updateAppFeatured(
   featuredOrder: number,
   featuredGradient?: string
 ): Promise<void> {
+  const orderVal = Math.max(0, Math.min(999, Math.floor(featuredOrder)));
+  await updateCloudAppFeatured(appId, featured, orderVal, featuredGradient);
   const db = await getSqliteDb();
   const now = new Date().toISOString();
-  const orderVal = Math.max(0, Math.min(999, Math.floor(featuredOrder)));
   if (typeof featuredGradient === 'string') {
     db.run(
       'UPDATE apps SET featured = ?, featured_order = ?, featured_gradient = ?, updated_at = ? WHERE id = ?',
@@ -1318,6 +1713,7 @@ export async function updateAppFeatured(
 }
 
 export async function deleteStoreApp(appId: string): Promise<void> {
+  await deleteCloudApp(appId);
   const db = await getSqliteDb();
   db.run('BEGIN TRANSACTION');
   try {
@@ -1330,20 +1726,27 @@ export async function deleteStoreApp(appId: string): Promise<void> {
     throw err;
   }
   await persistSqliteDb();
-  deleteCloudApp(appId).catch(() => {});
 }
 
-export async function deleteDraftApps(): Promise<number> {
+export async function deleteDraftApps(cloudApps?: StoreApp[]): Promise<number> {
   const db = await getSqliteDb();
-  const drafts = queryRows<Record<string, SqlValue>>(
+  const localDrafts = queryRows<Record<string, SqlValue>>(
     db,
     "SELECT id FROM apps WHERE status = 'draft' OR status = 'unpublished'"
-  );
-  if (drafts.length === 0) return 0;
+  ).map((d) => String(d.id));
+  const cloudDraftIds = (cloudApps || [])
+    .filter((a) => !a.isSamplePreview && (a.status === 'draft' || a.status === 'unpublished'))
+    .map((a) => a.id);
+  const allDraftIds = Array.from(new Set([...localDrafts, ...cloudDraftIds]));
+  if (allDraftIds.length === 0) return 0;
+
+  for (const id of allDraftIds) {
+    await deleteCloudApp(id);
+  }
+
   db.run('BEGIN TRANSACTION');
   try {
-    for (const d of drafts) {
-      const id = String(d.id);
+    for (const id of allDraftIds) {
       db.run('DELETE FROM releases WHERE app_id = ?', [id]);
       db.run('DELETE FROM reviews WHERE app_id = ?', [id]);
       db.run('DELETE FROM apps WHERE id = ?', [id]);
@@ -1354,53 +1757,7 @@ export async function deleteDraftApps(): Promise<number> {
     throw err;
   }
   await persistSqliteDb();
-  return drafts.length;
-}
-
-export async function deleteDefaultApps(config: StoreConfig): Promise<StoreConfig> {
-  const db = await getSqliteDb();
-  const defaultIds = SHOWCASE_APPS.map((a) => a.id);
-  db.run('BEGIN TRANSACTION');
-  try {
-    for (const id of defaultIds) {
-      db.run('DELETE FROM releases WHERE app_id = ?', [id]);
-      db.run('DELETE FROM reviews WHERE app_id = ?', [id]);
-      db.run('DELETE FROM apps WHERE id = ?', [id]);
-    }
-    db.run('COMMIT');
-  } catch (err) {
-    db.run('ROLLBACK');
-    throw err;
-  }
-  await persistSqliteDb();
-  const nextConfig: StoreConfig = {
-    ...config,
-    hideDefaultCatalog: true,
-    hiddenDefaultAppIds: defaultIds,
-  };
-  await saveStoreConfig(nextConfig);
-  return nextConfig;
-}
-
-export async function restoreDefaultApps(config: StoreConfig): Promise<StoreConfig> {
-  const nextConfig: StoreConfig = {
-    ...config,
-    hideDefaultCatalog: false,
-    hiddenDefaultAppIds: [],
-  };
-  await saveStoreConfig(nextConfig);
-  return nextConfig;
-}
-
-export async function hideSingleDefaultApp(appId: string, config: StoreConfig): Promise<StoreConfig> {
-  const existing = new Set(config.hiddenDefaultAppIds || []);
-  existing.add(appId);
-  const nextConfig: StoreConfig = {
-    ...config,
-    hiddenDefaultAppIds: Array.from(existing),
-  };
-  await saveStoreConfig(nextConfig);
-  return nextConfig;
+  return allDraftIds.length;
 }
 
 // ---------------------------------------------------------
@@ -1501,6 +1858,7 @@ export async function submitAppReport(
     ]
   );
   await persistSqliteDb();
+  submitCloudReport(reportId, app, reason, details).catch(() => {});
 }
 
 export async function submitReviewReport(
@@ -1517,6 +1875,8 @@ export async function submitReviewReport(
 }
 
 export async function fetchAllReports(): Promise<AppReport[]> {
+  const cloudReports = await fetchCloudReports();
+  if (cloudReports !== null) return cloudReports;
   const db = await getSqliteDb();
   const rows = queryRows<Record<string, SqlValue>>(
     db,
@@ -1541,6 +1901,7 @@ export async function resolveReport(
   resolutionNote: string,
   reviewerUid: string
 ): Promise<void> {
+  await resolveCloudReport(reportId, status, resolutionNote);
   const db = await getSqliteDb();
   db.run(
     'UPDATE reports SET status = ?, resolution_note = ?, reviewed_by = ?, updated_at = ? WHERE id = ?',
@@ -1559,6 +1920,8 @@ export async function resolveReport(
 // Developer Profiles & Approval
 // ---------------------------------------------------------
 export async function fetchMyDeveloperProfile(uid: string): Promise<DeveloperProfile | null> {
+  const cloudProf = await fetchCloudDeveloperProfile(uid);
+  if (cloudProf) return cloudProf;
   const db = await getSqliteDb();
   const row = queryOne<Record<string, SqlValue>>(
     db,
@@ -1569,6 +1932,8 @@ export async function fetchMyDeveloperProfile(uid: string): Promise<DeveloperPro
 }
 
 export async function fetchAllDeveloperProfiles(): Promise<DeveloperProfile[]> {
+  const cloudList = await fetchCloudAllDeveloperProfiles();
+  if (cloudList !== null) return cloudList;
   const db = await getSqliteDb();
   const rows = queryRows<Record<string, SqlValue>>(
     db,
@@ -1598,12 +1963,14 @@ export async function submitDeveloperProfile(
     throw new Error('Enter a valid contact email.');
   }
 
+  await syncCloudDeveloperProfile(input);
+
   const now = new Date().toISOString();
   const db = await getSqliteDb();
   const existing = await fetchMyDeveloperProfile(user.uid);
   if (!existing) {
     db.run(
-      `INSERT INTO developer_profiles (
+      `INSERT OR REPLACE INTO developer_profiles (
         uid, email, display_name, studio_name, contact_email, website, bio,
         status, admin_note, reviewed_by, created_at, updated_at
       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -1628,19 +1995,23 @@ export async function submitDeveloperProfile(
     }
     const nextStatus: DeveloperStatus = existing.status === 'rejected' ? 'pending' : existing.status;
     db.run(
-      `UPDATE developer_profiles SET
-        display_name = ?, studio_name = ?, contact_email = ?, website = ?,
-        bio = ?, status = ?, updated_at = ?
-      WHERE uid = ?`,
+      `INSERT OR REPLACE INTO developer_profiles (
+        uid, email, display_name, studio_name, contact_email, website, bio,
+        status, admin_note, reviewed_by, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
+        user.uid,
+        existing.email,
         sanitizeString(input.displayName || existing.displayName, FIELD_LIMITS.displayNameMax),
         sanitizeString(input.studioName, FIELD_LIMITS.studioNameMax),
         sanitizeString(input.contactEmail, FIELD_LIMITS.emailMax),
         sanitizeString(websiteTrimmed, FIELD_LIMITS.urlMax),
         sanitizeString(input.bio, FIELD_LIMITS.bioMax),
         nextStatus,
+        existing.adminNote,
+        existing.reviewedBy,
+        String(existing.createdAt || now),
         now,
-        user.uid,
       ]
     );
   }
@@ -1653,6 +2024,7 @@ export async function reviewDeveloperProfile(
   adminNote: string,
   reviewerUid: string
 ): Promise<void> {
+  await reviewCloudDeveloperProfile(uid, status, adminNote);
   const db = await getSqliteDb();
   db.run(
     'UPDATE developer_profiles SET status = ?, admin_note = ?, reviewed_by = ?, updated_at = ? WHERE uid = ?',
@@ -2358,99 +2730,6 @@ export async function toggleBookmark(
   syncCloudBookmark(app, user.uid, currentlySaved).catch(() => {});
 }
 
-export async function importSampleCatalog(user: StoreUser): Promise<void> {
-  const db = await getSqliteDb();
-  const now = new Date().toISOString();
-  db.run('BEGIN TRANSACTION');
-  try {
-    for (const app of SHOWCASE_APPS.slice(0, 6)) {
-      db.run(
-        `INSERT OR REPLACE INTO apps (
-          id, title, tagline, description, category, listing_category,
-          release_availability, country_mode, countries_json,
-          author_name, owner_id, current_version, release_date,
-          file_name, file_size, file_size_bytes, license, platforms_json,
-          download_url, github_repo_url, cover_url, cover_preset,
-          featured_bg_url, featured_gradient, featured_order, sha256,
-          featured, status, download_count, changelog, package_name,
-          min_android, apk_arch, age_rating_system, age_rating_value,
-          screenshots_json, tags_json, review_note, diamond_price, created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [
-          app.id,
-          app.title,
-          app.tagline,
-          app.description,
-          app.category,
-          app.listingCategory || app.category,
-          app.releaseAvailability || 'available',
-          app.countryMode || 'all',
-          JSON.stringify(app.countries || []),
-          app.authorName === 'BuildShelf Studio' ? 'Studio Store' : app.authorName,
-          user.uid,
-          app.currentVersion,
-          app.releaseDate,
-          app.fileName,
-          app.fileSize,
-          Math.floor(app.fileSizeBytes),
-          app.license,
-          JSON.stringify(app.platforms),
-          app.downloadUrl,
-          app.githubRepoUrl,
-          app.coverUrl,
-          app.coverPreset,
-          app.featuredBgUrl || '',
-          app.featuredGradient || '',
-          app.featuredOrder || 0,
-          app.sha256,
-          app.featured ? 1 : 0,
-          'published',
-          Math.max(0, Math.floor(app.downloadCount || 0)),
-          app.changelog,
-          (app.packageName || '').replace(/^com\.buildshelf\./, 'com.studiostore.'),
-          app.minAndroid || 'Android 8.0+',
-          app.apkArch || 'universal',
-          app.ageRatingSystem || 'PEGI',
-          app.ageRatingValue || '3',
-          JSON.stringify(app.screenshots || []),
-          JSON.stringify(sanitizeTags(app.tags || [])),
-          '',
-          Math.max(0, Math.floor(app.diamondPrice || 0)),
-          now,
-          now,
-        ]
-      );
-      const rels = SHOWCASE_RELEASES[app.id] || [];
-      for (const rel of rels) {
-        db.run(
-          `INSERT OR REPLACE INTO releases (
-            id, app_id, version, release_date, notes, file_name,
-            file_size, download_url, sha256, owner_id, created_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-          [
-            rel.id,
-            app.id,
-            rel.version,
-            rel.releaseDate,
-            rel.notes,
-            rel.fileName,
-            rel.fileSize,
-            rel.downloadUrl,
-            rel.sha256,
-            user.uid,
-            now,
-          ]
-        );
-      }
-    }
-    db.run('COMMIT');
-  } catch (err) {
-    db.run('ROLLBACK');
-    throw err;
-  }
-  await persistSqliteDb();
-}
-
 // ---------------------------------------------------------
 // Team & Roles
 // ---------------------------------------------------------
@@ -2467,6 +2746,8 @@ export async function fetchAdmins(): Promise<AdminRecord[]> {
 }
 
 export async function fetchAdminEmails(): Promise<AdminEmailRecord[]> {
+  const cloudList = await fetchCloudAdminEmails();
+  if (cloudList !== null) return cloudList;
   const db = await getSqliteDb();
   const rows = queryRows<Record<string, SqlValue>>(
     db,
@@ -2493,13 +2774,15 @@ export async function addAdminEmailRecord(
   if (cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
     throw new Error('That email is already the primary store owner.');
   }
+  const cloudRole: 'admin' | 'moderator' = role === 'admin' ? 'admin' : 'moderator';
+  await syncCloudStaffEmail(cleanEmail, cloudRole, currentUser.email);
   const db = await getSqliteDb();
   db.run(
     `INSERT OR REPLACE INTO staff_emails (email, role, added_by, added_by_email, created_at)
      VALUES (?,?,?,?,?)`,
     [
       cleanEmail,
-      role,
+      cloudRole,
       currentUser.uid,
       (currentUser.email || '').slice(0, FIELD_LIMITS.emailMax),
       new Date().toISOString(),
@@ -2509,12 +2792,15 @@ export async function addAdminEmailRecord(
 }
 
 export async function updateAdminEmailRole(email: string, role: StaffRole): Promise<void> {
+  const cloudRole: 'admin' | 'moderator' = role === 'admin' ? 'admin' : 'moderator';
+  await syncCloudStaffEmail(email, cloudRole, getCloudAuthEmail());
   const db = await getSqliteDb();
-  db.run('UPDATE staff_emails SET role = ? WHERE email = ?', [role, email.trim().toLowerCase()]);
+  db.run('UPDATE staff_emails SET role = ? WHERE email = ?', [cloudRole, email.trim().toLowerCase()]);
   await persistSqliteDb();
 }
 
 export async function removeAdminEmailRecord(email: string): Promise<void> {
+  await deleteCloudAdminEmail(email);
   const db = await getSqliteDb();
   db.run('DELETE FROM staff_emails WHERE email = ?', [email.trim().toLowerCase()]);
   await persistSqliteDb();

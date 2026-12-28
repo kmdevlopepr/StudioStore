@@ -24,6 +24,7 @@ import {
 import {
   fetchDeveloperApps,
   fetchDeveloperReports,
+  hasCloudAuthSession,
   publishNewRelease,
   saveApp,
   submitDeveloperProfile,
@@ -38,6 +39,7 @@ interface DeveloperPortalProps {
   onRefreshProfile: () => Promise<void>;
   onRefreshStore: () => Promise<void>;
   onNotify: (msg: string, type?: 'info' | 'success' | 'error') => void;
+  onConnectGoogle?: () => void;
 }
 
 export function DeveloperPortal({
@@ -46,6 +48,7 @@ export function DeveloperPortal({
   onRefreshProfile,
   onRefreshStore,
   onNotify,
+  onConnectGoogle,
 }: DeveloperPortalProps) {
   const [myApps, setMyApps] = useState<StoreApp[]>([]);
   const [myReports, setMyReports] = useState<AppReport[]>([]);
@@ -75,6 +78,7 @@ export function DeveloperPortal({
   const [relError, setRelError] = useState('');
 
   const isApproved = profile?.status === 'approved';
+  const cloudConnected = hasCloudAuthSession();
 
   const loadWorkspace = async () => {
     if (!isApproved) return;
@@ -160,7 +164,8 @@ export function DeveloperPortal({
           downloadUrl: relUrl.trim() || releaseApp.downloadUrl,
           sha256: releaseApp.sha256,
         },
-        user
+        user,
+        { isStaffWrite: false }
       );
       setReleaseApp(null);
       await loadWorkspace();
@@ -190,6 +195,26 @@ export function DeveloperPortal({
               </p>
             </div>
           </div>
+
+          {!cloudConnected && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300/80 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <p>
+                  Connect with Google Sign-In so your developer application and releases sync live to store reviewers and users.
+                </p>
+              </div>
+              {onConnectGoogle && (
+                <button
+                  type="button"
+                  onClick={onConnectGoogle}
+                  className="shrink-0 rounded-full bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                >
+                  Sign in with Google
+                </button>
+              )}
+            </div>
+          )}
 
           {profile?.status === 'pending' && (
             <div className="mt-5 flex items-start gap-3 rounded-2xl bg-amber-50 p-4 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
@@ -377,6 +402,26 @@ export function DeveloperPortal({
           New app listing
         </button>
       </div>
+
+      {!cloudConnected && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300/80 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <p>
+              Connect with Google Sign-In to submit or update live apps across the hosted store.
+            </p>
+          </div>
+          {onConnectGoogle && (
+            <button
+              type="button"
+              onClick={onConnectGoogle}
+              className="shrink-0 rounded-full bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+            >
+              Sign in with Google
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Own Apps */}
       <section className="space-y-3">

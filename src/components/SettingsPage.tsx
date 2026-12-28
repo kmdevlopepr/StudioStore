@@ -462,7 +462,7 @@ export function SettingsPage({
                 Studio Store v{STORE_VERSION}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Released {STORE_RELEASE_DATE} · Independent SQLite Edition
+                Released {STORE_RELEASE_DATE}
               </p>
             </div>
           </div>

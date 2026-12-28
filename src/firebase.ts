@@ -131,7 +131,7 @@ export function getReadableErrorMessage(
     return 'Pop-up was blocked by your browser. Allow pop-ups for this site and try again.';
   }
   if (raw.includes('unauthorized-domain')) {
-    return 'Google sign-in is not yet authorized on this domain. Add it in Firebase Console or sign in with email below.';
+    return 'Google sign-in is temporarily unavailable here. Please sign in with email below.';
   }
   if (raw.includes('the client is offline') || raw.includes('network-request-failed')) {
     return 'You appear to be offline. Reconnect and try again.';
@@ -154,48 +154,25 @@ export function isCapacitorAndroidShell(): boolean {
   );
 }
 
-export interface GoogleSignInOptions {
-  useNativeSha1?: boolean;
-}
-
-export interface GoogleAuthError extends Error {
-  sha1?: string;
-  code?: number;
-  sha1Disabled?: boolean;
-}
-
-export async function signInWithGoogle(options?: GoogleSignInOptions): Promise<User> {
+export async function signInWithGoogle(): Promise<User> {
   if (!firebaseAuth) {
     throw new Error('Google Sign-In is unavailable in this session. Use email sign-in below.');
   }
 
-  // Standalone Android APK: use the real native Google Sign-In bridge when SHA-1
-  // fingerprint verification is enabled, or skip cleanly when the user toggles it off.
   if (isCapacitorAndroidShell()) {
-    const useNativeSha1 = options?.useNativeSha1 !== false;
-    if (!useNativeSha1) {
-      const err: GoogleAuthError = new Error(
-        'Native APK SHA-1 fingerprint check is turned OFF. Use Email & Password below or open the web app in your browser to sign in with Google.'
-      );
-      err.sha1Disabled = true;
-      throw err;
-    }
     if (!hasNativeGoogleSignIn()) {
       throw new Error(
-        'Install the latest KM Studio Store APK update to enable native Google Sign-In, or sign in with email below.'
+        'Google Sign-In is unavailable in this app build. Please sign in with email below.'
       );
     }
     if (!googleOAuthClientId) {
       throw new Error(
-        'Google OAuth client ID is missing from configuration. Please sign in with email below.'
+        'Google Sign-In is not configured right now. Please sign in with email below.'
       );
     }
     const nativeRes = await requestNativeGoogleSignIn(googleOAuthClientId);
     if (nativeRes.error) {
-      const err: GoogleAuthError = new Error(nativeRes.error);
-      if (nativeRes.sha1) err.sha1 = nativeRes.sha1;
-      if (typeof nativeRes.code === 'number') err.code = nativeRes.code;
-      throw err;
+      throw new Error(nativeRes.error);
     }
     if (!nativeRes.idToken) {
       throw new Error('Google Sign-In was cancelled or did not return an ID token.');

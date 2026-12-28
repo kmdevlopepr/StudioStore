@@ -37,8 +37,6 @@ import {
   type UserOfferState,
   type UserSettings,
 } from './types.ts';
-import { SHOWCASE_APPS } from './data/showcaseCatalog.ts';
-import { SHOWCASE_OFFERS } from './data/showcaseOffers.ts';
 import {
   awardDownloadDiamonds,
   checkStaffAccess,
@@ -54,12 +52,16 @@ import {
   fetchUserOfferStates,
   getCurrentSessionUser,
   getSessionProvider,
+  hasCloudAuthSession,
   markAllOffersRead,
   purchaseAppWithDiamonds,
   readCachedPublicApps,
+  readCachedStoreConfig,
   recordUserDownload,
   setUserOfferState,
   signOutLocalAccount,
+  subscribeToLiveCatalog,
+  subscribeToLiveStoreConfig,
   syncGoogleUserToSqlite,
   syncUserProfile,
   toggleBookmark,
@@ -125,7 +127,6 @@ import {
   NATIVE_INSTALLED_APPS_EVENT,
   NATIVE_INSTALL_COMPLETE_EVENT,
   NATIVE_INSTALL_PROGRESS_EVENT,
-  NATIVE_REFRESH_EVENT,
   hasNativeAppDetector,
   hasNativeBiometric,
   launchNativeApp,
@@ -137,7 +138,6 @@ import {
   requestNativeInstalledScan,
   requestNativeNotificationPermission,
   requestWebNotificationPermission,
-  setNativeRefreshing,
   showWebNotification,
   type InstalledAppsMap,
   type InstalledVersionsMap,
@@ -178,6 +178,7 @@ function StudioStoreApp() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const [cloudApps, setCloudApps] = useState<StoreApp[]>(() => readCachedPublicApps());
+  const [cloudCatalogSynced, setCloudCatalogSynced] = useState(false);
   const [loadingApps, setLoadingApps] = useState(() => readCachedPublicApps().length === 0);
   const [loadError, setLoadError] = useState('');
 
@@ -208,7 +209,9 @@ function StudioStoreApp() {
   const [nativeVersionsMap, setNativeVersionsMap] = useState<InstalledVersionsMap>({});
 
   const [settings, setSettings] = useState<UserSettings>(() => loadUserSettings());
-  const [storeConfig, setStoreConfig] = useState<StoreConfig>(DEFAULT_STORE_CONFIG);
+  const [storeConfig, setStoreConfig] = useState<StoreConfig>(
+    () => readCachedStoreConfig() || DEFAULT_STORE_CONFIG
+  );
   const [announcementDismissed, setAnnouncementDismissed] = useState(false);
   const [developerProfile, setDeveloperProfile] = useState<DeveloperProfile | null>(null);
   const [offerStates, setOfferStates] = useState<Record<string, UserOfferState>>({});
@@ -286,12 +289,6 @@ function StudioStoreApp() {
       saveDownloadHistory(managedDownloads);
     }
   }, [managedDownloads, settings.saveDownloadHistory]);
-
-  useEffect(() => {
-    fetchStoreConfig()
-      .then((cfg) => setStoreConfig(cfg))
-      .catch(() => {});
-  }, []);
 
   const showToast = useCallback(
     (message: string, _type?: 'info' | 'success' | 'error') => setToast(message),
@@ -480,7 +477,7 @@ function StudioStoreApp() {
   }, [applyAuthenticatedUser]);
 
   const refreshApps = useCallback(async (forceRefresh = false): Promise<StoreApp[]> => {
-    setLoadingApps(true);
+    setLoadingApps((prev) => prev || cloudApps.length === 0);
     setLoadError('');
     try {
       const [list, cfg] = await Promise.all([
@@ -489,34 +486,69 @@ function StudioStoreApp() {
       ]);
       setCloudApps(list);
       setStoreConfig(cfg);
+      setCloudCatalogSynced(true);
       return list;
     } catch (err) {
-      console.warn('Failed to load SQLite catalog:', err);
-      setLoadError('Could not initialize the local SQLite database. Try reloading.');
+      console.warn('Failed to load store catalog:', err);
+      setLoadError('Could not load the store catalog. Try reloading.');
       return readCachedPublicApps();
     } finally {
       setLoadingApps(false);
     }
-  }, [staffAccess.isStaff]);
+  }, [staffAccess.isStaff, cloudApps.length]);
 
   useEffect(() => {
     if (!authReady) return;
-    refreshApps();
-  }, [authReady, refreshApps]);
+    if (!isOnline) {
+      void refreshApps(false);
+      return;
+    }
+
+    let cancelled = false;
+    const includeStaffDrafts = staffAccess.isStaff && hasCloudAuthSession();
+
+    const unsubConfig = subscribeToLiveStoreConfig(
+      (cfg) => {
+        if (!cancelled) setStoreConfig(cfg);
+      },
+      (err) => {
+        console.warn('Live storefront config listener issue:', err);
+      }
+    );
+
+    const unsubCatalog = subscribeToLiveCatalog(
+      includeStaffDrafts,
+      (apps) => {
+        if (cancelled) return;
+        setCloudApps(apps);
+        setCloudCatalogSynced(true);
+        setLoadingApps(false);
+        setLoadError('');
+      },
+      (err) => {
+        console.warn('Live catalog listener issue, falling back to fetch:', err);
+        if (!cancelled) {
+          void refreshApps(true);
+        }
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsubConfig();
+      unsubCatalog();
+    };
+  }, [authReady, isOnline, staffAccess.isStaff, user?.uid, refreshApps]);
 
   const hasCloudApps = cloudApps.length > 0;
-  const displayApps = hasCloudApps ? cloudApps : SHOWCASE_APPS;
+  const displayApps = cloudApps;
   const publicApps = useMemo(
     () => displayApps.filter((a) => a.status === 'published'),
     [displayApps]
   );
 
   const activeOffers = useMemo(
-    () =>
-      (storeConfig.offers && storeConfig.offers.length > 0
-        ? storeConfig.offers
-        : SHOWCASE_OFFERS
-      ).filter((o) => o.enabled),
+    () => (storeConfig.offers || []).filter((o) => o.enabled),
     [storeConfig.offers]
   );
 
@@ -1515,9 +1547,7 @@ function StudioStoreApp() {
   const handleCheckUpdates = useCallback(async () => {
     setCheckingUpdates(true);
     const freshList = await refreshApps(true);
-    const freshPublic = (freshList.length > 0 ? freshList : SHOWCASE_APPS).filter(
-      (a) => a.status === 'published'
-    );
+    const freshPublic = freshList.filter((a) => a.status === 'published');
 
     const available = hasNativeAppDetector();
     setNativeAvailable(available);
@@ -1560,48 +1590,8 @@ function StudioStoreApp() {
     );
   }, [nativeInstalledMap, nativeVersionsMap, refreshApps, showToast, t.detectionUnavailableTitle, t.upToDate]);
 
-  const handlePullRefresh = useCallback(async () => {
-    if (activeSection === 'updates') {
-      await handleCheckUpdates();
-      return;
-    }
-    await Promise.all([
-      refreshApps(true),
-      fetchUserOfferStates(user?.uid ?? null)
-        .then((states) => setOfferStates(states))
-        .catch(() => {}),
-      fetchUnlockedAppIds(user?.uid ?? null)
-        .then((unlocked) => setUnlockedAppIds(unlocked))
-        .catch(() => {}),
-      user ? refreshDeveloperProfile(user.uid) : Promise.resolve(),
-      user
-        ? fetchUserLibrary(user.uid)
-            .then((lib) => {
-              setBookmarks(lib.bookmarks);
-              setDownloads(lib.downloads);
-            })
-            .catch(() => {})
-        : Promise.resolve(),
-      user
-        ? fetchUserDiamonds(user.uid)
-            .then((rewards) => {
-              setDiamonds(rewards.summary?.diamonds ?? 0);
-              setTotalEarned(rewards.summary?.totalEarned ?? 0);
-              setDownloadsRewarded(rewards.summary?.downloadsRewarded ?? 0);
-              setDiamondClaims(rewards.claims);
-            })
-            .catch(() => {})
-        : Promise.resolve(),
-    ]);
-  }, [activeSection, handleCheckUpdates, refreshApps, refreshDeveloperProfile, user]);
-
-  // Listen for native Android SwipeRefreshLayout pulls and PackageInstaller session events
+  // Listen for Android PackageInstaller session progress and completion events
   useEffect(() => {
-    const onNativeRefresh = () => {
-      Promise.resolve(handlePullRefresh())
-        .catch(() => {})
-        .finally(() => setNativeRefreshing(false));
-    };
 
     const onInstallProgress = (event: Event) => {
       const detail = (
@@ -1735,15 +1725,13 @@ function StudioStoreApp() {
       }
     };
 
-    window.addEventListener(NATIVE_REFRESH_EVENT, onNativeRefresh);
     window.addEventListener(NATIVE_INSTALL_PROGRESS_EVENT, onInstallProgress);
     window.addEventListener(NATIVE_INSTALL_COMPLETE_EVENT, onInstallComplete);
     return () => {
-      window.removeEventListener(NATIVE_REFRESH_EVENT, onNativeRefresh);
       window.removeEventListener(NATIVE_INSTALL_PROGRESS_EVENT, onInstallProgress);
       window.removeEventListener(NATIVE_INSTALL_COMPLETE_EVENT, onInstallComplete);
     };
-  }, [handlePullRefresh, publicApps, showToast]);
+  }, [publicApps, showToast]);
 
   const shelves: { title: string; icon: LucideIcon; tone: M3Tone; apps: StoreApp[]; onSeeAll?: () => void }[] = useMemo(() => {
     if (activeSection === 'games') {
@@ -1847,6 +1835,7 @@ function StudioStoreApp() {
               await refreshApps(true);
             }}
             onNotify={showToast}
+            onConnectGoogle={handleSignIn}
             initialEditApp={adminEditApp}
             initialReleaseApp={adminReleaseApp}
             onClearInitialIntent={clearAdminIntent}
@@ -1893,6 +1882,7 @@ function StudioStoreApp() {
                   await refreshApps(true);
                 }}
                 onNotify={showToast}
+                onConnectGoogle={handleSignIn}
               />
             </div>
           ) : (
@@ -1904,7 +1894,7 @@ function StudioStoreApp() {
                 {t.developerPortal}
               </h2>
               <p className="text-sm text-[var(--md-on-surface-variant)]">
-                Sign in to your local account to apply for developer access, publish your own APKs, and track releases and reviews.
+                Sign in with Google or email to apply for developer access, publish your own APKs, and track releases and reviews.
               </p>
               <button
                 type="button"
@@ -2002,7 +1992,7 @@ function StudioStoreApp() {
               </div>
             )}
 
-            {loadingApps && !hasCloudApps ? (
+            {loadingApps && !cloudCatalogSynced && !hasCloudApps ? (
               <div className="p-4 sm:p-6 lg:p-8 space-y-8 max-w-7xl">
                 <div className="h-36 rounded-[28px] bg-[var(--md-surface-container)] animate-pulse" />
                 {Array.from({ length: 2 }).map((_, row) => (
@@ -2409,10 +2399,6 @@ function StudioStoreApp() {
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={handleAuthenticated}
-        useNativeSha1={settings.googleSha1FingerprintEnabled}
-        onToggleNativeSha1={(enabled) =>
-          handleUpdateSettings({ googleSha1FingerprintEnabled: enabled })
-        }
       />
 
       {toast && (

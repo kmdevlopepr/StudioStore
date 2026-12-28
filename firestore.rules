@@ -240,6 +240,50 @@ service cloud.firestore {
         (items.size() == 0 || isValidTrendingItem(items[0]));
     }
 
+    function isValidOfferItem(item) {
+      return item is map &&
+        item.keys().hasAll([
+          'id', 'kind', 'badgeKind', 'title', 'summary', 'description', 'terms',
+          'howToUse', 'endsAtLabel', 'createdAt', 'appId', 'eligibleAppIds',
+          'rewardDiamonds', 'bannerUrl', 'enabled'
+        ]) &&
+        item.keys().hasOnly([
+          'id', 'kind', 'badgeKind', 'title', 'summary', 'description', 'terms',
+          'howToUse', 'endsAtLabel', 'createdAt', 'appId', 'eligibleAppIds',
+          'rewardDiamonds', 'bannerUrl', 'targetSection', 'enabled'
+        ]) &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 64 && item.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        item.kind in ['offer', 'notification'] &&
+        item.badgeKind in ['gift', 'diamonds', 'app', 'store', 'cleanup'] &&
+        item.title is string && item.title.size() >= 1 && item.title.size() <= 120 &&
+        item.summary is string && item.summary.size() <= 240 &&
+        item.description is string && item.description.size() <= 1000 &&
+        item.terms is string && item.terms.size() <= 1000 &&
+        item.howToUse is list && item.howToUse.size() <= 6 &&
+        (item.howToUse.size() == 0 || (item.howToUse[0] is string && item.howToUse[0].size() <= 220)) &&
+        item.endsAtLabel is string && item.endsAtLabel.size() <= 60 &&
+        item.createdAt is string && item.createdAt.size() <= 48 &&
+        item.appId is string && item.appId.size() <= 80 &&
+        item.eligibleAppIds is list && item.eligibleAppIds.size() <= 12 &&
+        (item.eligibleAppIds.size() == 0 || (item.eligibleAppIds[0] is string && item.eligibleAppIds[0].size() <= 80)) &&
+        item.rewardDiamonds is int && item.rewardDiamonds >= 0 && item.rewardDiamonds <= 5000 &&
+        isValidCoverUrl(item.bannerUrl) &&
+        (!('targetSection' in item) || item.targetSection in ['', 'apps', 'games', 'tools', 'updates', 'downloads']) &&
+        item.enabled is bool;
+    }
+
+    function isValidOffersList(offers) {
+      return offers is list &&
+        offers.size() <= 20 &&
+        (offers.size() == 0 || isValidOfferItem(offers[0]));
+    }
+
+    function isValidHiddenDefaultIds(list) {
+      return list is list &&
+        list.size() <= 20 &&
+        (list.size() == 0 || (list[0] is string && list[0].size() <= 80));
+    }
+
     function isValidStoreConfig(data) {
       return data.keys().hasAll([
           'announcementEnabled', 'announcementText', 'featuredIds',
@@ -247,17 +291,23 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'announcementEnabled', 'announcementText', 'featuredIds',
-          'sectionOrder', 'categories', 'defaultTags', 'trendingItems', 'updatedAt'
+          'sectionOrder', 'categories', 'defaultTags', 'trendingItems',
+          'offers', 'hideDefaultCatalog', 'hiddenDefaultAppIds', 'updatedAt'
         ]) &&
         data.announcementEnabled is bool &&
         data.announcementText is string && data.announcementText.size() <= 240 &&
         data.featuredIds is list && data.featuredIds.size() <= 12 &&
+        (data.featuredIds.size() == 0 || (data.featuredIds[0] is string && data.featuredIds[0].size() <= 80)) &&
         data.sectionOrder is list && data.sectionOrder.size() >= 1 && data.sectionOrder.size() <= 10 &&
         data.sectionOrder.hasOnly(['featured', 'trending', 'suggested', 'apps', 'tools', 'games', 'recent']) &&
         data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 10 &&
         data.categories.hasOnly(['apps', 'tools', 'games']) &&
         data.defaultTags is list && data.defaultTags.size() <= 24 &&
+        (data.defaultTags.size() == 0 || (data.defaultTags[0] is string && data.defaultTags[0].size() <= 32)) &&
         (!('trendingItems' in data) || isValidTrendingItems(data.trendingItems)) &&
+        (!('offers' in data) || isValidOffersList(data.offers)) &&
+        (!('hideDefaultCatalog' in data) || data.hideDefaultCatalog is bool) &&
+        (!('hiddenDefaultAppIds' in data) || isValidHiddenDefaultIds(data.hiddenDefaultAppIds)) &&
         data.updatedAt is timestamp;
     }
 
@@ -278,7 +328,7 @@ service cloud.firestore {
           'featuredOrder', 'sha256', 'featured', 'status',
           'downloadCount', 'changelog', 'packageName', 'minAndroid', 'apkArch',
           'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
-          'reviewNote', 'createdAt', 'updatedAt'
+          'reviewNote', 'diamondPrice', 'createdAt', 'updatedAt'
         ]) &&
         isValidAppId(data.id) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
@@ -323,6 +373,7 @@ service cloud.firestore {
         (!('screenshots' in data) || isValidScreenshotsList(data.screenshots)) &&
         (!('tags' in data) || isValidTagsList(data.tags)) &&
         (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 500)) &&
+        (!('diamondPrice' in data) || (data.diamondPrice is int && data.diamondPrice >= 0 && data.diamondPrice <= 10000)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -566,7 +617,8 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'announcementEnabled', 'announcementText', 'featuredIds',
-          'sectionOrder', 'categories', 'defaultTags', 'trendingItems', 'updatedAt'
+          'sectionOrder', 'categories', 'defaultTags', 'trendingItems',
+          'offers', 'hideDefaultCatalog', 'hiddenDefaultAppIds', 'updatedAt'
         ]);
       allow delete: if false;
     }
@@ -598,7 +650,8 @@ service cloud.firestore {
           (
             isApprovedDeveloper() &&
             incoming().status in ['draft', 'pending_review'] &&
-            incoming().featured == false
+            incoming().featured == false &&
+            (!('diamondPrice' in incoming()) || incoming().diamondPrice == 0)
           )
         );
 
@@ -620,7 +673,7 @@ service cloud.firestore {
               'featuredGradient', 'featuredOrder', 'sha256', 'featured',
               'status', 'changelog', 'packageName', 'minAndroid', 'apkArch',
               'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
-              'reviewNote', 'updatedAt'
+              'reviewNote', 'diamondPrice', 'updatedAt'
             ])
           ) ||
           (

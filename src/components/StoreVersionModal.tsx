@@ -28,28 +28,28 @@ const STORE_RELEASES = [
     date: STORE_RELEASE_DATE,
     current: true,
     notes:
-      'Renamed to Studio Store and upgraded to an independent SQLite WebAssembly database (IndexedDB + GitHub Pages store.sqlite import/export), added local PBKDF2 accounts, fixed Trending banner text overlap, and kept Material Design 3 styling and Diamonds rewards.',
+      'Added Google Sign-In alongside email accounts, streamlined the storefront catalog for published apps, enforced biometric verification for Diamond purchases and downloads, and polished Material Design 3 visuals.',
   },
   {
     version: '2.4.0',
     date: '2026-12-26',
     current: false,
     notes:
-      'Added app icon upload with HEIC/multi-format support, APK pre-publish scanner, Admin Analytics, Arabic RTL support, offline banner, and store version page.',
+      'Added Arabic RTL language support, offline browsing mode, app update alerts, and enhanced store security checks.',
   },
   {
     version: '2.3.0',
     date: '2026-12-22',
     current: false,
     notes:
-      'Added phone app detection script (detect-apps.sh), ADB scan importer, and live update count badge on the Updates tab.',
+      'Added automatic installed-app detection on Android and live update badges on the Updates tab.',
   },
   {
     version: '2.2.0',
     date: '2026-12-18',
     current: false,
     notes:
-      'Added touch-draggable featured slider, layered Android store icons, and unified Crimson/Obsidian visual theme.',
+      'Added touch-draggable featured slider, crisp Android app icons, and unified Crimson/Obsidian theme.',
   },
 ];
 
@@ -235,8 +235,8 @@ export function StoreVersionModal({
             <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
             <p className="leading-relaxed">
               {lang === 'ar'
-                ? 'يعمل ستوديو ستور بشكل مستقل تماماً باستخدام قاعدة بيانات SQLite داخل المتصفح مع إمكانية التصدير والاستيراد عبر GitHub. كلمات المرور مشفرة محلياً عبر PBKDF2-SHA-256.'
-                : 'Studio Store runs independently using an embedded SQLite WebAssembly database persisted in your browser, with .sqlite import/export for GitHub Pages. Passwords are salted and hashed locally with PBKDF2-SHA-256.'}
+                ? 'يتزامن ستوديو ستور مباشرة مع السحابة لعرض أحدث التطبيقات المنشورة، ويدعم التحقق بالبصمة لحماية تنزيلاتك ومشتريات الألماس.'
+                : 'Studio Store stays synced across devices so everyone sees the latest published apps, with optional fingerprint protection for downloads and Diamond unlocks.'}
             </p>
           </div>
 

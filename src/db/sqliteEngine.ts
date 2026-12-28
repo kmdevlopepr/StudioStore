@@ -4,8 +4,6 @@ import {
   type AppCategory,
   type StoreConfig,
 } from '../types.ts';
-import { SHOWCASE_APPS, SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
-import { SHOWCASE_OFFERS } from '../data/showcaseOffers.ts';
 
 const IDB_NAME = 'studiostore-sqlite-v1';
 const IDB_STORE = 'databases';
@@ -449,8 +447,10 @@ function ensureSchema(db: Database): void {
   ensureColumn(db, 'apps', 'diamond_price', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'store_config', 'trending_items_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'store_config', 'offers_json', "TEXT NOT NULL DEFAULT '[]'");
-  ensureColumn(db, 'store_config', 'hide_default_catalog', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'store_config', 'hide_default_catalog', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'store_config', 'hidden_default_app_ids_json', "TEXT NOT NULL DEFAULT '[]'");
+  db.run("DELETE FROM releases WHERE owner_id = 'studio-store-seed'");
+  db.run("DELETE FROM apps WHERE owner_id = 'studio-store-seed'");
 }
 
 function scalarCount(db: Database, sql: string): number {
@@ -462,139 +462,47 @@ function scalarCount(db: Database, sql: string): number {
 function seedStarterCatalog(db: Database, force = false): void {
   const seededRow = db.exec("SELECT value FROM meta WHERE key = 'seeded'");
   const alreadySeeded = seededRow[0]?.values[0]?.[0] === '1';
-  const appCount = scalarCount(db, 'SELECT COUNT(*) FROM apps');
-  if (!force && (alreadySeeded || appCount > 0)) return;
+  if (!force && alreadySeeded) return;
 
   const now = new Date().toISOString();
   db.run('BEGIN TRANSACTION');
   try {
-    for (const app of SHOWCASE_APPS) {
-      db.run(
-        `INSERT OR IGNORE INTO apps (
-          id, title, tagline, description, category, listing_category,
-          release_availability, country_mode, countries_json,
-          author_name, owner_id, current_version, release_date,
-          file_name, file_size, file_size_bytes, license, platforms_json,
-          download_url, github_repo_url, cover_url, cover_preset,
-          featured_bg_url, featured_gradient, featured_order, sha256,
-          featured, status, download_count, changelog, package_name,
-          min_android, apk_arch, age_rating_system, age_rating_value,
-          screenshots_json, tags_json, review_note, diamond_price, created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [
-          app.id,
-          app.title,
-          app.tagline,
-          app.description,
-          app.category,
-          app.listingCategory || app.category,
-          app.releaseAvailability || 'available',
-          app.countryMode || 'all',
-          JSON.stringify(app.countries || []),
-          app.authorName === 'BuildShelf Studio' ? 'Studio Store' : app.authorName,
-          'studio-store-seed',
-          app.currentVersion,
-          app.releaseDate,
-          app.fileName,
-          app.fileSize,
-          Math.max(0, Math.floor(app.fileSizeBytes || 0)),
-          app.license,
-          JSON.stringify(app.platforms || ['Android']),
-          app.downloadUrl || '',
-          app.githubRepoUrl || '',
-          app.coverUrl || '',
-          app.coverPreset || 'minimal-slate',
-          app.featuredBgUrl || '',
-          app.featuredGradient || '',
-          Math.max(0, Math.floor(app.featuredOrder || 0)),
-          app.sha256 || '',
-          app.featured ? 1 : 0,
-          'published',
-          Math.max(0, Math.floor(app.downloadCount || 0)),
-          app.changelog || '',
-          (app.packageName || '').replace(/^com\.buildshelf\./, 'com.studiostore.'),
-          app.minAndroid || 'Android 8.0+',
-          app.apkArch || 'universal',
-          app.ageRatingSystem || 'PEGI',
-          app.ageRatingValue || '3',
-          JSON.stringify(app.screenshots || []),
-          JSON.stringify(app.tags || []),
-          '',
-          Math.max(0, Math.floor(app.diamondPrice || 0)),
-          now,
-          now,
-        ]
-      );
-
-      const rels = SHOWCASE_RELEASES[app.id] || [
-        {
-          id: `v-${app.currentVersion.replace(/[^a-zA-Z0-9]+/g, '-')}`,
-          appId: app.id,
-          version: app.currentVersion,
-          releaseDate: app.releaseDate,
-          notes: app.changelog || 'Initial release.',
-          fileName: app.fileName,
-          fileSize: app.fileSize,
-          downloadUrl: app.downloadUrl || '',
-          sha256: app.sha256 || '',
-          ownerId: 'studio-store-seed',
-        },
-      ];
-      for (const rel of rels) {
-        db.run(
-          `INSERT OR IGNORE INTO releases (
-            id, app_id, version, release_date, notes, file_name,
-            file_size, download_url, sha256, owner_id, created_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-          [
-            rel.id,
-            app.id,
-            rel.version,
-            rel.releaseDate,
-            rel.notes || '',
-            rel.fileName,
-            rel.fileSize,
-            rel.downloadUrl || '',
-            rel.sha256 || '',
-            rel.ownerId || 'studio-store-seed',
-            now,
-          ]
-        );
-      }
-    }
-
-    const cfgCount = scalarCount(db, "SELECT COUNT(*) FROM store_config WHERE id = 'main'");
-    if (cfgCount === 0) {
-      db.run(
-        `INSERT INTO store_config (
-          id, announcement_enabled, announcement_text, featured_ids_json,
-          section_order_json, categories_json, default_tags_json,
-          trending_items_json, offers_json, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-        [
-          'main',
-          DEFAULT_STORE_CONFIG.announcementEnabled ? 1 : 0,
-          DEFAULT_STORE_CONFIG.announcementText,
-          JSON.stringify(
-            SHOWCASE_APPS.filter((a) => a.featured).map((a) => a.id)
-          ),
-          JSON.stringify(DEFAULT_STORE_CONFIG.sectionOrder),
-          JSON.stringify(DEFAULT_STORE_CONFIG.categories),
-          JSON.stringify(DEFAULT_STORE_CONFIG.defaultTags),
-          JSON.stringify(DEFAULT_STORE_CONFIG.trendingItems || []),
-          JSON.stringify(SHOWCASE_OFFERS),
-          now,
-        ]
-      );
-    }
-
+    ensureMainStoreConfigRow(db, now);
     db.run(
-      "INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded', '1'), ('schema_version', '4'), ('store_name', 'Studio Store')"
+      "INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded', '1'), ('schema_version', '5'), ('store_name', 'Studio Store')"
     );
     db.run('COMMIT');
   } catch (err) {
     db.run('ROLLBACK');
     throw err;
+  }
+}
+
+function ensureMainStoreConfigRow(db: Database, _now = new Date().toISOString()): void {
+  const cfgCount = scalarCount(db, "SELECT COUNT(*) FROM store_config WHERE id = 'main'");
+  if (cfgCount === 0) {
+    db.run(
+      `INSERT INTO store_config (
+        id, announcement_enabled, announcement_text, featured_ids_json,
+        section_order_json, categories_json, default_tags_json,
+        trending_items_json, offers_json, hide_default_catalog,
+        hidden_default_app_ids_json, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [
+        'main',
+        DEFAULT_STORE_CONFIG.announcementEnabled ? 1 : 0,
+        DEFAULT_STORE_CONFIG.announcementText,
+        '[]',
+        JSON.stringify(DEFAULT_STORE_CONFIG.sectionOrder),
+        JSON.stringify(DEFAULT_STORE_CONFIG.categories),
+        JSON.stringify(DEFAULT_STORE_CONFIG.defaultTags),
+        JSON.stringify(DEFAULT_STORE_CONFIG.trendingItems || []),
+        '[]',
+        1,
+        '[]',
+        '',
+      ]
+    );
   }
 }
 
@@ -625,16 +533,6 @@ function seedCommunityDiamondsMigration(db: Database): boolean {
         ) VALUES (?,?,?,?,?,?,?)`,
         [c.uid, c.diamonds, c.total, c.rewarded, 'starter-rank', now, now]
       );
-    }
-
-    // Apply special Diamond prices on starter showcase apps if none are priced yet
-    const pricedCount = scalarCount(db, 'SELECT COUNT(*) FROM apps WHERE diamond_price > 0');
-    if (pricedCount === 0) {
-      for (const app of SHOWCASE_APPS) {
-        if (app.diamondPrice && app.diamondPrice > 0) {
-          db.run('UPDATE apps SET diamond_price = ? WHERE id = ?', [app.diamondPrice, app.id]);
-        }
-      }
     }
 
     db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('diamonds_ranking_v1', '1')");
@@ -687,7 +585,7 @@ export async function getSqliteDb(): Promise<Database> {
       }
 
       ensureSchema(db);
-      seedStarterCatalog(db);
+      ensureMainStoreConfigRow(db);
       const migratedRanking = seedCommunityDiamondsMigration(db);
       dbInstance = db;
 
@@ -822,8 +720,8 @@ export async function resetSqliteDatabase(includeStarterCatalog = true): Promise
       `INSERT INTO store_config (
         id, announcement_enabled, announcement_text, featured_ids_json,
         section_order_json, categories_json, default_tags_json,
-        trending_items_json, offers_json, updated_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        trending_items_json, offers_json, hide_default_catalog, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       [
         'main',
         0,
@@ -833,12 +731,13 @@ export async function resetSqliteDatabase(includeStarterCatalog = true): Promise
         JSON.stringify(DEFAULT_STORE_CONFIG.categories as AppCategory[]),
         JSON.stringify(DEFAULT_STORE_CONFIG.defaultTags),
         '[]',
-        JSON.stringify(SHOWCASE_OFFERS),
+        '[]',
+        1,
         now,
       ]
     );
     fresh.run(
-      "INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded', '1'), ('schema_version', '3'), ('store_name', 'Studio Store')"
+      "INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded', '1'), ('schema_version', '5'), ('store_name', 'Studio Store')"
     );
   }
 
@@ -897,6 +796,7 @@ export function readStoreConfigRow(db: Database): StoreConfig {
     row.offers_json,
     []
   );
+  const updatedAtStr = typeof row.updated_at === 'string' ? row.updated_at : '';
   return {
     announcementEnabled: Number(row.announcement_enabled) === 1,
     announcementText: typeof row.announcement_text === 'string' ? row.announcement_text : '',
@@ -908,10 +808,10 @@ export function readStoreConfigRow(db: Database): StoreConfig {
       row.trending_items_json,
       []
     ),
-    offers: parsedOffers.length > 0 ? parsedOffers : SHOWCASE_OFFERS,
-    hideDefaultCatalog: Number(row.hide_default_catalog || 0) === 1,
+    offers: parsedOffers,
+    hideDefaultCatalog: true,
     hiddenDefaultAppIds: safeJsonParse<string[]>(row.hidden_default_app_ids_json, []),
-    updatedAt: typeof row.updated_at === 'string' ? row.updated_at : undefined,
+    updatedAt: updatedAtStr || undefined,
   };
 }
 
