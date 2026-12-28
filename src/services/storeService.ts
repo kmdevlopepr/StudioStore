@@ -62,6 +62,23 @@ import {
 } from '../utils/diamonds.ts';
 import { normalizeCountriesList } from '../utils/countryAvailability.ts';
 import { signInWithGoogle, signOutUser } from '../firebase.ts';
+import {
+  deleteCloudApp,
+  deleteCloudReview,
+  fetchCloudBookmarks,
+  fetchCloudPublishedApps,
+  fetchCloudReleases,
+  fetchCloudReviews,
+  fetchCloudStaffApps,
+  fetchCloudStoreConfig,
+  incrementCloudDownloadCount,
+  saveCloudStoreConfig,
+  syncCloudBookmark,
+  updateCloudAppStatus,
+  upsertCloudApp,
+  upsertCloudRelease,
+  upsertCloudReview,
+} from './firestoreSync.ts';
 
 const SESSION_STORAGE_KEY = 'studiostore-session-v1';
 const SESSION_PROVIDER_KEY = 'studiostore-session-provider-v1';
@@ -763,7 +780,37 @@ export function readCachedPublicApps(): StoreApp[] {
 export async function fetchStoreConfig(_forceRefresh = false): Promise<StoreConfig> {
   try {
     const db = await getSqliteDb();
-    return readStoreConfigRow(db);
+    const localConfig = readStoreConfigRow(db);
+    const cloudConfig = await fetchCloudStoreConfig();
+    if (!cloudConfig) return localConfig;
+    return {
+      ...localConfig,
+      announcementEnabled:
+        typeof cloudConfig.announcementEnabled === 'boolean'
+          ? cloudConfig.announcementEnabled
+          : localConfig.announcementEnabled,
+      announcementText:
+        typeof cloudConfig.announcementText === 'string'
+          ? cloudConfig.announcementText
+          : localConfig.announcementText,
+      featuredIds:
+        cloudConfig.featuredIds && cloudConfig.featuredIds.length > 0
+          ? cloudConfig.featuredIds
+          : localConfig.featuredIds,
+      sectionOrder:
+        cloudConfig.sectionOrder && cloudConfig.sectionOrder.length > 0
+          ? cloudConfig.sectionOrder
+          : localConfig.sectionOrder,
+      categories:
+        cloudConfig.categories && cloudConfig.categories.length > 0
+          ? cloudConfig.categories
+          : localConfig.categories,
+      defaultTags:
+        cloudConfig.defaultTags && cloudConfig.defaultTags.length > 0
+          ? cloudConfig.defaultTags
+          : localConfig.defaultTags,
+      trendingItems: cloudConfig.trendingItems ?? localConfig.trendingItems,
+    };
   } catch (err) {
     console.warn('Could not read store config from SQLite:', err);
     return { ...DEFAULT_STORE_CONFIG };
@@ -796,6 +843,9 @@ export async function saveStoreConfig(config: StoreConfig): Promise<void> {
     ]
   );
   await persistSqliteDb();
+  saveCloudStoreConfig(config).catch((err) => {
+    console.warn('Cloud storeConfig save deferred:', err);
+  });
 }
 
 // ---------------------------------------------------------
@@ -812,7 +862,31 @@ export async function fetchStoreApps(
         db,
         "SELECT * FROM apps WHERE status = 'published' ORDER BY updated_at DESC"
       );
-  return rows.map(rowToStoreApp);
+  const localApps = rows.map(rowToStoreApp);
+
+  // Pull live catalog from Firestore when online and merge with local SQLite cache
+  const cloudApps = includeDrafts
+    ? (await fetchCloudStaffApps()) ?? (await fetchCloudPublishedApps())
+    : await fetchCloudPublishedApps();
+
+  if (!cloudApps || cloudApps.length === 0) {
+    return localApps;
+  }
+
+  const byId = new Map<string, StoreApp>();
+  for (const app of localApps) byId.set(app.id, app);
+  for (const app of cloudApps) {
+    const existing = byId.get(app.id);
+    // Preserve local diamondPrice while letting cloud win on live catalog fields
+    byId.set(app.id, {
+      ...app,
+      diamondPrice: existing?.diamondPrice ?? app.diamondPrice ?? 0,
+    });
+  }
+
+  return Array.from(byId.values()).sort((a, b) =>
+    String(b.updatedAt || b.releaseDate || '').localeCompare(String(a.updatedAt || a.releaseDate || ''))
+  );
 }
 
 export async function fetchDeveloperApps(uid: string): Promise<StoreApp[]> {
@@ -832,7 +906,14 @@ export async function fetchAppReleases(appId: string): Promise<Release[]> {
     'SELECT * FROM releases WHERE app_id = ?',
     [appId]
   );
-  return rows.map(rowToRelease).sort((a, b) => {
+  const localReleases = rows.map(rowToRelease);
+  const cloudReleases = await fetchCloudReleases(appId);
+  const byId = new Map<string, Release>();
+  for (const r of localReleases) byId.set(r.id, r);
+  if (cloudReleases) {
+    for (const r of cloudReleases) byId.set(r.id, r);
+  }
+  return Array.from(byId.values()).sort((a, b) => {
     const dateCmp = b.releaseDate.localeCompare(a.releaseDate);
     if (dateCmp !== 0) return dateCmp;
     return compareVersions(b.version, a.version);
@@ -1056,6 +1137,29 @@ export async function saveApp(
     }
   }
   await persistSqliteDb();
+  const savedRow = queryOne<Record<string, SqlValue>>(db, 'SELECT * FROM apps WHERE id = ?', [id]);
+  if (savedRow) {
+    const savedApp = rowToStoreApp(savedRow);
+    upsertCloudApp(savedApp, !isEditing).catch((err) => {
+      console.warn('Cloud app sync deferred:', err);
+    });
+    if (!isEditing) {
+      const releaseId = `v-${input.currentVersion.trim().replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 48) || 'initial'}`;
+      upsertCloudRelease({
+        id: releaseId,
+        appId: id,
+        version: sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
+        releaseDate: input.releaseDate.trim(),
+        notes: sanitizeString(input.changelog || 'Initial release.', FIELD_LIMITS.changelogMax),
+        fileName: sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
+        fileSize: sanitizeString(input.fileSize, FIELD_LIMITS.fileSizeMax),
+        downloadUrl: sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
+        sha256: sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
+        ownerId: user.uid,
+        createdAt: now,
+      }).catch(() => {});
+    }
+  }
 }
 
 export async function publishNewRelease(
@@ -1144,6 +1248,23 @@ export async function publishNewRelease(
     throw err;
   }
   await persistSqliteDb();
+  upsertCloudRelease({
+    id: releaseId,
+    appId: app.id,
+    version: sanitizeString(release.version, FIELD_LIMITS.versionMax),
+    releaseDate: release.releaseDate.trim(),
+    notes: sanitizeString(release.notes, FIELD_LIMITS.changelogMax),
+    fileName: sanitizeString(release.fileName, FIELD_LIMITS.fileNameMax),
+    fileSize: sanitizeString(release.fileSize, FIELD_LIMITS.fileSizeMax),
+    downloadUrl: sanitizeString(release.downloadUrl, FIELD_LIMITS.urlMax),
+    sha256: sanitizeString(release.sha256, FIELD_LIMITS.sha256Max),
+    ownerId: user.uid,
+    createdAt: now,
+  }).catch(() => {});
+  const updatedRow = queryOne<Record<string, SqlValue>>(db, 'SELECT * FROM apps WHERE id = ?', [app.id]);
+  if (updatedRow) {
+    upsertCloudApp(rowToStoreApp(updatedRow), false).catch(() => {});
+  }
 }
 
 export async function setAppStatus(
@@ -1162,6 +1283,7 @@ export async function setAppStatus(
     db.run('UPDATE apps SET status = ?, updated_at = ? WHERE id = ?', [status, now, appId]);
   }
   await persistSqliteDb();
+  updateCloudAppStatus(appId, status, reviewNote).catch(() => {});
 }
 
 export async function toggleAppStatus(app: StoreApp): Promise<void> {
@@ -1210,6 +1332,7 @@ export async function deleteStoreApp(appId: string): Promise<void> {
     throw err;
   }
   await persistSqliteDb();
+  deleteCloudApp(appId).catch(() => {});
 }
 
 export async function deleteDraftApps(): Promise<number> {
@@ -1292,7 +1415,15 @@ export async function fetchAppReviews(appId: string): Promise<AppReview[]> {
     'SELECT * FROM reviews WHERE app_id = ? ORDER BY updated_at DESC',
     [appId]
   );
-  return rows.map(rowToReview);
+  const localReviews = rows.map(rowToReview);
+  const cloudReviews = await fetchCloudReviews(appId);
+  if (!cloudReviews || cloudReviews.length === 0) return localReviews;
+  const byUser = new Map<string, AppReview>();
+  for (const r of localReviews) byUser.set(r.userId, r);
+  for (const r of cloudReviews) byUser.set(r.userId, r);
+  return Array.from(byUser.values()).sort((a, b) =>
+    String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+  );
 }
 
 export async function saveAppReview(
@@ -1328,12 +1459,14 @@ export async function saveAppReview(
     );
   }
   await persistSqliteDb();
+  upsertCloudReview(appId, clamped, cleanComment, cleanName, cleanPhoto).catch(() => {});
 }
 
 export async function deleteAppReview(appId: string, reviewUserId: string): Promise<void> {
   const db = await getSqliteDb();
   db.run('DELETE FROM reviews WHERE app_id = ? AND user_id = ?', [appId, reviewUserId]);
   await persistSqliteDb();
+  deleteCloudReview(appId, reviewUserId).catch(() => {});
 }
 
 // ---------------------------------------------------------
@@ -1575,6 +1708,7 @@ export async function recordUserDownload(
     return false;
   }
   await persistSqliteDb();
+  incrementCloudDownloadCount(app.id).catch(() => {});
   return true;
 }
 
@@ -1593,6 +1727,21 @@ export async function fetchUserLibrary(uid: string): Promise<{
     'SELECT * FROM user_bookmarks WHERE user_id = ? ORDER BY created_at DESC LIMIT 80',
     [uid]
   );
+  const localBookmarks: UserBookmark[] = bmRows.map((r) => ({
+    appId: String(r.app_id || ''),
+    appTitle: String(r.app_title || ''),
+    category: (r.category === 'tools' || r.category === 'games' ? r.category : 'apps') as AppCategory,
+    version: String(r.version || ''),
+    userId: String(r.user_id || uid),
+    createdAt: String(r.created_at || ''),
+  }));
+  const cloudBookmarks = await fetchCloudBookmarks(uid);
+  const bmByAppId = new Map<string, UserBookmark>();
+  for (const bm of localBookmarks) bmByAppId.set(bm.appId, bm);
+  if (cloudBookmarks) {
+    for (const bm of cloudBookmarks) bmByAppId.set(bm.appId, bm);
+  }
+
   return {
     downloads: dlRows.map((r) => ({
       id: String(r.id || ''),
@@ -1603,14 +1752,7 @@ export async function fetchUserLibrary(uid: string): Promise<{
       userId: String(r.user_id || uid),
       downloadedAt: String(r.downloaded_at || ''),
     })),
-    bookmarks: bmRows.map((r) => ({
-      appId: String(r.app_id || ''),
-      appTitle: String(r.app_title || ''),
-      category: (r.category === 'tools' || r.category === 'games' ? r.category : 'apps') as AppCategory,
-      version: String(r.version || ''),
-      userId: String(r.user_id || uid),
-      createdAt: String(r.created_at || ''),
-    })),
+    bookmarks: Array.from(bmByAppId.values()),
   };
 }
 
@@ -2215,6 +2357,7 @@ export async function toggleBookmark(
     );
   }
   await persistSqliteDb();
+  syncCloudBookmark(app, user.uid, currentlySaved).catch(() => {});
 }
 
 export async function importSampleCatalog(user: StoreUser): Promise<void> {

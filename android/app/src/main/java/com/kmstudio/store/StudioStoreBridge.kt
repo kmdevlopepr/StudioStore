@@ -57,6 +57,7 @@ class StudioStoreBridge(
     allowedPackages: Set<String>,
     allowedOrigins: Set<String>,
     private val onSetRefreshing: (Boolean) -> Unit,
+    private val onLaunchGoogleSignIn: (String) -> Unit = {},
 ) {
     private val appContext: Context = activity.applicationContext
     private val packageManager: PackageManager = appContext.packageManager
@@ -100,6 +101,36 @@ class StudioStoreBridge(
     @JavascriptInterface
     fun setRefreshing(refreshing: Boolean) {
         mainHandler.post { onSetRefreshing(refreshing) }
+    }
+
+    @JavascriptInterface
+    fun signInWithGoogle(webClientId: String) {
+        if (!originAllowed) return
+        val cleanId = webClientId.trim()
+        mainHandler.post { onLaunchGoogleSignIn(cleanId) }
+    }
+
+    fun dispatchGoogleAuthResult(
+        idToken: String?,
+        email: String?,
+        displayName: String?,
+        photoUrl: String?,
+        error: String?,
+    ) {
+        val payload = JSONObject().apply {
+            if (!idToken.isNullOrBlank()) put("idToken", idToken)
+            if (!email.isNullOrBlank()) put("email", email)
+            if (!displayName.isNullOrBlank()) put("displayName", displayName)
+            if (!photoUrl.isNullOrBlank()) put("photoUrl", photoUrl)
+            if (!error.isNullOrBlank()) put("error", error)
+        }.toString()
+        mainHandler.post {
+            if (!isOriginAllowed(webView.url)) return@post
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('$JS_GOOGLE_AUTH_RESULT_EVENT', { detail: $payload }));",
+                null
+            )
+        }
     }
 
     @JavascriptInterface
@@ -749,6 +780,7 @@ class StudioStoreBridge(
         const val JS_EVENT_NAME = "buildshelf:installed-apps"
         const val JS_INSTALL_PROGRESS_EVENT = "studiostore:install-progress"
         const val JS_INSTALL_COMPLETE_EVENT = "studiostore:install-complete"
+        const val JS_GOOGLE_AUTH_RESULT_EVENT = "studiostore:google-auth-result"
         const val UPDATES_CHANNEL_ID = "studio_store_updates"
         const val REQ_POST_NOTIFICATIONS = 1042
         private const val APK_MIME_TYPE = "application/vnd.android.package-archive"

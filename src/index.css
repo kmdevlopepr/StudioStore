@@ -266,3 +266,49 @@
 .animate-diamond-pop {
   animation: diamondPop 380ms cubic-bezier(0.2, 0, 0, 1);
 }
+
+@keyframes playRingSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes playCheckPop {
+  0% {
+    transform: scale(0.72);
+    opacity: 0.4;
+  }
+  55% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes playShimmer {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.animate-play-ring-spin {
+  animation: playRingSpin 1.15s linear infinite;
+}
+
+.animate-play-check-pop {
+  animation: playCheckPop 360ms cubic-bezier(0.2, 0, 0, 1) forwards;
+}
+
+.animate-play-shimmer {
+  animation: playShimmer 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+

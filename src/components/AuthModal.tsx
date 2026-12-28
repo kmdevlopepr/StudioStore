@@ -172,7 +172,7 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
 
           {isCapacitorAndroidShell() && (
             <p className="text-[11px] leading-relaxed text-[var(--md-on-surface-variant)] text-center px-1">
-              In the standalone Android APK, sign in with email &amp; password below (Google Sign-In requires native SHA-1 setup in Firebase Console).
+              Uses the native Android Google account picker (requires this APK&apos;s SHA-1 fingerprint registered once in Firebase Console).
             </p>
           )}
 

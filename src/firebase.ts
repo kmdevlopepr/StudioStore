@@ -4,30 +4,118 @@ import {
   getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut as firebaseSignOut,
   type Auth,
   type User,
 } from 'firebase/auth';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { isMobileAppEnvironment } from './utils/mobileFilePicker.ts';
+import {
+  hasNativeGoogleSignIn,
+  requestNativeGoogleSignIn,
+} from './utils/nativeInstalledApps.ts';
 
 let firebaseApp: FirebaseApp | null = null;
 let firebaseAuth: Auth | null = null;
+let firestoreDb: Firestore | null = null;
 
 try {
   firebaseApp = initializeApp(firebaseConfig);
   firebaseAuth = getAuth(firebaseApp);
+  const databaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
+  firestoreDb = databaseId ? getFirestore(firebaseApp, databaseId) : getFirestore(firebaseApp);
   getRedirectResult(firebaseAuth).catch(() => {});
 } catch (err) {
-  console.warn('Firebase Auth initialization deferred:', err);
+  console.warn('Firebase initialization deferred:', err);
 }
 
 export const auth = firebaseAuth;
+export const db = firestoreDb;
+export const googleOAuthClientId =
+  (firebaseConfig as { oAuthClientId?: string }).oAuthClientId || '';
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId: string | undefined;
+    email: string | null | undefined;
+    emailVerified: boolean | undefined;
+    isAnonymous: boolean | undefined;
+    tenantId: string | null | undefined;
+    providerInfo: {
+      providerId: string;
+      displayName: string | null;
+      email: string | null;
+      photoUrl: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth?.currentUser?.uid,
+      email: auth?.currentUser?.email,
+      emailVerified: auth?.currentUser?.emailVerified,
+      isAnonymous: auth?.currentUser?.isAnonymous,
+      tenantId: auth?.currentUser?.tenantId,
+      providerInfo:
+        auth?.currentUser?.providerData.map((provider) => ({
+          providerId: provider.providerId,
+          displayName: provider.displayName,
+          email: provider.email,
+          photoUrl: provider.photoURL,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testConnection() {
+  if (!db) return;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+
+if (typeof window !== 'undefined' && navigator.onLine) {
+  testConnection().catch(() => {});
+}
 
 export function getReadableErrorMessage(
   error: unknown,
@@ -70,11 +158,32 @@ export async function signInWithGoogle(): Promise<User> {
   if (!firebaseAuth) {
     throw new Error('Google Sign-In is unavailable in this session. Use email sign-in below.');
   }
+
+  // Standalone Android APK: use the real native Google Sign-In bridge and exchange
+  // its genuine Google ID token with Firebase Auth via signInWithCredential().
   if (isCapacitorAndroidShell()) {
-    throw new Error(
-      'Google Sign-In in the standalone Android APK requires registering com.kmstudio.store with your SHA-1 fingerprint in Firebase Console (web OAuth redirects from https://localhost return Google Error 400). Please sign in with email and password below.'
-    );
+    if (!hasNativeGoogleSignIn()) {
+      throw new Error(
+        'Install the latest KM Studio Store APK update to enable native Google Sign-In, or sign in with email below.'
+      );
+    }
+    if (!googleOAuthClientId) {
+      throw new Error(
+        'Google OAuth client ID is missing from configuration. Please sign in with email below.'
+      );
+    }
+    const nativeRes = await requestNativeGoogleSignIn(googleOAuthClientId);
+    if (nativeRes.error) {
+      throw new Error(nativeRes.error);
+    }
+    if (!nativeRes.idToken) {
+      throw new Error('Google Sign-In was cancelled or did not return an ID token.');
+    }
+    const credential = GoogleAuthProvider.credential(nativeRes.idToken);
+    const result = await signInWithCredential(firebaseAuth, credential);
+    return result.user;
   }
+
   const isStandaloneShell =
     isMobileAppEnvironment() &&
     (window.matchMedia?.('(display-mode: standalone)')?.matches ||

@@ -100,6 +100,7 @@ import { CategoriesView } from './components/CategoriesView.tsx';
 import { TrendingSection } from './components/TrendingSection.tsx';
 import { M3_TONE_CLASSES, type M3Tone } from './components/StoreIcons.tsx';
 import { AppDetailModal } from './components/AppDetailModal.tsx';
+import type { PlayInstallState } from './components/PlayInstallProgress.tsx';
 import { LibraryDrawer } from './components/LibraryDrawer.tsx';
 import { SearchOverlay } from './components/SearchOverlay.tsx';
 import { AdminStudio } from './components/AdminStudio.tsx';
@@ -108,7 +109,6 @@ import { StoreVersionModal } from './components/StoreVersionModal.tsx';
 import { DownloadsPage } from './components/DownloadsPage.tsx';
 import { SettingsPage } from './components/SettingsPage.tsx';
 import { DeveloperPortal } from './components/DeveloperPortal.tsx';
-import { NativeHardwareHub } from './components/NativeHardwareHub.tsx';
 import { NotificationsOffersPage } from './components/NotificationsOffersPage.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { DiamondsOfferPopupModal } from './components/DiamondsOfferPopupModal.tsx';
@@ -215,6 +215,7 @@ function StudioStoreApp() {
   const [managedDownloads, setManagedDownloads] = useState<DownloadRecord[]>(() =>
     loadDownloadHistory()
   );
+  const [installStates, setInstallStates] = useState<Record<string, PlayInstallState>>({});
   const [highlightedDownloadId, setHighlightedDownloadId] = useState<string | null>(null);
   const folderHandleRef = useRef<FileSystemDirectoryHandle | null>(null);
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -1035,6 +1036,10 @@ function StudioStoreApp() {
     pausedIdsRef.current.delete(record.id);
 
     setManagedDownloads((prev) => [record, ...prev]);
+    setInstallStates((prev) => ({
+      ...prev,
+      [app.id]: { phase: 'downloading', progress: 0 },
+    }));
     if (settings.downloadNotifications) {
       showToast(`Downloading ${record.fileName}…`);
     }
@@ -1050,6 +1055,12 @@ function StudioStoreApp() {
           setManagedDownloads((prev) =>
             prev.map((item) => (item.id === record.id ? { ...item, ...patch } : item))
           );
+          if (typeof patch.progress === 'number') {
+            setInstallStates((prev) => ({
+              ...prev,
+              [app.id]: { phase: 'downloading', progress: patch.progress ?? 0 },
+            }));
+          }
         },
       });
 
@@ -1077,12 +1088,29 @@ function StudioStoreApp() {
         )
       );
 
+      // Play-Store-style transition: downloading -> installing -> installed checkmark
+      setInstallStates((prev) => ({
+        ...prev,
+        [app.id]: { phase: 'installing', progress: 100 },
+      }));
+      window.setTimeout(() => {
+        setInstallStates((prev) => ({
+          ...prev,
+          [app.id]: { phase: 'installed', progress: 100 },
+        }));
+      }, 950);
+      window.setTimeout(() => {
+        setInstallStates((prev) => {
+          if (prev[app.id]?.phase !== 'installed') return prev;
+          const next = { ...prev };
+          delete next[app.id];
+          return next;
+        });
+      }, 4200);
+
       setHighlightedDownloadId(record.id);
-      setSelectedApp(null);
-      setActiveSection('downloads');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
       if (settings.downloadNotifications) {
-        showToast(`${app.title} download complete.`);
+        showToast(`${app.title} installed and ready.`);
       }
       handleRecordDownload(app, record.version);
     } catch (err) {
@@ -1094,6 +1122,11 @@ function StudioStoreApp() {
               : item
           )
         );
+        setInstallStates((prev) => {
+          const next = { ...prev };
+          delete next[app.id];
+          return next;
+        });
         showToast(`Cancelled ${app.title} download.`);
       } else {
         const message = err instanceof Error ? err.message : t.downloadFailed;
@@ -1104,6 +1137,10 @@ function StudioStoreApp() {
               : item
           )
         );
+        setInstallStates((prev) => ({
+          ...prev,
+          [app.id]: { phase: 'failed', progress: 0, message },
+        }));
         showToast(message);
       }
     } finally {
@@ -1426,6 +1463,14 @@ function StudioStoreApp() {
       if (!detail || !detail.packageName) return;
       const pkg = detail.packageName.toLowerCase();
       const pct = typeof detail.progress === 'number' ? detail.progress : 0;
+      const phase = detail.phase === 'installing' ? 'installing' : 'downloading';
+      const matchedApp = publicApps.find((a) => getAppPackageName(a).toLowerCase() === pkg);
+      if (matchedApp) {
+        setInstallStates((prev) => ({
+          ...prev,
+          [matchedApp.id]: { phase, progress: pct },
+        }));
+      }
       setManagedDownloads((prev) =>
         prev.map((item) =>
           (item.packageName || '').toLowerCase() === pkg &&
@@ -1444,9 +1489,24 @@ function StudioStoreApp() {
       const detail = (event as CustomEvent<{ packageName?: string; success?: boolean; message?: string }>).detail;
       if (!detail) return;
       const pkg = (detail.packageName || '').toLowerCase();
+      const matchedApp = publicApps.find((a) => getAppPackageName(a).toLowerCase() === pkg);
       if (detail.success) {
         if (pkg) {
           setNativeInstalledMap((prev) => ({ ...prev, [pkg]: true }));
+        }
+        if (matchedApp) {
+          setInstallStates((prev) => ({
+            ...prev,
+            [matchedApp.id]: { phase: 'installed', progress: 100 },
+          }));
+          window.setTimeout(() => {
+            setInstallStates((prev) => {
+              if (prev[matchedApp.id]?.phase !== 'installed') return prev;
+              const next = { ...prev };
+              delete next[matchedApp.id];
+              return next;
+            });
+          }, 4200);
         }
         setManagedDownloads((prev) =>
           prev.map((item) =>
@@ -1464,6 +1524,12 @@ function StudioStoreApp() {
         }
         showToast(detail.message || 'App installed and updated successfully!');
       } else {
+        if (matchedApp) {
+          setInstallStates((prev) => ({
+            ...prev,
+            [matchedApp.id]: { phase: 'failed', progress: 0, message: detail.message },
+          }));
+        }
         setManagedDownloads((prev) =>
           prev.map((item) =>
             pkg && (item.packageName || '').toLowerCase() === pkg && item.status === 'downloading'
@@ -1624,8 +1690,6 @@ function StudioStoreApp() {
             onOpenStoreVersion={() => setVersionOpen(true)}
             onOpenDeveloperPortal={() => handleSelectSection('developer')}
           />
-        ) : activeSection === 'hardware' ? (
-          <NativeHardwareHub onNotify={showToast} />
         ) : activeSection === 'developer' ? (
           user ? (
             <div className="max-w-5xl px-4 sm:px-6 lg:px-8 py-6">
@@ -2069,6 +2133,7 @@ function StudioStoreApp() {
           allApps={publicApps}
           onClose={() => setSelectedApp(null)}
           onDownload={(app) => void handleUnlockOrDownload(app)}
+          onCancelDownload={(record) => handleCancelDownload(record.id)}
           activeDownload={
             managedDownloads.find(
               (d) =>
@@ -2076,6 +2141,7 @@ function StudioStoreApp() {
                 (d.status === 'downloading' || d.status === 'paused')
             ) || null
           }
+          installState={installStates[selectedApp.id] || null}
           isBookmarked={bookmarks.some((b) => b.appId === selectedApp.id)}
           onToggleBookmark={handleToggleBookmark}
           deviceMatch={deviceEvaluation.byAppId[selectedApp.id]}

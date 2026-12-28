@@ -2,6 +2,9 @@ import { useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Copy,
+  ExternalLink,
+  FolderGit2,
   ImagePlus,
   ShieldCheck,
   Trash2,
@@ -107,7 +110,10 @@ export function AdminAppForm({
   const [diamondPrice, setDiamondPrice] = useState(Math.max(0, Math.floor(initialApp?.diamondPrice || 0)));
   const [platforms, setPlatforms] = useState<Platform[]>(initialApp?.platforms || ['Android']);
   const [downloadUrl, setDownloadUrl] = useState(initialApp?.downloadUrl || '');
-  const [githubRepoUrl, setGithubRepoUrl] = useState(initialApp?.githubRepoUrl || '');
+  const [githubRepoUrl, setGithubRepoUrl] = useState(
+    initialApp?.githubRepoUrl || 'https://github.com/kmdevlopepr/StudioStore'
+  );
+  const [copiedGithubPath, setCopiedGithubPath] = useState(false);
   const [coverPreset, setCoverPreset] = useState(initialApp?.coverPreset || COVER_PRESETS[0].id);
   const [coverUrl, setCoverUrl] = useState(initialApp?.coverUrl ?? COVER_PRESETS[0].url);
   const [featuredBgUrl, setFeaturedBgUrl] = useState(initialApp?.featuredBgUrl || '');
@@ -950,40 +956,103 @@ export function AdminAppForm({
           </div>
         </div>
 
-        {/* URLs */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label htmlFor="app-download-url" className={labelClass}>
-              APK Download URL (GitHub Release / HTTPS)
-            </label>
-            <input
-              id="app-download-url"
-              type="text"
-              inputMode="url"
-              maxLength={FIELD_LIMITS.urlMax}
-              value={downloadUrl}
-              onChange={(e) => setDownloadUrl(e.target.value)}
-              placeholder="https://github.com/user/repo/releases/download/v1.0/app.apk"
-              className={`${inputClass} font-mono text-xs`}
-            />
-          </div>
+        {/* GitHub Folder APK Hosting */}
+        {(() => {
+          const safeAppFolder = (id.trim() || slugifyAppId(title) || 'my-app').replace(/[^a-zA-Z0-9._-]/g, '-');
+          const safeApkFile = (fileName.trim() || 'app-release.apk').replace(/[^a-zA-Z0-9._-]/g, '-');
+          const repoMatch = (githubRepoUrl.trim() || 'https://github.com/kmdevlopepr/StudioStore').match(
+            /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git|\/)?$/i
+          );
+          const owner = repoMatch ? repoMatch[1] : 'kmdevlopepr';
+          const repo = repoMatch ? repoMatch[2] : 'StudioStore';
+          const folderPath = `apks/${safeAppFolder}/${safeApkFile}`;
+          const rawHttpsUrl = `https://raw.githubusercontent.com/${owner}/${repo}/main/${folderPath}`;
+          const uploadFolderUrl = `https://github.com/${owner}/${repo}/upload/main/apks`;
 
-          <div>
-            <label htmlFor="app-repo-url" className={labelClass}>
-              GitHub repository URL
-            </label>
-            <input
-              id="app-repo-url"
-              type="text"
-              inputMode="url"
-              maxLength={FIELD_LIMITS.urlMax}
-              value={githubRepoUrl}
-              onChange={(e) => setGithubRepoUrl(e.target.value)}
-              placeholder="https://github.com/user/repo"
-              className={`${inputClass} font-mono text-xs`}
-            />
-          </div>
-        </div>
+          return (
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-[#F7F8FA] dark:bg-[#15181F] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#111318] dark:text-white">
+                    <FolderGit2 className="w-4 h-4 text-[#D91E18]" />
+                    <span>Host APK in GitHub folder</span>
+                  </div>
+                  <a
+                    href={uploadFolderUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D91E18] dark:text-[#FF8A85] hover:underline"
+                  >
+                    Open GitHub folder
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-600 dark:text-zinc-400">
+                  Place your APK inside <code className="font-mono font-semibold text-slate-900 dark:text-zinc-200">{folderPath}</code> on the <code className="font-mono">main</code> branch. Studio Store serves it directly over HTTPS for installs and updates.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGithubRepoUrl(`https://github.com/${owner}/${repo}`);
+                      setDownloadUrl(rawHttpsUrl);
+                    }}
+                    className="min-h-[34px] px-3.5 rounded-full bg-[#D91E18] hover:bg-[#B81D18] text-white text-xs font-semibold transition-colors"
+                  >
+                    Use GitHub folder URL
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(folderPath).then(() => {
+                        setCopiedGithubPath(true);
+                        window.setTimeout(() => setCopiedGithubPath(false), 1800);
+                      }).catch(() => {});
+                    }}
+                    className="min-h-[34px] px-3.5 rounded-full border border-slate-300 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    {copiedGithubPath ? 'Copied path' : 'Copy folder path'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="app-download-url" className={labelClass}>
+                    APK Download URL (GitHub folder / Release HTTPS)
+                  </label>
+                  <input
+                    id="app-download-url"
+                    type="text"
+                    inputMode="url"
+                    maxLength={FIELD_LIMITS.urlMax}
+                    value={downloadUrl}
+                    onChange={(e) => setDownloadUrl(e.target.value)}
+                    placeholder={rawHttpsUrl}
+                    className={`${inputClass} font-mono text-xs`}
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="app-repo-url" className={labelClass}>
+                    GitHub repository URL
+                  </label>
+                  <input
+                    id="app-repo-url"
+                    type="text"
+                    inputMode="url"
+                    maxLength={FIELD_LIMITS.urlMax}
+                    value={githubRepoUrl}
+                    onChange={(e) => setGithubRepoUrl(e.target.value)}
+                    placeholder="https://github.com/kmdevlopepr/StudioStore"
+                    className={`${inputClass} font-mono text-xs`}
+                  />
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* SHA-256 */}
         <div>

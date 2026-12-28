@@ -12,13 +12,19 @@ import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.URLUtil
 import android.webkit.WebSettings
+import android.app.Activity
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.WebViewListener
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes
+import com.google.android.gms.common.api.ApiException
 
 class MainActivity : BridgeActivity() {
 
@@ -28,6 +34,102 @@ class MainActivity : BridgeActivity() {
     private var installReceiverRegistered = false
     private val refreshHandler = Handler(Looper.getMainLooper())
     private val stopRefreshRunnable = Runnable { swipeRefreshLayout?.isRefreshing = false }
+
+    private val googleSignInLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_CANCELED && result.data == null) {
+            storeBridge?.dispatchGoogleAuthResult(
+                idToken = null,
+                email = null,
+                displayName = null,
+                photoUrl = null,
+                error = "Google Sign-In was cancelled."
+            )
+            return@registerForActivityResult
+        }
+        try {
+            val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
+            val account = task.getResult(ApiException::class.java)
+            val idToken = account.idToken
+            if (idToken.isNullOrBlank()) {
+                storeBridge?.dispatchGoogleAuthResult(
+                    idToken = null,
+                    email = account.email,
+                    displayName = account.displayName,
+                    photoUrl = account.photoUrl?.toString(),
+                    error = "Google Sign-In succeeded but returned no ID token. Verify the web OAuth client ID and SHA-1 fingerprint in Firebase Console."
+                )
+            } else {
+                storeBridge?.dispatchGoogleAuthResult(
+                    idToken = idToken,
+                    email = account.email,
+                    displayName = account.displayName,
+                    photoUrl = account.photoUrl?.toString(),
+                    error = null
+                )
+            }
+        } catch (e: ApiException) {
+            val friendly = when (e.statusCode) {
+                GoogleSignInStatusCodes.SIGN_IN_CANCELLED ->
+                    "Google Sign-In was cancelled."
+                GoogleSignInStatusCodes.DEVELOPER_ERROR ->
+                    "Google Sign-In needs this APK's SHA-1 fingerprint registered under com.kmstudio.store in Firebase Console (code 10)."
+                GoogleSignInStatusCodes.NETWORK_ERROR ->
+                    "Network error during Google Sign-In. Check your connection and try again."
+                else ->
+                    "Google Sign-In failed (code ${e.statusCode})."
+            }
+            storeBridge?.dispatchGoogleAuthResult(
+                idToken = null,
+                email = null,
+                displayName = null,
+                photoUrl = null,
+                error = friendly
+            )
+        } catch (t: Throwable) {
+            storeBridge?.dispatchGoogleAuthResult(
+                idToken = null,
+                email = null,
+                displayName = null,
+                photoUrl = null,
+                error = t.message?.take(140) ?: "Google Sign-In failed."
+            )
+        }
+    }
+
+    private fun launchGoogleSignIn(webClientId: String) {
+        val cleanClientId = webClientId.trim()
+        if (cleanClientId.isEmpty()) {
+            storeBridge?.dispatchGoogleAuthResult(
+                idToken = null,
+                email = null,
+                displayName = null,
+                photoUrl = null,
+                error = "Missing Google OAuth web client ID."
+            )
+            return
+        }
+        try {
+            val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                .requestIdToken(cleanClientId)
+                .requestEmail()
+                .build()
+            val client = GoogleSignIn.getClient(this, gso)
+            // Clear cached account so the user can always pick an account cleanly
+            client.signOut().addOnCompleteListener {
+                googleSignInLauncher.launch(client.signInIntent)
+            }
+        } catch (t: Throwable) {
+            storeBridge?.dispatchGoogleAuthResult(
+                idToken = null,
+                email = null,
+                displayName = null,
+                photoUrl = null,
+                error = t.message?.take(140) ?: "Could not start Google Sign-In."
+            )
+        }
+    }
 
     private val downloadCompleteReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -104,6 +206,9 @@ class MainActivity : BridgeActivity() {
             onSetRefreshing = { refreshing ->
                 refreshHandler.removeCallbacks(stopRefreshRunnable)
                 swipeRefreshLayout?.isRefreshing = refreshing
+            },
+            onLaunchGoogleSignIn = { webClientId ->
+                launchGoogleSignIn(webClientId)
             },
         )
         storeBridge = nativeBridge

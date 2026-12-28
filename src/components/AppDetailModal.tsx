@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Flag,
   Gem,
+  Loader2,
   Pencil,
   RefreshCw,
   ShieldCheck,
@@ -42,6 +43,11 @@ import { getReadableErrorMessage } from '../utils/errors.ts';
 import { SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
 import { formatDownloads, M3Badge } from './StoreIcons.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
+import {
+  PlayIconProgressRing,
+  PlayStatusStrip,
+  type PlayInstallState,
+} from './PlayInstallProgress.tsx';
 import { isSafeGithubUrl } from '../utils/sqlExport.ts';
 import { getAppPackageName, type DeviceUpdateMatch } from '../utils/deviceUpdates.ts';
 import { evaluateAppAvailability } from '../utils/countryAvailability.ts';
@@ -53,7 +59,9 @@ interface AppDetailModalProps {
   allApps: StoreApp[];
   onClose: () => void;
   onDownload: (app: StoreApp) => void;
+  onCancelDownload?: (record: DownloadRecord) => void;
   activeDownload?: DownloadRecord | null;
+  installState?: PlayInstallState | null;
   isBookmarked: boolean;
   onToggleBookmark: (app: StoreApp) => void;
   deviceMatch?: DeviceUpdateMatch;
@@ -74,7 +82,9 @@ export function AppDetailModal({
   allApps,
   onClose,
   onDownload,
+  onCancelDownload,
   activeDownload,
+  installState,
   isBookmarked,
   onToggleBookmark,
   deviceMatch,
@@ -341,6 +351,14 @@ export function AppDetailModal({
 
   const isDownloading =
     activeDownload?.status === 'downloading' || activeDownload?.status === 'paused';
+  const effectiveInstallState: PlayInstallState = installState && installState.phase !== 'idle'
+    ? installState
+    : isDownloading
+    ? { phase: 'downloading', progress: activeDownload?.progress ?? 0 }
+    : { phase: 'idle', progress: 0 };
+  const isInstalling = effectiveInstallState.phase === 'installing';
+  const isJustInstalled = effectiveInstallState.phase === 'installed';
+  const isBusyInstall = effectiveInstallState.phase === 'downloading' || isInstalling;
 
   return (
     <div
@@ -401,13 +419,19 @@ export function AppDetailModal({
       <main className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6 lg:px-8 pb-16">
         {/* Hero Header */}
         <section className="flex flex-col gap-5 sm:flex-row sm:items-start">
-          <AppIconTile
-            title={app.title}
-            category={app.category}
-            coverUrl={app.coverUrl}
-            coverPreset={app.coverPreset}
-            sizeClass="w-20 h-20 sm:w-24 sm:h-24"
-          />
+          <PlayIconProgressRing
+            phase={effectiveInstallState.phase}
+            progress={effectiveInstallState.progress}
+            isUpdate={hasUpdate}
+          >
+            <AppIconTile
+              title={app.title}
+              category={app.category}
+              coverUrl={app.coverUrl}
+              coverPreset={app.coverPreset}
+              sizeClass="w-20 h-20 sm:w-24 sm:h-24"
+            />
+          </PlayIconProgressRing>
 
           <div className="min-w-0 flex-1">
             <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--md-on-surface)] sm:text-3xl">
@@ -457,13 +481,55 @@ export function AppDetailModal({
                 >
                   {availability.badge}
                 </button>
-              ) : isInstalledOnDevice && !hasUpdate && onOpenNativeApp ? (
+              ) : isInstalling ? (
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex h-11 min-w-[160px] cursor-wait items-center justify-center gap-2 rounded-full bg-emerald-600/90 px-6 text-sm font-semibold text-white"
+                >
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  {hasUpdate ? 'Updating…' : 'Installing…'}
+                </button>
+              ) : effectiveInstallState.phase === 'downloading' ? (
+                <div className="inline-flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled
+                    className={`inline-flex h-11 min-w-[150px] items-center justify-center gap-2 rounded-full px-6 text-sm font-semibold text-white tabular-nums ${
+                      hasUpdate ? 'bg-[#00658E]' : 'bg-[#D91E18]'
+                    }`}
+                  >
+                    {Math.round(effectiveInstallState.progress)}%
+                  </button>
+                  {activeDownload && onCancelDownload && (
+                    <button
+                      type="button"
+                      onClick={() => onCancelDownload(activeDownload)}
+                      className="inline-flex h-11 items-center justify-center rounded-full border border-[var(--md-outline-variant)]/60 px-5 text-sm font-semibold text-[var(--md-on-surface)] transition hover:bg-[var(--md-surface-container-high)]"
+                    >
+                      {t.cancel}
+                    </button>
+                  )}
+                </div>
+              ) : (isInstalledOnDevice || isJustInstalled) && !hasUpdate && onOpenNativeApp ? (
                 <button
                   type="button"
                   onClick={() => onOpenNativeApp(app)}
-                  className="inline-flex h-11 min-w-[140px] items-center justify-center gap-2 rounded-full bg-emerald-600 px-6 text-sm font-semibold text-white transition hover:bg-emerald-700"
+                  className={`inline-flex h-11 min-w-[140px] items-center justify-center gap-2 rounded-full bg-emerald-600 px-6 text-sm font-semibold text-white transition hover:bg-emerald-700 ${
+                    isJustInstalled ? 'animate-play-check-pop' : ''
+                  }`}
                 >
+                  {isJustInstalled && <Check className="h-4 w-4" strokeWidth={2.8} />}
                   {t.open}
+                </button>
+              ) : isJustInstalled ? (
+                <button
+                  type="button"
+                  onClick={() => onDownload(app)}
+                  className="inline-flex h-11 min-w-[150px] items-center justify-center gap-2 rounded-full bg-emerald-600 px-6 text-sm font-semibold text-white transition hover:bg-emerald-700 animate-play-check-pop"
+                >
+                  <Check className="h-4 w-4" strokeWidth={2.8} />
+                  {t.latest}
                 </button>
               ) : requiresDiamondUnlock ? (
                 <button
@@ -480,9 +546,7 @@ export function AppDetailModal({
                   onClick={() => onDownload(app)}
                   className="inline-flex h-11 min-w-[150px] items-center justify-center gap-2 rounded-full bg-[#D91E18] px-6 text-sm font-semibold text-white transition hover:bg-[#B81D18] active:scale-[0.98]"
                 >
-                  {isDownloading ? (
-                    <span>Downloading {activeDownload?.progress ?? 0}%</span>
-                  ) : hasUpdate ? (
+                  {hasUpdate ? (
                     <>
                       <RefreshCw className="h-4 w-4" />
                       {t.update}
@@ -501,7 +565,7 @@ export function AppDetailModal({
                 </button>
               )}
 
-              {app.githubRepoUrl && isSafeGithubUrl(app.githubRepoUrl) && (
+              {app.githubRepoUrl && isSafeGithubUrl(app.githubRepoUrl) && !isBusyInstall && (
                 <a
                   href={app.githubRepoUrl}
                   target="_blank"
@@ -513,7 +577,7 @@ export function AppDetailModal({
                 </a>
               )}
 
-              {availability.available && diamondPrice === 0 && !hasEarnedDiamonds && (
+              {availability.available && diamondPrice === 0 && !hasEarnedDiamonds && !isBusyInstall && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#FCE8E6] px-3 py-1.5 text-xs font-semibold text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A85]">
                   <Gem className="h-3.5 w-3.5" />+{DIAMONDS_PER_DOWNLOAD}
                 </span>
@@ -526,16 +590,11 @@ export function AppDetailModal({
               </p>
             )}
 
-            {isDownloading && activeDownload && (
-              <div className="mt-3 max-w-sm">
-                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
-                  <div
-                    className="h-full rounded-full bg-[#D91E18] transition-all duration-200"
-                    style={{ width: `${Math.max(4, activeDownload.progress)}%` }}
-                  />
-                </div>
-              </div>
-            )}
+            <PlayStatusStrip
+              state={effectiveInstallState}
+              isUpdate={hasUpdate}
+              fileSize={app.fileSize}
+            />
           </div>
         </section>
 

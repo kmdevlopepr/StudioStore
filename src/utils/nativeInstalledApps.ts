@@ -14,6 +14,7 @@ export interface BuildShelfNativeBridge {
   hasNativeRefresh?: () => boolean;
   setKeepScreenOn?: (enabled: boolean) => void;
   getAppVersion?: () => string;
+  signInWithGoogle?: (webClientId: string) => void;
 }
 
 declare global {
@@ -27,6 +28,7 @@ export const NATIVE_INSTALLED_APPS_EVENT = 'buildshelf:installed-apps';
 export const NATIVE_INSTALL_PROGRESS_EVENT = 'studiostore:install-progress';
 export const NATIVE_INSTALL_COMPLETE_EVENT = 'studiostore:install-complete';
 export const NATIVE_REFRESH_EVENT = 'studiostore:native-refresh';
+export const NATIVE_GOOGLE_AUTH_RESULT_EVENT = 'studiostore:google-auth-result';
 
 function getNativeBridge(): BuildShelfNativeBridge | undefined {
   if (typeof window === 'undefined') return undefined;
@@ -338,4 +340,55 @@ export function hasNativeSwipeRefresh(): boolean {
   return Boolean(bridge && typeof bridge.hasNativeRefresh === 'function' && bridge.hasNativeRefresh());
 }
 
+export interface NativeGoogleAuthResult {
+  idToken?: string;
+  email?: string;
+  displayName?: string;
+  photoUrl?: string;
+  error?: string;
+}
 
+/** True when the Android shell exposes native Google Sign-In (Play Services Auth). */
+export function hasNativeGoogleSignIn(): boolean {
+  const bridge = getNativeBridge();
+  return Boolean(bridge && typeof bridge.signInWithGoogle === 'function');
+}
+
+/** Launch native Google Sign-In picker in the Android APK and await the ID token result. */
+export function requestNativeGoogleSignIn(
+  webClientId: string,
+  timeoutMs = 90000
+): Promise<NativeGoogleAuthResult> {
+  return new Promise((resolve) => {
+    const bridge = getNativeBridge();
+    if (!bridge || typeof bridge.signInWithGoogle !== 'function') {
+      resolve({ error: 'Native Google Sign-In bridge is unavailable in this APK build.' });
+      return;
+    }
+    let settled = false;
+    const cleanup = () => {
+      window.removeEventListener(NATIVE_GOOGLE_AUTH_RESULT_EVENT, handleEvent as EventListener);
+      window.clearTimeout(timer);
+    };
+    const finish = (result: NativeGoogleAuthResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+    const handleEvent = (event: Event) => {
+      const detail = (event as CustomEvent<NativeGoogleAuthResult | undefined>).detail;
+      finish(detail || { error: 'No Google Sign-In result received.' });
+    };
+    const timer = window.setTimeout(() => {
+      finish({ error: 'Google Sign-In timed out. Please try again.' });
+    }, timeoutMs);
+
+    window.addEventListener(NATIVE_GOOGLE_AUTH_RESULT_EVENT, handleEvent as EventListener);
+    try {
+      bridge.signInWithGoogle(webClientId);
+    } catch {
+      finish({ error: 'Could not launch Android Google Sign-In picker.' });
+    }
+  });
+}
