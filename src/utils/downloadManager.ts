@@ -1,5 +1,6 @@
 import type { DownloadRecord, StoreApp } from '../types.ts';
 import { buildReleaseManifestText, isSafeDownloadUrl } from './sqlExport.ts';
+import { downloadNativeFile, saveNativeBlob } from './nativeInstalledApps.ts';
 
 const DOWNLOADS_KEY = 'buildshelf-downloads-history-v2';
 const MAX_HISTORY_ITEMS = 80;
@@ -122,6 +123,9 @@ export async function pickDownloadFolder(): Promise<DirectoryPickResult | null> 
 
 export function triggerBrowserSave(blob: Blob, fileName: string): string {
   const url = URL.createObjectURL(blob);
+  if (saveNativeBlob(blob, fileName)) {
+    return url;
+  }
   const a = document.createElement('a');
   a.href = url;
   a.download = fileName;
@@ -216,6 +220,29 @@ export async function runManagedTransfer(options: {
     return { blob, objectUrl, fileName: record.fileName, totalBytes: total, savedToFolder };
   }
 
+  // Inside the native Android APK shell, delegate HTTPS APK transfers directly to
+  // DownloadManager so background downloads, notifications, and FileProvider install work reliably.
+  if (
+    record.isApk &&
+    /^https:\/\//i.test(record.downloadUrl) &&
+    downloadNativeFile(record.downloadUrl, record.fileName, record.appTitle)
+  ) {
+    const total = record.totalBytes || 0;
+    onProgress({
+      downloadedBytes: total,
+      totalBytes: total,
+      progress: 100,
+      etaSeconds: 0,
+    });
+    return {
+      blob: new Blob([], { type: 'application/vnd.android.package-archive' }),
+      objectUrl: record.downloadUrl,
+      fileName: record.fileName,
+      totalBytes: total,
+      savedToFolder: true,
+    };
+  }
+
   const startTs = performance.now();
   try {
     const response = await fetch(record.downloadUrl, { signal, mode: 'cors' });
@@ -305,17 +332,24 @@ export async function runManagedTransfer(options: {
     };
   } catch (err) {
     if ((err as DOMException)?.name === 'AbortError') throw err;
-    // CORS fallback: open direct browser download link if cross-origin stream is blocked
+    // CORS fallback: hand off to native DownloadManager or direct browser download link
     const isCorsOrNetwork = err instanceof TypeError;
     if (isCorsOrNetwork) {
-      const a = document.createElement('a');
-      a.href = record.downloadUrl;
-      a.download = record.fileName;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      const handledNatively = downloadNativeFile(
+        record.downloadUrl,
+        record.fileName,
+        record.appTitle
+      );
+      if (!handledNatively) {
+        const a = document.createElement('a');
+        a.href = record.downloadUrl;
+        a.download = record.fileName;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
       const total = record.totalBytes || 0;
       onProgress({
         downloadedBytes: total,
@@ -328,7 +362,7 @@ export async function runManagedTransfer(options: {
         objectUrl: record.downloadUrl,
         fileName: record.fileName,
         totalBytes: total,
-        savedToFolder: false,
+        savedToFolder: handledNatively,
       };
     }
     throw err;

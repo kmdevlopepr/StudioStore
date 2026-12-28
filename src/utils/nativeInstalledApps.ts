@@ -5,6 +5,10 @@ export interface BuildShelfNativeBridge {
   getInstalledVersions?: (packageNamesJson: string) => string;
   getInstalledVersion?: (packageName: string) => string;
   openApp?: (packageName: string) => boolean;
+  downloadFile?: (url: string, fileName: string, title: string) => boolean;
+  saveBase64File?: (base64Data: string, fileName: string, mimeType: string) => boolean;
+  setKeepScreenOn?: (enabled: boolean) => void;
+  getAppVersion?: () => string;
 }
 
 declare global {
@@ -198,3 +202,71 @@ export function requestNativeInstalledScan(packageNames: string[]): NativeScanRe
 export function requestNativeInstalledApps(packageNames: string[]): InstalledAppsMap {
   return requestNativeInstalledScan(packageNames).installed;
 }
+
+/** True when running inside the native Android APK shell with DownloadManager support. */
+export function hasNativeDownloader(): boolean {
+  const bridge = getNativeBridge();
+  return Boolean(bridge && typeof bridge.downloadFile === 'function');
+}
+
+/** Hand an HTTPS download (e.g. an APK) to Android's native DownloadManager + installer. */
+export function downloadNativeFile(url: string, fileName: string, title?: string): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.downloadFile !== 'function') return false;
+  if (!/^https:\/\//i.test(url.trim())) return false;
+  try {
+    return Boolean(bridge.downloadFile(url.trim(), fileName, title || fileName));
+  } catch {
+    return false;
+  }
+}
+
+/** Save an in-memory Blob (SQLite backup, SQL export, manifest, etc.) to Android Downloads. */
+export function saveNativeBlob(blob: Blob, fileName: string): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.saveBase64File !== 'function') return false;
+  if (blob.size > 24 * 1024 * 1024) return false;
+  try {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result !== 'string') return;
+      try {
+        bridge.saveBase64File?.(
+          reader.result,
+          fileName,
+          blob.type || 'application/octet-stream'
+        );
+      } catch {
+        // Ignore bridge write errors
+      }
+    };
+    reader.readAsDataURL(blob);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Toggle Android FLAG_KEEP_SCREEN_ON during active background downloads. */
+export function setNativeKeepScreenOn(enabled: boolean): void {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.setKeepScreenOn !== 'function') return;
+  try {
+    bridge.setKeepScreenOn(Boolean(enabled));
+  } catch {
+    // Ignore bridge errors
+  }
+}
+
+/** Read the native APK versionName when running inside the Android wrapper. */
+export function getNativeAppVersion(): string | null {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.getAppVersion !== 'function') return null;
+  try {
+    const ver = bridge.getAppVersion()?.trim();
+    return ver && SAFE_VER_REGEX.test(ver) ? ver : null;
+  } catch {
+    return null;
+  }
+}
+

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { setNativeKeepScreenOn } from './nativeInstalledApps.ts';
 
 interface WakeLockSentinelLike {
   released: boolean;
@@ -44,8 +45,10 @@ export function useBackgroundKeepAlive(enabled: boolean, hasActiveTask: boolean)
     };
 
     if (enabled && hasActiveTask) {
+      setNativeKeepScreenOn(true);
       acquire();
     } else {
+      setNativeKeepScreenOn(false);
       release();
     }
 
@@ -59,6 +62,7 @@ export function useBackgroundKeepAlive(enabled: boolean, hasActiveTask: boolean)
     return () => {
       active = false;
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      setNativeKeepScreenOn(false);
       release();
     };
   }, [enabled, hasActiveTask]);
