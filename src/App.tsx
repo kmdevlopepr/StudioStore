@@ -110,6 +110,7 @@ import { StoreVersionModal } from './components/StoreVersionModal.tsx';
 import { DownloadsPage } from './components/DownloadsPage.tsx';
 import { SettingsPage } from './components/SettingsPage.tsx';
 import { DeveloperPortal } from './components/DeveloperPortal.tsx';
+import { NativeHardwareHub } from './components/NativeHardwareHub.tsx';
 import { NotificationsOffersPage } from './components/NotificationsOffersPage.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { DiamondsOfferPopupModal } from './components/DiamondsOfferPopupModal.tsx';
@@ -1491,6 +1492,8 @@ function StudioStoreApp() {
             onOpenStoreVersion={() => setVersionOpen(true)}
             onOpenDeveloperPortal={() => handleSelectSection('developer')}
           />
+        ) : activeSection === 'hardware' ? (
+          <NativeHardwareHub onNotify={showToast} />
         ) : activeSection === 'developer' ? (
           user ? (
             <div className="max-w-5xl px-4 sm:px-6 lg:px-8 py-6">

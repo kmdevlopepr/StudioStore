@@ -14,6 +14,7 @@ import {
   Search,
   Settings,
   Shield,
+  Smartphone,
   UserCircle2,
   Wrench,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ export type NavSection =
   | 'updates'
   | 'downloads'
   | 'offers'
+  | 'hardware'
   | 'settings'
   | 'developer'
   | 'admin';
@@ -124,6 +126,7 @@ export function Header({
     updates: t.updates,
     downloads: t.downloads,
     offers: t.notificationsAndOffers,
+    hardware: 'Android Hardware Hub',
     settings: t.settings,
     developer: t.developerPortal,
     admin: t.adminPanel,
@@ -136,6 +139,7 @@ export function Header({
     updates: t.updates,
     downloads: t.downloads,
     offers: t.notificationsAndOffers,
+    hardware: 'Hardware',
     settings: t.settings,
     developer: t.developer,
     admin: t.admin,
@@ -462,6 +466,21 @@ export function Header({
                       <Code2 className="w-4 h-4" strokeWidth={2.1} />
                     </span>
                     {t.developerPortal}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onSelectSection('hardware');
+                    }}
+                    className="w-full px-3.5 py-2.5 text-start text-sm font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)] flex items-center gap-3"
+                  >
+                    <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] flex items-center justify-center shrink-0">
+                      <Smartphone className="w-4 h-4" strokeWidth={2.1} />
+                    </span>
+                    Android Hardware Hub
                   </button>
 
                   <button

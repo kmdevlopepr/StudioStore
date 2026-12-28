@@ -258,7 +258,7 @@ export function AdminStudio({
   const handleClearDefaultApps = async () => {
     setClearingDefaults(true);
     try {
-      await deleteDefaultApps(storeConfig);
+      await deleteDefaultApps(storeConfig || DEFAULT_STORE_CONFIG);
       await onRefresh();
       onNotify('Cleared all default starter apps from the store catalog.');
     } catch (err) {
@@ -271,7 +271,7 @@ export function AdminStudio({
   const handleRestoreDefaultApps = async () => {
     setClearingDefaults(true);
     try {
-      await restoreDefaultApps(storeConfig);
+      await restoreDefaultApps(storeConfig || DEFAULT_STORE_CONFIG);
       await onRefresh();
       onNotify('Restored default starter apps to the store catalog.');
     } catch (err) {
@@ -785,7 +785,7 @@ export function AdminStudio({
                                   <button
                                     type="button"
                                     onClick={async () => {
-                                      await hideSingleDefaultApp(app.id, storeConfig);
+                                      await hideSingleDefaultApp(app.id, storeConfig || DEFAULT_STORE_CONFIG);
                                       await onRefresh();
                                       onNotify(`Deleted preview app "${app.title}".`);
                                     }}
@@ -887,6 +887,15 @@ export function AdminStudio({
               storeConfig={storeConfig || DEFAULT_STORE_CONFIG}
               onSaveConfig={(next) => onSaveStoreConfig?.(next)}
               onRefreshStore={onRefresh}
+              onNotify={onNotify}
+            />
+          )}
+
+          {tab === 'offers' && staffAccess.isFullAdmin && (
+            <AdminOffersAlertsTab
+              apps={apps}
+              storeConfig={storeConfig || DEFAULT_STORE_CONFIG}
+              onSaveConfig={(next) => onSaveStoreConfig?.(next)}
               onNotify={onNotify}
             />
           )}

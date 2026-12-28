@@ -997,6 +997,7 @@ export function AdminOffersAlertsTab({
       kind: 'offer',
       appId: firstEligible[0] || '',
       eligibleAppIds: firstEligible,
+      createdAt: new Date().toISOString(),
     };
     setOffers((prev) => [newOffer, ...prev]);
     onNotify('Added special offer draft. Customize details below and click Save & Broadcast.');
@@ -1023,6 +1024,7 @@ export function AdminOffersAlertsTab({
       kind: 'notification',
       appId: apps[0]?.id || '',
       eligibleAppIds: apps.slice(0, 2).map((a) => a.id),
+      createdAt: new Date().toISOString(),
     };
     setOffers((prev) => [newNotification, ...prev]);
     onNotify('Added store notification draft. Customize message below and click Save & Broadcast.');
@@ -1051,8 +1053,8 @@ export function AdminOffersAlertsTab({
     if (!file) return;
     setUploadingOfferId(offerId);
     try {
-      const dataUri = await compressUploadedFeaturedBackground(file);
-      updateOffer(offerId, { bannerUrl: dataUri });
+      const res = await compressUploadedFeaturedBackground(file);
+      updateOffer(offerId, { bannerUrl: res.dataUrl });
       onNotify('Banner uploaded.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not upload banner.');
