@@ -1,5 +1,6 @@
 import type { DownloadRecord, StoreApp } from '../types.ts';
 import { buildReleaseManifestText, isSafeDownloadUrl } from './sqlExport.ts';
+import { isGoogleDriveUrl, normalizeGoogleDriveDownloadUrl } from './googleDriveHost.ts';
 import {
   downloadNativeFile,
   installOrUpdateNativeApk,
@@ -140,15 +141,19 @@ export function triggerBrowserSave(blob: Blob, fileName: string): string {
   return url;
 }
 
-/** Convert GitHub webpage blob URLs to direct raw download URLs so APKs download cleanly. */
+/** Convert GitHub webpage blob URLs and Google Drive share URLs to direct download URLs. */
 export function normalizeApkDownloadUrl(rawUrl: string): string {
   const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
   const githubBlob = trimmed.match(
     /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/i
   );
   if (githubBlob) {
     const [, owner, repo, branch, path] = githubBlob;
     return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${path}`;
+  }
+  if (isGoogleDriveUrl(trimmed)) {
+    return normalizeGoogleDriveDownloadUrl(trimmed);
   }
   return trimmed;
 }
@@ -163,11 +168,14 @@ export function createManagedRecord(
   const fileName = hasRealUrl
     ? rawName || `${app.id}-${app.currentVersion}.apk`
     : `${app.id}-${app.currentVersion}-release-info.txt`;
+  const isDriveHost = isGoogleDriveUrl(normalizedUrl);
   const isApk =
     hasRealUrl &&
     (/\.apk(\?.*|#.*)?$/i.test(fileName) ||
       /\.apk(\?.*|#.*)?$/i.test(normalizedUrl) ||
-      /github\.com\/[^/]+\/[^/]+\/releases\/download\//i.test(normalizedUrl));
+      /github\.com\/[^/]+\/[^/]+\/releases\/download\//i.test(normalizedUrl) ||
+      (isDriveHost &&
+        (app.platforms.includes('Android') || !/\.(txt|zip|pdf|json|aab)$/i.test(fileName))));
   const estimatedBytes =
     app.fileSizeBytes > 0 ? app.fileSizeBytes : hasRealUrl ? 0 : 1280;
 
@@ -304,6 +312,10 @@ export async function runManagedTransfer(options: {
     const response = await fetch(record.downloadUrl, { signal, mode: 'cors' });
     if (!response.ok) {
       throw new Error(`Server returned HTTP ${response.status}.`);
+    }
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (record.isApk && contentType.includes('text/html')) {
+      throw new TypeError('Download link returned an HTML page; opening direct browser download.');
     }
     const contentLengthHeader = response.headers.get('content-length');
     const totalBytes =

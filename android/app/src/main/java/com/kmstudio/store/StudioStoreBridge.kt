@@ -494,6 +494,33 @@ class StudioStoreBridge(
         return true
     }
 
+    private fun isGoogleDriveHost(host: String?): Boolean {
+        val lower = host?.lowercase().orEmpty()
+        return lower == "drive.google.com" ||
+            lower == "drive.usercontent.google.com" ||
+            lower == "docs.google.com"
+    }
+
+    private fun extractGoogleDriveFileId(urlString: String): String? {
+        val uri = try {
+            Uri.parse(urlString)
+        } catch (_: Throwable) {
+            return null
+        }
+        if (!isGoogleDriveHost(uri.host)) return null
+        val path = uri.path.orEmpty()
+        if (Regex("/drive/(?:u/\\d+/)?folders/", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
+            return null
+        }
+        val pathMatch = Regex("/file/d/([a-zA-Z0-9_-]{10,})").find(path)
+        if (pathMatch != null) return pathMatch.groupValues[1]
+        val queryId = uri.getQueryParameter("id")
+        if (!queryId.isNullOrBlank() && Regex("^[a-zA-Z0-9_-]{10,}$").matches(queryId)) {
+            return queryId
+        }
+        return null
+    }
+
     private fun normalizeApkUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         val githubBlob = Regex("^https://github\\.com/([^/]+)/([^/]+)/blob/([^/]+)/(.+)$", RegexOption.IGNORE_CASE)
@@ -502,7 +529,48 @@ class StudioStoreBridge(
             val (owner, repo, branch, path) = match.destructured
             return "https://raw.githubusercontent.com/$owner/$repo/$branch/$path"
         }
+        val driveId = extractGoogleDriveFileId(trimmed)
+        if (driveId != null) {
+            return "https://drive.usercontent.google.com/download?id=${Uri.encode(driveId)}&export=download&confirm=t"
+        }
         return trimmed
+    }
+
+    private fun parseDriveConfirmUrl(html: String, originalUrl: String): String? {
+        val formMatch = Regex(
+            """<form[^>]*id=["']download-form["'][^>]*action=["']([^"']+)["'][^>]*>(.*?)</form>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        ).find(html)
+        if (formMatch != null) {
+            val actionUrl = formMatch.groupValues[1].replace("&amp;", "&")
+            val body = formMatch.groupValues[2]
+            val uriBuilder = Uri.parse(actionUrl).buildUpon()
+            val inputRegex = Regex(
+                """<input[^>]*name=["']([^"']+)["'][^>]*value=["']([^"']*)["'][^>]*>""",
+                RegexOption.IGNORE_CASE
+            )
+            var foundAny = false
+            for (input in inputRegex.findAll(body)) {
+                val name = input.groupValues[1]
+                val value = input.groupValues[2]
+                if (name.isNotBlank()) {
+                    uriBuilder.appendQueryParameter(name, value)
+                    foundAny = true
+                }
+            }
+            if (foundAny) {
+                return uriBuilder.build().toString()
+            }
+        }
+        val hrefMatch = Regex(
+            """href=["'](https://drive\.usercontent\.google\.com/download[^"']+|/uc\?export=download[^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html)
+        if (hrefMatch != null) {
+            val found = hrefMatch.groupValues[1].replace("&amp;", "&")
+            return URL(URL(originalUrl), found).toString()
+        }
+        return null
     }
 
     private fun streamApkIntoPackageInstaller(
@@ -514,18 +582,39 @@ class StudioStoreBridge(
         var session: PackageInstaller.Session? = null
         var connection: HttpURLConnection? = null
         var tempApkFile: File? = null
+        val cookieJar = mutableMapOf<String, String>()
         try {
             dispatchInstallProgress(targetPkg, 0, "downloading", appId)
-            connection = openHttpsConnectionWithRedirects(apkUrl, 6)
-            val responseCode = connection.responseCode
+            connection = openHttpsConnectionWithRedirects(apkUrl, 6, cookieJar)
+            var responseCode = connection.responseCode
             if (responseCode !in 200..299) {
                 throw IllegalStateException("Download server returned HTTP $responseCode.")
             }
 
-            val contentType = connection.contentType?.lowercase().orEmpty()
+            var contentType = connection.contentType?.lowercase().orEmpty()
+            if (contentType.contains("text/html") && isGoogleDriveHost(Uri.parse(connection.url.toString()).host)) {
+                val html = connection.inputStream.bufferedReader().use { reader ->
+                    val chars = CharArray(128 * 1024)
+                    val len = reader.read(chars)
+                    if (len > 0) String(chars, 0, len) else ""
+                }
+                connection.disconnect()
+                connection = null
+                val confirmedUrl = parseDriveConfirmUrl(html, apkUrl)
+                    ?: throw IllegalStateException(
+                        "Google Drive did not serve the APK binary. Make sure the file is shared as 'Anyone with the link'."
+                    )
+                connection = openHttpsConnectionWithRedirects(confirmedUrl, 6, cookieJar)
+                responseCode = connection.responseCode
+                if (responseCode !in 200..299) {
+                    throw IllegalStateException("Download server returned HTTP $responseCode.")
+                }
+                contentType = connection.contentType?.lowercase().orEmpty()
+            }
+
             if (contentType.contains("text/html") || contentType.contains("application/json")) {
                 throw IllegalStateException(
-                    "That download link returned a webpage instead of an APK file. Use a direct .apk URL (like raw.githubusercontent.com or GitHub Releases)."
+                    "That download link returned a webpage instead of an APK file. Make sure the Google Drive file or HTTPS URL points directly to a public .apk file."
                 )
             }
 
@@ -678,7 +767,26 @@ class StudioStoreBridge(
         }
     }
 
-    private fun openHttpsConnectionWithRedirects(startUrl: String, maxRedirects: Int): HttpURLConnection {
+    private fun collectResponseCookies(conn: HttpURLConnection, cookieJar: MutableMap<String, String>) {
+        val headers = conn.headerFields ?: return
+        for ((key, values) in headers) {
+            if (key != null && key.equals("Set-Cookie", ignoreCase = true)) {
+                for (raw in values) {
+                    val pair = raw.substringBefore(';').trim()
+                    val eqIdx = pair.indexOf('=')
+                    if (eqIdx > 0) {
+                        cookieJar[pair.substring(0, eqIdx).trim()] = pair.substring(eqIdx + 1).trim()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun openHttpsConnectionWithRedirects(
+        startUrl: String,
+        maxRedirects: Int,
+        cookieJar: MutableMap<String, String> = mutableMapOf(),
+    ): HttpURLConnection {
         var current = startUrl
         var redirects = 0
         while (true) {
@@ -692,7 +800,14 @@ class StudioStoreBridge(
                 readTimeout = 60_000
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/vnd.android.package-archive,application/octet-stream,*/*")
+                if (cookieJar.isNotEmpty()) {
+                    setRequestProperty(
+                        "Cookie",
+                        cookieJar.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                    )
+                }
             }
+            collectResponseCookies(conn, cookieJar)
             val code = conn.responseCode
             if (code in listOf(301, 302, 303, 307, 308)) {
                 val location = conn.getHeaderField("Location")
@@ -782,7 +897,8 @@ class StudioStoreBridge(
                 ?: "studio-store-download.bin"
         )
         val isApk = safeName.endsWith(".apk", ignoreCase = true) ||
-            mimeType.equals(APK_MIME_TYPE, ignoreCase = true)
+            mimeType.equals(APK_MIME_TYPE, ignoreCase = true) ||
+            isGoogleDriveHost(uri.host)
         val finalName = if (isApk && !safeName.endsWith(".apk", ignoreCase = true)) {
             "$safeName.apk"
         } else {

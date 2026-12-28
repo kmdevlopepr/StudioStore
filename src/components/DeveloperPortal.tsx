@@ -3,9 +3,11 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  CloudUpload,
   Code2,
   Flag,
   FolderPlus,
+  Loader2,
   Pencil,
   Send,
   Tag,
@@ -30,6 +32,11 @@ import {
   submitDeveloperProfile,
 } from '../services/storeService.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
+import { normalizeApkDownloadUrl } from '../utils/downloadManager.ts';
+import { uploadApkToGoogleDrive } from '../utils/googleDriveHost.ts';
+import { validateAndScanApkFile } from '../utils/apkValidator.ts';
+import { getApkFileAccept } from '../utils/mobileFilePicker.ts';
+import { formatBytes } from '../utils/sqlExport.ts';
 import { AdminAppForm } from './AdminAppForm.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
 
@@ -74,6 +81,12 @@ export function DeveloperPortal({
   const [relVersion, setRelVersion] = useState('');
   const [relNotes, setRelNotes] = useState('');
   const [relUrl, setRelUrl] = useState('');
+  const [relFileName, setRelFileName] = useState('');
+  const [relFileSize, setRelFileSize] = useState('');
+  const [relFileSizeBytes, setRelFileSizeBytes] = useState(0);
+  const [relSha256, setRelSha256] = useState('');
+  const [relUploadingDrive, setRelUploadingDrive] = useState(false);
+  const [relDriveProgress, setRelDriveProgress] = useState(0);
   const [relSaving, setRelSaving] = useState(false);
   const [relError, setRelError] = useState('');
 
@@ -158,11 +171,11 @@ export function DeveloperPortal({
           version: relVersion.trim(),
           releaseDate: new Date().toISOString().slice(0, 10),
           notes: relNotes.trim() || `Updated to v${relVersion.trim()}.`,
-          fileName: releaseApp.fileName,
-          fileSize: releaseApp.fileSize,
-          fileSizeBytes: releaseApp.fileSizeBytes,
-          downloadUrl: relUrl.trim() || releaseApp.downloadUrl,
-          sha256: releaseApp.sha256,
+          fileName: relFileName || releaseApp.fileName,
+          fileSize: relFileSize || releaseApp.fileSize,
+          fileSizeBytes: relFileSizeBytes || releaseApp.fileSizeBytes,
+          downloadUrl: normalizeApkDownloadUrl(relUrl.trim() || releaseApp.downloadUrl),
+          sha256: relSha256 || releaseApp.sha256,
         },
         user,
         { isStaffWrite: false }
@@ -488,6 +501,11 @@ export function DeveloperPortal({
                       setRelVersion('');
                       setRelNotes('');
                       setRelUrl(app.downloadUrl);
+                      setRelFileName(app.fileName);
+                      setRelFileSize(app.fileSize);
+                      setRelFileSizeBytes(app.fileSizeBytes);
+                      setRelSha256('');
+                      setRelDriveProgress(0);
                       setRelError('');
                     }}
                     className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:bg-white/10 dark:text-white"
@@ -576,12 +594,71 @@ export function DeveloperPortal({
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
-                Download URL (optional override)
+                Upload APK to Google Drive (optional)
+              </label>
+              <label
+                className={`relative overflow-hidden flex items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 dark:border-white/20 px-3 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer hover:border-[#D91E18] ${
+                  relUploadingDrive ? 'opacity-60 pointer-events-none' : ''
+                }`}
+              >
+                {relUploadingDrive ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin text-[#D91E18]" />
+                    <span>Uploading APK to Google Drive… {relDriveProgress}%</span>
+                  </>
+                ) : (
+                  <>
+                    <CloudUpload className="h-4 w-4 text-[#D91E18]" />
+                    <span>Select new .apk &amp; upload to Google Drive</span>
+                  </>
+                )}
+                <input
+                  type="file"
+                  accept={getApkFileAccept()}
+                  disabled={relUploadingDrive}
+                  onChange={async (ev) => {
+                    const file = ev.target.files?.[0];
+                    ev.target.value = '';
+                    if (!file || !releaseApp) return;
+                    setRelError('');
+                    setRelUploadingDrive(true);
+                    setRelDriveProgress(0);
+                    try {
+                      const scan = await validateAndScanApkFile(file, {
+                        expectedPackageName: releaseApp.packageName,
+                        previousSha256: releaseApp.sha256,
+                        previousVersion: releaseApp.currentVersion,
+                      });
+                      const uploaded = await uploadApkToGoogleDrive(file, {
+                        appId: releaseApp.id,
+                        onProgress: (pct) => setRelDriveProgress(pct),
+                      });
+                      setRelUrl(uploaded.downloadUrl);
+                      setRelFileName(uploaded.fileName);
+                      setRelFileSize(formatBytes(uploaded.sizeBytes));
+                      setRelFileSizeBytes(Math.floor(uploaded.sizeBytes));
+                      setRelSha256(scan.sha256);
+                      onNotify(`Uploaded ${uploaded.fileName} to Google Drive.`, 'success');
+                    } catch (err) {
+                      setRelError(
+                        getReadableErrorMessage(err, 'Could not upload APK to Google Drive.')
+                      );
+                    } finally {
+                      setRelUploadingDrive(false);
+                    }
+                  }}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                />
+              </label>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
+                Download URL (Google Drive / HTTPS)
               </label>
               <input
                 value={relUrl}
                 onChange={(e) => setRelUrl(e.target.value)}
-                placeholder="https://..."
+                placeholder="https://drive.google.com/file/d/.../view or https://..."
                 className="h-10 w-full rounded-xl border border-slate-300 bg-transparent px-3 font-mono text-xs text-slate-900 dark:border-white/20 dark:text-white"
               />
             </div>
@@ -606,7 +683,7 @@ export function DeveloperPortal({
               </button>
               <button
                 type="submit"
-                disabled={relSaving}
+                disabled={relSaving || relUploadingDrive}
                 className="h-10 rounded-full bg-[#D91E18] px-5 text-sm font-semibold text-white hover:bg-[#B81D18] disabled:opacity-60"
               >
                 {relSaving ? 'Saving…' : 'Push release'}

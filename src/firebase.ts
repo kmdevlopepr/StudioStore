@@ -33,7 +33,16 @@ try {
   firebaseAuth = getAuth(firebaseApp);
   const databaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
   firestoreDb = databaseId ? getFirestore(firebaseApp, databaseId) : getFirestore(firebaseApp);
-  getRedirectResult(firebaseAuth).catch(() => {});
+  getRedirectResult(firebaseAuth)
+    .then((result) => {
+      if (result) {
+        const cred = GoogleAuthProvider.credentialFromResult(result);
+        if (cred?.accessToken) {
+          cachedDriveAccessToken = cred.accessToken;
+        }
+      }
+    })
+    .catch(() => {});
 } catch (err) {
   console.warn('Firebase initialization deferred:', err);
 }
@@ -43,8 +52,32 @@ export const db = firestoreDb;
 export const googleOAuthClientId =
   (firebaseConfig as { oAuthClientId?: string }).oAuthClientId || '';
 
+export const SCOPES = ['https://www.googleapis.com/auth/drive.file'] as const;
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const googleDriveProvider = new GoogleAuthProvider();
+for (const scope of SCOPES) {
+  googleDriveProvider.addScope(scope);
+}
+googleDriveProvider.setCustomParameters({ prompt: 'consent select_account' });
+
+// In-memory cache ONLY (never stored in localStorage/sessionStorage per workspace security rules).
+let cachedDriveAccessToken: string | null = null;
+let isConnectingDrive = false;
+
+export function getDriveAccessToken(): string | null {
+  return cachedDriveAccessToken;
+}
+
+export function hasDriveAccessToken(): boolean {
+  return Boolean(cachedDriveAccessToken);
+}
+
+export function clearDriveAccessToken(): void {
+  cachedDriveAccessToken = null;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -209,15 +242,51 @@ export async function signInWithGoogle(): Promise<User> {
   }
 }
 
+export async function connectGoogleDrive(): Promise<{ user: User; accessToken: string }> {
+  if (!firebaseAuth) {
+    throw new Error(
+      'Google Drive upload is unavailable in this session. Paste a public Google Drive APK link instead.'
+    );
+  }
+  isConnectingDrive = true;
+  try {
+    const result = await signInWithPopup(firebaseAuth, googleDriveProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error(
+        'Google Drive did not return upload permission. Please allow Drive access in the pop-up or paste a shared Google Drive link.'
+      );
+    }
+    cachedDriveAccessToken = credential.accessToken;
+    return { user: result.user, accessToken: credential.accessToken };
+  } catch (err) {
+    if (isCapacitorAndroidShell()) {
+      throw new Error(
+        'Google Drive browser pop-up is unavailable inside the Android app shell. Upload from the web studio or paste a public Google Drive APK share link below.'
+      );
+    }
+    throw err;
+  } finally {
+    isConnectingDrive = false;
+  }
+}
+
 export async function signOutUser(): Promise<void> {
+  cachedDriveAccessToken = null;
   if (!firebaseAuth) return;
   await firebaseSignOut(firebaseAuth);
 }
 
 export function onFirebaseAuthChanged(callback: (user: User | null) => void): () => void {
   if (!firebaseAuth) {
+    cachedDriveAccessToken = null;
     callback(null);
     return () => {};
   }
-  return onAuthStateChanged(firebaseAuth, callback);
+  return onAuthStateChanged(firebaseAuth, (user) => {
+    if (!user && !isConnectingDrive) {
+      cachedDriveAccessToken = null;
+    }
+    callback(user);
+  });
 }

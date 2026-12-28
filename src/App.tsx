@@ -85,6 +85,7 @@ import {
   clearDownloadHistoryStorage,
   createManagedRecord,
   loadDownloadHistory,
+  normalizeApkDownloadUrl,
   pickDownloadFolder,
   runManagedTransfer,
   saveDownloadHistory,
@@ -923,7 +924,7 @@ function StudioStoreApp() {
           showToast(`+${DIAMONDS_PER_DOWNLOAD} ${t.diamonds} · ${app.title}`);
         })
         .catch(() => {});
-    } else if (!user) {
+    } else {
       const { state, awarded } = awardGuestDiamonds(app.id, app.title, ver);
       if (awarded) {
         setDiamonds(state.diamonds);
@@ -1359,7 +1360,7 @@ function StudioStoreApp() {
 
   const handleOpenDownloadedFile = useCallback(
     (record: DownloadRecord) => {
-      if (record.objectUrl) {
+      if (record.objectUrl && record.objectUrl.startsWith('blob:')) {
         const a = document.createElement('a');
         a.href = record.objectUrl;
         a.download = record.fileName;
@@ -1369,9 +1370,10 @@ function StudioStoreApp() {
         a.remove();
         return;
       }
-      if (record.downloadUrl && isSafeDownloadUrl(record.downloadUrl)) {
+      const normalizedUrl = normalizeApkDownloadUrl(record.downloadUrl || '');
+      if (normalizedUrl && isSafeDownloadUrl(normalizedUrl)) {
         const a = document.createElement('a');
-        a.href = record.downloadUrl;
+        a.href = normalizedUrl;
         a.target = '_blank';
         a.rel = 'noopener noreferrer';
         document.body.appendChild(a);
@@ -1386,7 +1388,7 @@ function StudioStoreApp() {
 
   const handleInstallDownloadedApk = useCallback(
     (record: DownloadRecord) => {
-      if (record.objectUrl) {
+      if (record.objectUrl && record.objectUrl.startsWith('blob:')) {
         const a = document.createElement('a');
         a.href = record.objectUrl;
         a.download = record.fileName;
@@ -1397,9 +1399,10 @@ function StudioStoreApp() {
         showToast('Open the downloaded APK from your Android notifications to install.');
         return;
       }
-      if (record.downloadUrl && isSafeDownloadUrl(record.downloadUrl)) {
+      const normalizedUrl = normalizeApkDownloadUrl(record.downloadUrl || '');
+      if (normalizedUrl && isSafeDownloadUrl(normalizedUrl)) {
         const a = document.createElement('a');
-        a.href = record.downloadUrl;
+        a.href = normalizedUrl;
         a.download = record.fileName;
         a.target = '_blank';
         a.rel = 'noopener noreferrer';

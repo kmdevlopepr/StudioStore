@@ -60,6 +60,7 @@ import {
   spendGuestDiamonds,
 } from '../utils/diamonds.ts';
 import { normalizeCountriesList } from '../utils/countryAvailability.ts';
+import { normalizeApkDownloadUrl } from '../utils/downloadManager.ts';
 import { signInWithGoogle, signOutUser } from '../firebase.ts';
 import {
   deleteCloudAdminEmail,
@@ -1372,7 +1373,7 @@ export async function saveApp(
     fileSizeBytes: Math.max(0, Math.floor(input.fileSizeBytes || 0)),
     license: sanitizeString(input.license, FIELD_LIMITS.licenseMax),
     platforms: cleanPlatforms,
-    downloadUrl: sanitizeString(input.downloadUrl, FIELD_LIMITS.urlMax),
+    downloadUrl: sanitizeString(normalizeApkDownloadUrl(input.downloadUrl), FIELD_LIMITS.urlMax),
     githubRepoUrl: sanitizeString(input.githubRepoUrl, FIELD_LIMITS.urlMax),
     coverUrl: sanitizeString(input.coverUrl, FIELD_LIMITS.coverDataUrlMax),
     coverPreset: sanitizeString(input.coverPreset || 'minimal-slate', 64),
@@ -1590,7 +1591,7 @@ export async function publishNewRelease(
     notes: sanitizeString(release.notes, FIELD_LIMITS.changelogMax),
     fileName: sanitizeString(release.fileName, FIELD_LIMITS.fileNameMax),
     fileSize: sanitizeString(release.fileSize, FIELD_LIMITS.fileSizeMax),
-    downloadUrl: sanitizeString(release.downloadUrl, FIELD_LIMITS.urlMax),
+    downloadUrl: sanitizeString(normalizeApkDownloadUrl(release.downloadUrl), FIELD_LIMITS.urlMax),
     sha256: sanitizeString(release.sha256, FIELD_LIMITS.sha256Max),
     ownerId: user.uid,
     createdAt: now,

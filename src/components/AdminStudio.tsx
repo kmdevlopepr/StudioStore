@@ -4,6 +4,7 @@ import {
   BarChart3,
   Bell,
   CheckCircle2,
+  CloudUpload,
   Code2,
   Database,
   Eye,
@@ -11,6 +12,7 @@ import {
   Flag,
   FolderPlus,
   LayoutGrid,
+  Loader2,
   Lock,
   Palette,
   Pencil,
@@ -59,6 +61,8 @@ import {
   updateAdminRole,
 } from '../services/storeService.ts';
 import { formatBytes } from '../utils/sqlExport.ts';
+import { normalizeApkDownloadUrl } from '../utils/downloadManager.ts';
+import { extractGoogleDriveFileId, uploadApkToGoogleDrive } from '../utils/googleDriveHost.ts';
 import { validateAndScanApkFile, type ApkScanReport } from '../utils/apkValidator.ts';
 import { getApkFileAccept } from '../utils/mobileFilePicker.ts';
 import { AdminAppForm } from './AdminAppForm.tsx';
@@ -155,6 +159,10 @@ export function AdminStudio({
   const [relError, setRelError] = useState('');
   const [relScanning, setRelScanning] = useState(false);
   const [relScanReport, setRelScanReport] = useState<ApkScanReport | null>(null);
+  const [relFile, setRelFile] = useState<File | null>(null);
+  const [relUploadingDrive, setRelUploadingDrive] = useState(false);
+  const [relDriveProgress, setRelDriveProgress] = useState(0);
+  const [relDriveInfo, setRelDriveInfo] = useState('');
 
   useEffect(() => {
     if (initialEditApp) {
@@ -225,6 +233,10 @@ export function AdminStudio({
     setRelNotes('');
     setRelError('');
     setRelScanReport(null);
+    setRelFile(null);
+    setRelUploadingDrive(false);
+    setRelDriveProgress(0);
+    setRelDriveInfo('');
   };
 
   if (!staffAccess.isStaff) {
@@ -329,7 +341,9 @@ export function AdminStudio({
     const file = e.target.files?.[0];
     if (!file) return;
     setRelError('');
+    setRelDriveInfo('');
     setRelScanReport(null);
+    setRelFile(file);
     setRelFileName(file.name);
     setRelFileSize(formatBytes(file.size));
     setRelFileSizeBytes(Math.floor(file.size));
@@ -350,6 +364,29 @@ export function AdminStudio({
     }
   };
 
+  const handleUploadReleaseToDrive = async () => {
+    if (!relFile || !releaseApp) return;
+    setRelError('');
+    setRelDriveInfo('');
+    setRelUploadingDrive(true);
+    setRelDriveProgress(0);
+    try {
+      const uploaded = await uploadApkToGoogleDrive(relFile, {
+        appId: releaseApp.id,
+        onProgress: (pct) => setRelDriveProgress(pct),
+      });
+      setRelDownloadUrl(uploaded.downloadUrl);
+      setRelFileName(uploaded.fileName);
+      setRelFileSize(formatBytes(uploaded.sizeBytes));
+      setRelFileSizeBytes(Math.floor(uploaded.sizeBytes));
+      setRelDriveInfo('Uploaded to Google Drive — public download ready for all users.');
+    } catch (err) {
+      setRelError(getReadableErrorMessage(err, 'Could not upload release APK to Google Drive.'));
+    } finally {
+      setRelUploadingDrive(false);
+    }
+  };
+
   const handlePublishRelease = async (e: FormEvent) => {
     e.preventDefault();
     if (!releaseApp) return;
@@ -365,7 +402,7 @@ export function AdminStudio({
           fileName: relFileName,
           fileSize: relFileSize,
           fileSizeBytes: relFileSizeBytes,
-          downloadUrl: relDownloadUrl,
+          downloadUrl: normalizeApkDownloadUrl(relDownloadUrl),
           sha256: relSha256,
         },
         user
@@ -1176,11 +1213,43 @@ export function AdminStudio({
               <input
                 type="file"
                 accept={getApkFileAccept()}
-                disabled={relScanning}
+                disabled={relScanning || relUploadingDrive}
                 onChange={handleReleaseFile}
                 className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
               />
             </label>
+
+            {relFile && (
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/20 p-3 flex flex-wrap items-center justify-between gap-2.5">
+                <span className="text-xs font-medium text-emerald-950 dark:text-emerald-200 truncate">
+                  {relFile.name} ({formatBytes(relFile.size)})
+                </span>
+                <button
+                  type="button"
+                  disabled={relUploadingDrive || relScanning}
+                  onClick={handleUploadReleaseToDrive}
+                  className="px-3.5 py-1.5 rounded-full bg-[#D91E18] hover:bg-[#B81D18] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  {relUploadingDrive ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Uploading… {relDriveProgress}%
+                    </>
+                  ) : (
+                    <>
+                      <CloudUpload className="w-3.5 h-3.5" />
+                      Upload to Google Drive
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {relDriveInfo && (
+              <p className="text-[11.5px] font-medium text-emerald-700 dark:text-emerald-400">
+                {relDriveInfo}
+              </p>
+            )}
 
             {relScanReport && (
               <div className="rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#0F1115] p-3 space-y-1.5 text-[11px]">
@@ -1273,16 +1342,21 @@ export function AdminStudio({
 
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                Download URL (GitHub Release / HTTPS)
+                Download URL (Google Drive / HTTPS)
               </label>
               <input
                 type="text"
                 inputMode="url"
                 value={relDownloadUrl}
                 onChange={(e) => setRelDownloadUrl(e.target.value)}
-                placeholder="https://github.com/user/repo/releases/download/..."
+                placeholder="https://drive.google.com/file/d/.../view or uploaded Drive link"
                 className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#0F1115] text-slate-900 dark:text-zinc-100"
               />
+              {extractGoogleDriveFileId(relDownloadUrl) && (
+                <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400">
+                  Google Drive APK link ready for all visitors and users.
+                </p>
+              )}
             </div>
 
             <div>
@@ -1320,7 +1394,7 @@ export function AdminStudio({
               </button>
               <button
                 type="submit"
-                disabled={relSaving || relScanning}
+                disabled={relSaving || relScanning || relUploadingDrive}
                 className="px-5 py-2 text-sm font-semibold rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white disabled:opacity-60"
               >
                 {relSaving ? 'Publishing...' : 'Publish version'}
