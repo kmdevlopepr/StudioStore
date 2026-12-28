@@ -51,9 +51,29 @@ export function getReadableErrorMessage(
   return raw;
 }
 
+export function isCapacitorAndroidShell(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as unknown as {
+    StudioStoreNative?: unknown;
+    BuildShelfNative?: unknown;
+    Capacitor?: { isNativePlatform?: () => boolean };
+  };
+  if (win.Capacitor?.isNativePlatform?.()) return true;
+  if (win.StudioStoreNative || win.BuildShelfNative) return true;
+  return (
+    window.location.hostname === 'localhost' &&
+    /; wv\)/i.test(navigator.userAgent || '')
+  );
+}
+
 export async function signInWithGoogle(): Promise<User> {
   if (!firebaseAuth) {
     throw new Error('Google Sign-In is unavailable in this session. Use email sign-in below.');
+  }
+  if (isCapacitorAndroidShell()) {
+    throw new Error(
+      'Google Sign-In in the standalone Android APK requires registering com.kmstudio.store with your SHA-1 fingerprint in Firebase Console (web OAuth redirects from https://localhost return Google Error 400). Please sign in with email and password below.'
+    );
   }
   const isStandaloneShell =
     isMobileAppEnvironment() &&

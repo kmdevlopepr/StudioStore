@@ -1,11 +1,16 @@
 package com.kmstudio.store
 
+import android.Manifest
 import android.app.Activity
 import android.app.DownloadManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -18,12 +23,17 @@ import android.util.Base64
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -33,7 +43,11 @@ import java.util.concurrent.Executors
  * to native Android capabilities:
  *  - Scoped installed package detection & version checks (<queries>, no QUERY_ALL_PACKAGES)
  *  - Direct app launching via getLaunchIntentForPackage()
- *  - Native DownloadManager downloads with FileProvider APK install handoff
+ *  - Play-Store-style PackageInstaller.Session streaming installs & updates
+ *    (requests update ownership on API 34+ & USER_ACTION_NOT_REQUIRED on API 31+)
+ *  - Native DownloadManager fallback + FileProvider install handoff
+ *  - Native Android notifications for followed app updates
+ *  - Native SwipeRefreshLayout completion callback
  *  - Saving exported files (.sqlite, .sql, manifests) to the device Downloads folder
  *  - Optional screen wake-lock during active downloads
  */
@@ -42,11 +56,12 @@ class StudioStoreBridge(
     private val webView: WebView,
     allowedPackages: Set<String>,
     allowedOrigins: Set<String>,
+    private val onSetRefreshing: (Boolean) -> Unit,
 ) {
     private val appContext: Context = activity.applicationContext
     private val packageManager: PackageManager = appContext.packageManager
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val executor: ExecutorService = Executors.newCachedThreadPool()
     private val trackedApkDownloads = ConcurrentHashMap<Long, String>()
 
     private val allowedPackageSet: Set<String> = allowedPackages
@@ -61,6 +76,10 @@ class StudioStoreBridge(
     @Volatile
     private var originAllowed: Boolean = true
 
+    init {
+        ensureNotificationChannel()
+    }
+
     fun updateCurrentUrl(url: String?) {
         if (url.isNullOrBlank()) return
         originAllowed = isOriginAllowed(url)
@@ -72,6 +91,75 @@ class StudioStoreBridge(
             getPackageInfoSafe(appContext.packageName)?.versionName ?: "3.0.0"
         } catch (_: Throwable) {
             "3.0.0"
+        }
+    }
+
+    @JavascriptInterface
+    fun hasNativeRefresh(): Boolean = true
+
+    @JavascriptInterface
+    fun setRefreshing(refreshing: Boolean) {
+        mainHandler.post { onSetRefreshing(refreshing) }
+    }
+
+    @JavascriptInterface
+    fun requestNotificationPermission() {
+        if (!originAllowed) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ActivityCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                mainHandler.post {
+                    ActivityCompat.requestPermissions(
+                        activity,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        REQ_POST_NOTIFICATIONS
+                    )
+                }
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun notifyAppUpdate(appId: String, title: String, body: String, packageName: String): Boolean {
+        if (!originAllowed) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ActivityCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        return try {
+            ensureNotificationChannel()
+            val launchIntent = Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_section", "updates")
+                putExtra("app_id", appId)
+                putExtra("package_name", packageName)
+            }
+            val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val pendingIntent = PendingIntent.getActivity(
+                appContext,
+                appId.hashCode(),
+                launchIntent,
+                pendingFlags
+            )
+            val notification = NotificationCompat.Builder(appContext, UPDATES_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title.ifBlank { "App update available" })
+                .setContentText(body.ifBlank { "Tap to update in KM Studio Store." })
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .build()
+            NotificationManagerCompat.from(appContext).notify(appId.hashCode(), notification)
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 
@@ -157,6 +245,209 @@ class StudioStoreBridge(
         }
     }
 
+    /**
+     * Streams an HTTPS APK directly into Android's PackageInstaller.Session so updates
+     * work Play-Store-style without asking users to find and tap downloaded APK files.
+     * On Android 12+ (API 31+) sets USER_ACTION_NOT_REQUIRED; on Android 14+ (API 34+)
+     * requests update ownership so subsequent updates from KM Studio Store install silently.
+     */
+    @JavascriptInterface
+    fun installOrUpdateApk(url: String, packageName: String, appTitle: String): Boolean {
+        if (!originAllowed) return false
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+        val cleanPkg = packageName.trim().lowercase()
+        val hasValidPkg = PACKAGE_NAME_REGEX.matches(cleanPkg)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            mainHandler.post {
+                try {
+                    val settingsIntent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${appContext.packageName}")
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    appContext.startActivity(settingsIntent)
+                } catch (_: Throwable) {
+                    // Ignore
+                }
+            }
+            dispatchInstallComplete(
+                cleanPkg,
+                false,
+                "Allow KM Studio Store to install apps, then tap Update again."
+            )
+            return true
+        }
+
+        executor.execute {
+            streamApkIntoPackageInstaller(trimmed, if (hasValidPkg) cleanPkg else "", appTitle)
+        }
+        return true
+    }
+
+    private fun streamApkIntoPackageInstaller(
+        apkUrl: String,
+        targetPkg: String,
+        appTitle: String,
+    ) {
+        var session: PackageInstaller.Session? = null
+        var connection: HttpURLConnection? = null
+        try {
+            dispatchInstallProgress(targetPkg, 0, "downloading")
+            connection = openHttpsConnectionWithRedirects(apkUrl, 5)
+            val totalBytes = connection.contentLengthLong
+            if (connection.responseCode !in 200..299) {
+                throw IllegalStateException("Server returned HTTP ${connection.responseCode}")
+            }
+
+            val installer = packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL
+            ).apply {
+                if (targetPkg.isNotEmpty()) {
+                    setAppPackageName(targetPkg)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    setRequestUpdateOwnership(true)
+                }
+                if (totalBytes > 0L) {
+                    setSize(totalBytes)
+                }
+            }
+
+            val sessionId = installer.createSession(params)
+            session = installer.openSession(sessionId)
+
+            connection.inputStream.use { input ->
+                session.openWrite(
+                    if (targetPkg.isNotEmpty()) "$targetPkg.apk" else "package.apk",
+                    0L,
+                    if (totalBytes > 0L) totalBytes else -1L
+                ).use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    var copied = 0L
+                    var lastEmit = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        out.write(buffer, 0, read)
+                        copied += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit >= 160L || (totalBytes > 0 && copied >= totalBytes)) {
+                            lastEmit = now
+                            val pct = if (totalBytes > 0L) {
+                                ((copied * 98L) / totalBytes).toInt().coerceIn(0, 98)
+                            } else {
+                                50
+                            }
+                            session.setStagingProgress(pct / 100f)
+                            dispatchInstallProgress(targetPkg, pct, "downloading")
+                        }
+                    }
+                    session.fsync(out)
+                }
+            }
+
+            dispatchInstallProgress(targetPkg, 99, "installing")
+            val receiverIntent = Intent(appContext, PackageInstallReceiver::class.java).apply {
+                putExtra(PackageInstallReceiver.EXTRA_TARGET_PACKAGE, targetPkg)
+            }
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingIntent = PendingIntent.getBroadcast(
+                appContext,
+                sessionId,
+                receiverIntent,
+                flags
+            )
+            session.commit(pendingIntent.intentSender)
+            session.close()
+            session = null
+        } catch (t: Throwable) {
+            try {
+                session?.abandon()
+            } catch (_: Throwable) {
+                // Ignore
+            }
+            dispatchInstallComplete(
+                targetPkg,
+                false,
+                t.message?.take(120) ?: "Failed to update ${appTitle.ifBlank { "app" }}."
+            )
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun openHttpsConnectionWithRedirects(startUrl: String, maxRedirects: Int): HttpURLConnection {
+        var current = startUrl
+        var redirects = 0
+        while (true) {
+            val uri = Uri.parse(current)
+            if (uri.scheme?.lowercase() != "https") {
+                throw SecurityException("Only HTTPS APK downloads are allowed.")
+            }
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                requestMethod = "GET"
+            }
+            val code = conn.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank() || redirects >= maxRedirects) {
+                    throw IllegalStateException("Too many redirects while downloading APK.")
+                }
+                current = URL(URL(current), location).toString()
+                redirects++
+                continue
+            }
+            return conn
+        }
+    }
+
+    fun dispatchInstallProgress(packageName: String, progress: Int, phase: String) {
+        val payload = JSONObject().apply {
+            put("packageName", packageName)
+            put("progress", progress)
+            put("phase", phase)
+        }.toString()
+        mainHandler.post {
+            if (!isOriginAllowed(webView.url)) return@post
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('$JS_INSTALL_PROGRESS_EVENT', { detail: $payload }));",
+                null
+            )
+        }
+    }
+
+    fun dispatchInstallComplete(packageName: String, success: Boolean, message: String) {
+        val payload = JSONObject().apply {
+            put("packageName", packageName)
+            put("success", success)
+            put("message", message)
+        }.toString()
+        mainHandler.post {
+            if (!isOriginAllowed(webView.url)) return@post
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('$JS_INSTALL_COMPLETE_EVENT', { detail: $payload }));",
+                null
+            )
+        }
+    }
+
     @JavascriptInterface
     fun downloadFile(url: String, fileName: String, title: String): Boolean {
         if (!originAllowed) return false
@@ -175,8 +466,7 @@ class StudioStoreBridge(
         } catch (_: Throwable) {
             return false
         }
-        val scheme = uri.scheme?.lowercase() ?: return false
-        if (scheme != "https") return false
+        if (uri.scheme?.lowercase() != "https") return false
 
         val safeName = sanitizeFileName(
             suggestedFileName?.ifBlank { null }
@@ -247,7 +537,7 @@ class StudioStoreBridge(
                 }
             }
         } catch (_: Throwable) {
-            // Ignore failed install handoffs; the APK remains in Downloads.
+            // Keep APK in Downloads on handoff error
         }
     }
 
@@ -323,6 +613,23 @@ class StudioStoreBridge(
     fun release() {
         trackedApkDownloads.clear()
         executor.shutdownNow()
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val existing = manager.getNotificationChannel(UPDATES_CHANNEL_ID)
+            if (existing == null) {
+                val channel = NotificationChannel(
+                    UPDATES_CHANNEL_ID,
+                    "App Updates",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Notifications when apps you follow have a new update."
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
     }
 
     private fun launchApkInstaller(apkUri: Uri) {
@@ -440,6 +747,10 @@ class StudioStoreBridge(
         const val JS_INTERFACE_PRIMARY = "StudioStoreNative"
         const val JS_INTERFACE_LEGACY = "BuildShelfNative"
         const val JS_EVENT_NAME = "buildshelf:installed-apps"
+        const val JS_INSTALL_PROGRESS_EVENT = "studiostore:install-progress"
+        const val JS_INSTALL_COMPLETE_EVENT = "studiostore:install-complete"
+        const val UPDATES_CHANNEL_ID = "studio_store_updates"
+        const val REQ_POST_NOTIFICATIONS = 1042
         private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
         private const val MAX_BATCH_SIZE = 200
         private const val MAX_INPUT_LENGTH = 32_000

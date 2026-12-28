@@ -7,18 +7,27 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
 import android.webkit.URLUtil
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.WebViewListener
 
 class MainActivity : BridgeActivity() {
 
     private var storeBridge: StudioStoreBridge? = null
+    private var swipeRefreshLayout: SwipeRefreshLayout? = null
     private var downloadReceiverRegistered = false
+    private var installReceiverRegistered = false
+    private val refreshHandler = Handler(Looper.getMainLooper())
+    private val stopRefreshRunnable = Runnable { swipeRefreshLayout?.isRefreshing = false }
 
     private val downloadCompleteReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -30,8 +39,19 @@ class MainActivity : BridgeActivity() {
         }
     }
 
+    private val installResultReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != PackageInstallReceiver.ACTION_INSTALL_RESULT) return
+            val pkg = intent.getStringExtra(PackageInstallReceiver.EXTRA_TARGET_PACKAGE) ?: ""
+            val success = intent.getBooleanExtra(PackageInstallReceiver.EXTRA_SUCCESS, false)
+            val msg = intent.getStringExtra(PackageInstallReceiver.EXTRA_MESSAGE) ?: ""
+            storeBridge?.dispatchInstallComplete(pkg, success, msg)
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
 
         val webView = bridge?.webView ?: return
@@ -44,11 +64,47 @@ class MainActivity : BridgeActivity() {
             setSupportMultipleWindows(false)
         }
 
+        // Wrap Capacitor's WebView in a native Android SwipeRefreshLayout
+        val parent = webView.parent as? ViewGroup
+        if (parent != null) {
+            val index = parent.indexOfChild(webView)
+            val layoutParams = webView.layoutParams
+            parent.removeView(webView)
+
+            val swipe = SwipeRefreshLayout(this).apply {
+                setColorSchemeColors(0xFFD91E18.toInt(), 0xFFB81D18.toInt())
+                setProgressBackgroundColorSchemeColor(0xFF231F1E.toInt())
+                setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
+                setOnRefreshListener {
+                    refreshHandler.removeCallbacks(stopRefreshRunnable)
+                    // Safety fallback so spinner never gets stuck
+                    refreshHandler.postDelayed(stopRefreshRunnable, 4500L)
+                    webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('studiostore:native-refresh'));",
+                        null
+                    )
+                }
+            }
+            swipe.addView(
+                webView,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            parent.addView(swipe, index, layoutParams)
+            swipeRefreshLayout = swipe
+        }
+
         val nativeBridge = StudioStoreBridge(
             activity = this,
             webView = webView,
             allowedPackages = TARGET_PACKAGES,
             allowedOrigins = ALLOWED_ORIGINS,
+            onSetRefreshing = { refreshing ->
+                refreshHandler.removeCallbacks(stopRefreshRunnable)
+                swipeRefreshLayout?.isRefreshing = refreshing
+            },
         )
         storeBridge = nativeBridge
 
@@ -75,14 +131,21 @@ class MainActivity : BridgeActivity() {
             nativeBridge.enqueueDownload(url, guessedName, guessedName, mimeType)
         }
 
-        val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
         ContextCompat.registerReceiver(
             this,
             downloadCompleteReceiver,
-            filter,
+            IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
             ContextCompat.RECEIVER_EXPORTED,
         )
         downloadReceiverRegistered = true
+
+        ContextCompat.registerReceiver(
+            this,
+            installResultReceiver,
+            IntentFilter(PackageInstallReceiver.ACTION_INSTALL_RESULT),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        installReceiverRegistered = true
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -98,18 +161,26 @@ class MainActivity : BridgeActivity() {
 
     override fun onPause() {
         super.onPause()
-        // Keep JS timers running while backgrounded so active transfers finish cleanly.
         bridge?.webView?.resumeTimers()
     }
 
     override fun onDestroy() {
+        refreshHandler.removeCallbacks(stopRefreshRunnable)
         if (downloadReceiverRegistered) {
             try {
                 unregisterReceiver(downloadCompleteReceiver)
             } catch (_: Throwable) {
-                // Ignore if already unregistered
+                // Ignore
             }
             downloadReceiverRegistered = false
+        }
+        if (installReceiverRegistered) {
+            try {
+                unregisterReceiver(installResultReceiver)
+            } catch (_: Throwable) {
+                // Ignore
+            }
+            installReceiverRegistered = false
         }
         bridge?.webView?.let { wv ->
             wv.removeJavascriptInterface(StudioStoreBridge.JS_INTERFACE_PRIMARY)

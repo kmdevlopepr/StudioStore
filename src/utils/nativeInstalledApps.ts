@@ -5,8 +5,13 @@ export interface BuildShelfNativeBridge {
   getInstalledVersions?: (packageNamesJson: string) => string;
   getInstalledVersion?: (packageName: string) => string;
   openApp?: (packageName: string) => boolean;
+  installOrUpdateApk?: (url: string, packageName: string, appTitle: string) => boolean;
   downloadFile?: (url: string, fileName: string, title: string) => boolean;
   saveBase64File?: (base64Data: string, fileName: string, mimeType: string) => boolean;
+  notifyAppUpdate?: (appId: string, title: string, body: string, packageName: string) => boolean;
+  requestNotificationPermission?: () => void;
+  setRefreshing?: (refreshing: boolean) => void;
+  hasNativeRefresh?: () => boolean;
   setKeepScreenOn?: (enabled: boolean) => void;
   getAppVersion?: () => string;
 }
@@ -19,6 +24,9 @@ declare global {
 }
 
 export const NATIVE_INSTALLED_APPS_EVENT = 'buildshelf:installed-apps';
+export const NATIVE_INSTALL_PROGRESS_EVENT = 'studiostore:install-progress';
+export const NATIVE_INSTALL_COMPLETE_EVENT = 'studiostore:install-complete';
+export const NATIVE_REFRESH_EVENT = 'studiostore:native-refresh';
 
 function getNativeBridge(): BuildShelfNativeBridge | undefined {
   if (typeof window === 'undefined') return undefined;
@@ -269,4 +277,65 @@ export function getNativeAppVersion(): string | null {
     return null;
   }
 }
+
+/** Play-Store-style streaming install/update via Android PackageInstaller.Session. */
+export function installOrUpdateNativeApk(
+  url: string,
+  packageName: string,
+  appTitle?: string
+): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.installOrUpdateApk !== 'function') return false;
+  if (!/^https:\/\//i.test(url.trim())) return false;
+  try {
+    return Boolean(bridge.installOrUpdateApk(url.trim(), packageName || '', appTitle || ''));
+  } catch {
+    return false;
+  }
+}
+
+/** Request Android 13+ POST_NOTIFICATIONS runtime permission when needed. */
+export function requestNativeNotificationPermission(): void {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.requestNotificationPermission !== 'function') return;
+  try {
+    bridge.requestNotificationPermission();
+  } catch {
+    // Ignore
+  }
+}
+
+/** Show a real Android notification when a followed app has an update. */
+export function notifyNativeAppUpdate(
+  appId: string,
+  title: string,
+  body: string,
+  packageName?: string
+): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.notifyAppUpdate !== 'function') return false;
+  try {
+    return Boolean(bridge.notifyAppUpdate(appId, title, body, packageName || ''));
+  } catch {
+    return false;
+  }
+}
+
+/** Stop/start the native Android SwipeRefreshLayout spinner. */
+export function setNativeRefreshing(refreshing: boolean): void {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.setRefreshing !== 'function') return;
+  try {
+    bridge.setRefreshing(Boolean(refreshing));
+  } catch {
+    // Ignore
+  }
+}
+
+/** True when the Android shell provides native SwipeRefreshLayout. */
+export function hasNativeSwipeRefresh(): boolean {
+  const bridge = getNativeBridge();
+  return Boolean(bridge && typeof bridge.hasNativeRefresh === 'function' && bridge.hasNativeRefresh());
+}
+
 

@@ -1,6 +1,10 @@
 import type { DownloadRecord, StoreApp } from '../types.ts';
 import { buildReleaseManifestText, isSafeDownloadUrl } from './sqlExport.ts';
-import { downloadNativeFile, saveNativeBlob } from './nativeInstalledApps.ts';
+import {
+  downloadNativeFile,
+  installOrUpdateNativeApk,
+  saveNativeBlob,
+} from './nativeInstalledApps.ts';
 
 const DOWNLOADS_KEY = 'buildshelf-downloads-history-v2';
 const MAX_HISTORY_ITEMS = 80;
@@ -220,27 +224,31 @@ export async function runManagedTransfer(options: {
     return { blob, objectUrl, fileName: record.fileName, totalBytes: total, savedToFolder };
   }
 
-  // Inside the native Android APK shell, delegate HTTPS APK transfers directly to
-  // DownloadManager so background downloads, notifications, and FileProvider install work reliably.
-  if (
-    record.isApk &&
-    /^https:\/\//i.test(record.downloadUrl) &&
-    downloadNativeFile(record.downloadUrl, record.fileName, record.appTitle)
-  ) {
-    const total = record.totalBytes || 0;
-    onProgress({
-      downloadedBytes: total,
-      totalBytes: total,
-      progress: 100,
-      etaSeconds: 0,
-    });
-    return {
-      blob: new Blob([], { type: 'application/vnd.android.package-archive' }),
-      objectUrl: record.downloadUrl,
-      fileName: record.fileName,
-      totalBytes: total,
-      savedToFolder: true,
-    };
+  // Inside the native Android APK shell, stream HTTPS APKs directly into Android's
+  // PackageInstaller.Session (Play-Store-style direct install/update), falling back
+  // to DownloadManager if PackageInstaller isn't available.
+  if (record.isApk && /^https:\/\//i.test(record.downloadUrl)) {
+    const streamed = installOrUpdateNativeApk(
+      record.downloadUrl,
+      record.packageName || '',
+      record.appTitle
+    );
+    if (streamed || downloadNativeFile(record.downloadUrl, record.fileName, record.appTitle)) {
+      const total = record.totalBytes || 0;
+      onProgress({
+        downloadedBytes: total,
+        totalBytes: total,
+        progress: streamed ? 5 : 100,
+        etaSeconds: streamed ? null : 0,
+      });
+      return {
+        blob: new Blob([], { type: 'application/vnd.android.package-archive' }),
+        objectUrl: record.downloadUrl,
+        fileName: record.fileName,
+        totalBytes: total,
+        savedToFolder: true,
+      };
+    }
   }
 
   const startTs = performance.now();

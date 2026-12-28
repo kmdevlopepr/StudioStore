@@ -89,8 +89,6 @@ import {
   triggerBrowserSave,
 } from './utils/downloadManager.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
-import { SplashScreen } from './components/SplashScreen.tsx';
-import { PullToRefresh } from './components/PullToRefresh.tsx';
 import { Header, type NavSection } from './components/Header.tsx';
 import {
   AppCarouselBanner,
@@ -124,11 +122,17 @@ import {
 } from './utils/deviceUpdates.ts';
 import {
   NATIVE_INSTALLED_APPS_EVENT,
+  NATIVE_INSTALL_COMPLETE_EVENT,
+  NATIVE_INSTALL_PROGRESS_EVENT,
+  NATIVE_REFRESH_EVENT,
   hasNativeAppDetector,
   launchNativeApp,
   normalizeInstalledAppsMap,
   normalizeInstalledVersionsMap,
+  notifyNativeAppUpdate,
   requestNativeInstalledScan,
+  requestNativeNotificationPermission,
+  setNativeRefreshing,
   type InstalledAppsMap,
   type InstalledVersionsMap,
 } from './utils/nativeInstalledApps.ts';
@@ -151,7 +155,6 @@ const NO_STAFF_ACCESS: StaffAccess = {
 
 function StudioStoreApp() {
   const { t } = useLanguage();
-  const [showSplash, setShowSplash] = useState(true);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -518,7 +521,7 @@ function StudioStoreApp() {
   }, [authReady, user, diamonds, totalEarned, libraryOpen]);
 
   useEffect(() => {
-    if (showSplash || !authReady || loadingApps || offerPopupAutoShownRef.current) return;
+    if (!authReady || loadingApps || offerPopupAutoShownRef.current) return;
     if (specialDiamondApps.length === 0) return;
     const todayKey = getTodayDateKey();
     try {
@@ -531,7 +534,7 @@ function StudioStoreApp() {
       setOfferPopupOpen((prev) => prev || (!selectedApp && !authModalOpen && !libraryOpen));
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [showSplash, authReady, loadingApps, specialDiamondApps.length, selectedApp, authModalOpen, libraryOpen]);
+  }, [authReady, loadingApps, specialDiamondApps.length, selectedApp, authModalOpen, libraryOpen]);
 
   const installedApps = useMemo<InstalledDeviceApp[]>(() => {
     if (!nativeAvailable) return [];
@@ -570,23 +573,87 @@ function StudioStoreApp() {
   const updatesMapRef = useRef<Record<string, boolean>>(updatesMap);
   updatesMapRef.current = updatesMap;
 
-  // Automatic update notification check once catalog finishes loading
+  // Automatic update notifications (toast + real Android notifications for followed & installed apps)
   useEffect(() => {
-    if (!authReady || loadingApps || autoCheckedRef.current) return;
-    if (!settings.autoUpdateCheck) return;
-    autoCheckedRef.current = true;
-    const count = deviceEvaluation.updatesAvailable.length;
-    if (count > 0 && settings.updateNotifications) {
-      showToast(
-        `${count} app update${count === 1 ? '' : 's'} available in Updates.`
-      );
+    if (!authReady || loadingApps) return;
+    if (!settings.autoUpdateCheck || !settings.updateNotifications) return;
+
+    const NOTIFIED_KEY = 'studiostore-notified-updates-v1';
+    let notifiedMap: Record<string, string> = {};
+    try {
+      const raw = localStorage.getItem(NOTIFIED_KEY);
+      if (raw) notifiedMap = JSON.parse(raw) as Record<string, string>;
+    } catch {
+      notifiedMap = {};
+    }
+
+    const followedIds = new Set(bookmarks.map((b) => b.appId));
+    let changed = false;
+
+    for (const match of deviceEvaluation.updatesAvailable) {
+      const appId = match.app.id;
+      const targetVer = match.app.currentVersion;
+      if (notifiedMap[appId] === targetVer) continue;
+      if (nativeAvailable) {
+        requestNativeNotificationPermission();
+        notifyNativeAppUpdate(
+          appId,
+          `${match.app.title} update available`,
+          `Version ${targetVer} is ready to install in KM Studio Store.`,
+          getAppPackageName(match.app)
+        );
+      }
+      notifiedMap[appId] = targetVer;
+      changed = true;
+    }
+
+    for (const app of publicApps) {
+      if (!followedIds.has(app.id)) continue;
+      const seenVer = notifiedMap[`follow:${app.id}`];
+      if (!seenVer) {
+        // Record baseline version when first observed so we only notify on real new updates
+        notifiedMap[`follow:${app.id}`] = app.currentVersion;
+        changed = true;
+      } else if (seenVer !== app.currentVersion) {
+        if (nativeAvailable) {
+          requestNativeNotificationPermission();
+          notifyNativeAppUpdate(
+            `follow-${app.id}`,
+            `${app.title} updated to v${app.currentVersion}`,
+            'An app you follow has a new release in KM Studio Store.',
+            getAppPackageName(app)
+          );
+        }
+        showToast(`${app.title} updated to v${app.currentVersion}!`);
+        notifiedMap[`follow:${app.id}`] = app.currentVersion;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      try {
+        localStorage.setItem(NOTIFIED_KEY, JSON.stringify(notifiedMap));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+
+    if (!autoCheckedRef.current) {
+      autoCheckedRef.current = true;
+      const count = deviceEvaluation.updatesAvailable.length;
+      if (count > 0) {
+        showToast(`${count} app update${count === 1 ? '' : 's'} available in Updates.`);
+      }
     }
   }, [
     authReady,
     loadingApps,
+    nativeAvailable,
+    bookmarks,
+    publicApps,
     settings.autoUpdateCheck,
     settings.updateNotifications,
-    deviceEvaluation.updatesAvailable.length,
+    deviceEvaluation.updatesAvailable,
     showToast,
   ]);
 
@@ -1346,6 +1413,80 @@ function StudioStoreApp() {
     ]);
   }, [activeSection, handleCheckUpdates, refreshApps, refreshDeveloperProfile, user]);
 
+  // Listen for native Android SwipeRefreshLayout pulls and PackageInstaller session events
+  useEffect(() => {
+    const onNativeRefresh = () => {
+      Promise.resolve(handlePullRefresh())
+        .catch(() => {})
+        .finally(() => setNativeRefreshing(false));
+    };
+
+    const onInstallProgress = (event: Event) => {
+      const detail = (event as CustomEvent<{ packageName?: string; progress?: number; phase?: string }>).detail;
+      if (!detail || !detail.packageName) return;
+      const pkg = detail.packageName.toLowerCase();
+      const pct = typeof detail.progress === 'number' ? detail.progress : 0;
+      setManagedDownloads((prev) =>
+        prev.map((item) =>
+          (item.packageName || '').toLowerCase() === pkg &&
+          (item.status === 'downloading' || item.status === 'completed')
+            ? {
+                ...item,
+                status: 'downloading',
+                progress: pct,
+              }
+            : item
+        )
+      );
+    };
+
+    const onInstallComplete = (event: Event) => {
+      const detail = (event as CustomEvent<{ packageName?: string; success?: boolean; message?: string }>).detail;
+      if (!detail) return;
+      const pkg = (detail.packageName || '').toLowerCase();
+      if (detail.success) {
+        if (pkg) {
+          setNativeInstalledMap((prev) => ({ ...prev, [pkg]: true }));
+        }
+        setManagedDownloads((prev) =>
+          prev.map((item) =>
+            pkg && (item.packageName || '').toLowerCase() === pkg
+              ? { ...item, status: 'completed', progress: 100, completedAt: Date.now() }
+              : item
+          )
+        );
+        const res = requestNativeInstalledScan(publicApps.map(getAppPackageName));
+        if (Object.keys(res.installed).length > 0) {
+          setNativeInstalledMap((prev) => ({ ...prev, ...res.installed }));
+        }
+        if (Object.keys(res.versions).length > 0) {
+          setNativeVersionsMap((prev) => ({ ...prev, ...res.versions }));
+        }
+        showToast(detail.message || 'App installed and updated successfully!');
+      } else {
+        setManagedDownloads((prev) =>
+          prev.map((item) =>
+            pkg && (item.packageName || '').toLowerCase() === pkg && item.status === 'downloading'
+              ? { ...item, status: 'failed' }
+              : item
+          )
+        );
+        if (detail.message) {
+          showToast(detail.message);
+        }
+      }
+    };
+
+    window.addEventListener(NATIVE_REFRESH_EVENT, onNativeRefresh);
+    window.addEventListener(NATIVE_INSTALL_PROGRESS_EVENT, onInstallProgress);
+    window.addEventListener(NATIVE_INSTALL_COMPLETE_EVENT, onInstallComplete);
+    return () => {
+      window.removeEventListener(NATIVE_REFRESH_EVENT, onNativeRefresh);
+      window.removeEventListener(NATIVE_INSTALL_PROGRESS_EVENT, onInstallProgress);
+      window.removeEventListener(NATIVE_INSTALL_COMPLETE_EVENT, onInstallComplete);
+    };
+  }, [handlePullRefresh, publicApps, showToast]);
+
   const shelves: { title: string; icon: LucideIcon; tone: M3Tone; apps: StoreApp[]; onSeeAll?: () => void }[] = useMemo(() => {
     if (activeSection === 'games') {
       const games = publicApps.filter((a) => a.category === 'games');
@@ -1394,8 +1535,6 @@ function StudioStoreApp() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--md-surface)] text-[var(--md-on-surface)] transition-colors duration-200">
-      {showSplash && <SplashScreen onDone={() => setShowSplash(false)} />}
-
       <Header
         activeSection={isAdminView ? 'admin' : activeSection === 'admin' ? 'apps' : activeSection}
         onSelectSection={handleSelectSection}
@@ -1417,13 +1556,6 @@ function StudioStoreApp() {
 
       <main className="flex-1 md:ps-24 lg:ps-64 pt-2 sm:pt-3 pb-28 md:pb-24">
         <ErrorBoundary compact onReset={() => handleSelectSection('apps')}>
-        <PullToRefresh
-          onRefresh={handlePullRefresh}
-          disabled={searchOpen || libraryOpen || authModalOpen || offerPopupOpen || versionOpen || Boolean(selectedApp)}
-          pullLabel={t.pullToRefresh}
-          releaseLabel={t.releaseToRefresh}
-          refreshingLabel={t.refreshing}
-        >
         {!isOnline && (
           <div
             role="status"
@@ -1918,7 +2050,6 @@ function StudioStoreApp() {
             )}
           </div>
         )}
-        </PullToRefresh>
         </ErrorBoundary>
       </main>
 

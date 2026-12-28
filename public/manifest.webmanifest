@@ -11,13 +11,13 @@
   "background_color": "#161211",
   "icons": [
     {
-      "src": "./assets/aistudio/file_00000000543091f4be1f8ba78135b8b9_4a550a3b.png",
+      "src": "./assets/aistudio/file_00000000891491fdb599d49ec7319b0d_89221359.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./assets/aistudio/file_00000000543091f4be1f8ba78135b8b9_4a550a3b.png",
+      "src": "./assets/aistudio/file_00000000891491fdb599d49ec7319b0d_89221359.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"

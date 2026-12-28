@@ -3,8 +3,8 @@ import { Package } from 'lucide-react';
 
 const PUBLIC_BASE = (import.meta.env.BASE_URL || './').replace(/\/?$/, '/');
 
-export const BRAND_ICON_SRC = `${PUBLIC_BASE}assets/aistudio/file_00000000543091f4be1f8ba78135b8b9_4a550a3b.png`;
-export const BRAND_SPLASH_SRC = `${PUBLIC_BASE}assets/aistudio/file_00000000ac7891f4894e9a190f460c84_d77671f9.png`;
+export const BRAND_ICON_SRC = `${PUBLIC_BASE}assets/aistudio/file_00000000891491fdb599d49ec7319b0d_89221359.png`;
+export const BRAND_SPLASH_SRC = `${PUBLIC_BASE}assets/aistudio/file_00000000891491fdb599d49ec7319b0d_89221359.png`;
 export const HEADER_LOGO_SRC = `${PUBLIC_BASE}assets/aistudio/file_00000000407891f48a57169dc739bd7a_302ecd4b.png`;
 
 interface SplashScreenProps {

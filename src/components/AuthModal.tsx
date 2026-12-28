@@ -8,6 +8,7 @@ import {
   signInWithGoogleAccount,
 } from '../services/storeService.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
+import { isCapacitorAndroidShell } from '../firebase.ts';
 import { useLanguage } from '../i18n.tsx';
 
 interface AuthModalProps {
@@ -168,6 +169,12 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
                 : 'Continue with Google'}
             </span>
           </button>
+
+          {isCapacitorAndroidShell() && (
+            <p className="text-[11px] leading-relaxed text-[var(--md-on-surface-variant)] text-center px-1">
+              In the standalone Android APK, sign in with email &amp; password below (Google Sign-In requires native SHA-1 setup in Firebase Console).
+            </p>
+          )}
 
           <div className="flex items-center gap-3 text-[11px] font-medium text-[var(--md-on-surface-variant)]">
             <span className="h-px flex-1 bg-[var(--md-outline-variant)]/35" />
