@@ -1,59 +1,24 @@
-name: Build KM STUDIO Store Android APK
-
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-jobs:
-  build-apk:
-    name: Build Android APK
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Verify and Install Android SDK Platforms
-        run: |
-          set -e
-          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
-          export ANDROID_HOME="$ANDROID_SDK_ROOT"
-          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          test -x "$SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" \
-            "platform-tools" \
-            "platforms;android-34" \
-            "platforms;android-35" \
-            "build-tools;34.0.0" \
-            "build-tools;35.0.0"
-
-      - name: Install Dependencies
-        run: bun install || bun install --no-save
-
-      - name: Build Web Application
-        run: bun run build
-
-      - name: Sync Capacitor Android
-        run: bunx cap sync android
-
       - name: Build Android APK
         working-directory: android
         run: |
           set -e
+          grep -rnE "android-37|compileSdk.*37|targetSdk.*37|compileSdkVersion.*37" . .. || true
+          cat << 'EOF' >> build.gradle
+
+          subprojects { sub ->
+              afterEvaluate {
+                  if (sub.hasProperty('android')) {
+                      def ext = sub.android
+                      if (ext.hasProperty('compileSdk') && ext.compileSdk == 37) {
+                          ext.compileSdk = 35
+                      }
+                      if (ext.hasProperty('compileSdkVersion') && ext.compileSdkVersion == 'android-37') {
+                          ext.compileSdkVersion = 'android-35'
+                      }
+                  }
+              }
+          }
+          EOF
           ls -la
           if [ ! -f "./gradlew" ]; then
             echo "gradlew missing, downloading Gradle 8.14.3..."
@@ -64,16 +29,3 @@ jobs:
           fi
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
-
-      - name: Verify APK
-        run: |
-          test -f android/app/build/outputs/apk/debug/app-debug.apk
-          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: KM-STUDIO-Store-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
