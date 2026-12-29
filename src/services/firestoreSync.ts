@@ -516,10 +516,12 @@ export async function upsertCloudApp(
   const validSha = FIELD_PATTERNS.sha256.test((app.sha256 || '').trim())
     ? (app.sha256 || '').trim()
     : '';
+  const rawPkg = (app.packageName || '').trim();
   const safePkg =
-    app.packageName &&
-    /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(app.packageName.trim())
-      ? app.packageName.trim().slice(0, 120)
+    rawPkg.length > 0 &&
+    rawPkg.length <= 120 &&
+    /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(rawPkg)
+      ? rawPkg
       : '';
   const safePlatforms = (app.platforms || ['Android']).filter((p) =>
     ['Windows', 'macOS', 'Linux', 'Android', 'iOS', 'Web'].includes(p)

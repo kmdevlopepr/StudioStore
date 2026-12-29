@@ -1895,6 +1895,7 @@ function StudioStoreApp() {
             }}
             onNotify={showToast}
             onConnectGoogle={handleSignIn}
+            onRefreshAuth={refreshAuthenticatedUser}
             initialEditApp={adminEditApp}
             initialReleaseApp={adminReleaseApp}
             onClearInitialIntent={clearAdminIntent}

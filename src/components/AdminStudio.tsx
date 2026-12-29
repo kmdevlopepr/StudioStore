@@ -14,8 +14,10 @@ import {
   LayoutGrid,
   Loader2,
   Lock,
+  Mail,
   Palette,
   Pencil,
+  RefreshCw,
   Shield,
   ShieldCheck,
   Tag,
@@ -25,6 +27,11 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import {
+  auth,
+  reloadFirebaseUser,
+  sendAccountVerificationEmail,
+} from '../firebase.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
 import {
   APP_STATUS_LABELS,
@@ -98,6 +105,7 @@ interface AdminStudioProps {
   onRefresh: () => Promise<void>;
   onNotify: (message: string) => void;
   onConnectGoogle?: () => void;
+  onRefreshAuth?: () => Promise<void>;
   initialTab?: AdminTab;
   initialEditApp?: StoreApp | null;
   initialReleaseApp?: StoreApp | null;
@@ -114,6 +122,7 @@ export function AdminStudio({
   onRefresh,
   onNotify,
   onConnectGoogle,
+  onRefreshAuth,
   initialTab = 'catalog',
   initialEditApp = null,
   initialReleaseApp = null,
@@ -133,6 +142,43 @@ export function AdminStudio({
 
   const cloudConnected = hasCloudAuthSession();
   const cloudEmail = getCloudAuthEmail();
+  const unverifiedFirebaseEmail = Boolean(auth?.currentUser && !auth.currentUser.emailVerified);
+  const [sendingVerification, setSendingVerification] = useState(false);
+  const [reloadingAuth, setReloadingAuth] = useState(false);
+
+  const handleResendVerification = async () => {
+    setSendingVerification(true);
+    try {
+      await sendAccountVerificationEmail();
+      onNotify('Verification email sent. Check your inbox and spam folder.');
+    } catch (err) {
+      onNotify(getReadableErrorMessage(err, 'Could not send verification email.'));
+    } finally {
+      setSendingVerification(false);
+    }
+  };
+
+  const handleRefreshAuthStatus = async () => {
+    setReloadingAuth(true);
+    try {
+      const reloaded = await reloadFirebaseUser();
+      if (onRefreshAuth) {
+        await onRefreshAuth();
+      }
+      if (reloaded?.emailVerified) {
+        onNotify('Email verified and session refreshed. You can publish live apps now.');
+        await onRefresh();
+      } else if (reloaded) {
+        onNotify('Email is still not verified. Click the link in your email first.');
+      } else {
+        onNotify('Sign in to your cloud account to publish live apps.');
+      }
+    } catch (err) {
+      onNotify(getReadableErrorMessage(err, 'Could not refresh account status.'));
+    } finally {
+      setReloadingAuth(false);
+    }
+  };
 
   // Team State (Full Admins only)
   const [emailMembers, setEmailMembers] = useState<AdminEmailRecord[]>([]);
@@ -666,28 +712,63 @@ export function AdminStudio({
               </div>
 
               {!cloudConnected ? (
-                <div className="rounded-2xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/35 p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-amber-950 dark:text-amber-100">
-                        Live Cloud Hosting disconnected
-                      </p>
-                      <p className="text-xs text-amber-900/85 dark:text-amber-200/85 mt-0.5">
-                        Connect with your account ({BOOTSTRAP_ADMIN_EMAIL} or authorized staff) so every app upload, edit, offer, and storefront change publishes live to all users and Android APK installers.
-                      </p>
+                unverifiedFirebaseEmail ? (
+                  <div className="rounded-2xl border border-blue-300/80 dark:border-blue-800/70 bg-blue-50 dark:bg-blue-950/35 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <Mail className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-blue-950 dark:text-blue-100">
+                          Email verification required to publish
+                        </p>
+                        <p className="text-xs text-blue-900/85 dark:text-blue-200/85 mt-0.5">
+                          Verify {auth?.currentUser?.email || user.email} from your inbox, then tap Refresh status before publishing apps.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={sendingVerification}
+                        onClick={handleResendVerification}
+                        className="px-3.5 py-2 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors disabled:opacity-60"
+                      >
+                        {sendingVerification ? 'Sending…' : 'Resend email'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={reloadingAuth}
+                        onClick={handleRefreshAuthStatus}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-blue-400/70 text-blue-900 dark:text-blue-100 text-xs font-semibold hover:bg-blue-100 dark:hover:bg-blue-900/40 disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${reloadingAuth ? 'animate-spin' : ''}`} />
+                        {reloadingAuth ? 'Checking…' : 'Refresh status'}
+                      </button>
                     </div>
                   </div>
-                  {onConnectGoogle && (
-                    <button
-                      type="button"
-                      onClick={onConnectGoogle}
-                      className="shrink-0 px-4 py-2 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors"
-                    >
-                      Sign in to Cloud
-                    </button>
-                  )}
-                </div>
+                ) : (
+                  <div className="rounded-2xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/35 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-amber-950 dark:text-amber-100">
+                          Live Cloud Hosting disconnected
+                        </p>
+                        <p className="text-xs text-amber-900/85 dark:text-amber-200/85 mt-0.5">
+                          Connect with your account ({BOOTSTRAP_ADMIN_EMAIL} or authorized staff) so every app upload, edit, offer, and storefront change publishes live to all users and Android APK installers.
+                        </p>
+                      </div>
+                    </div>
+                    {onConnectGoogle && (
+                      <button
+                        type="button"
+                        onClick={onConnectGoogle}
+                        className="shrink-0 px-4 py-2 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors"
+                      >
+                        Sign in to Cloud
+                      </button>
+                    )}
+                  </div>
+                )
               ) : unsyncedLocalApps.length > 0 ? (
                 <div className="rounded-2xl border border-emerald-300/80 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
@@ -895,16 +976,77 @@ export function AdminStudio({
           )}
 
           {tab === 'upload' && (
-            <AdminAppForm
-              key={editingApp?.id || 'new'}
-              initialApp={editingApp}
-              onSubmit={handleSaveApp}
-              onCancel={() => {
-                setEditingApp(null);
-                setTab('catalog');
-              }}
-              defaultAuthor={user.displayName || 'Studio Store'}
-            />
+            <div className="space-y-4">
+              {!cloudConnected && (
+                unverifiedFirebaseEmail ? (
+                  <div className="rounded-2xl border border-blue-300/80 dark:border-blue-800/70 bg-blue-50 dark:bg-blue-950/35 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <Mail className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-blue-950 dark:text-blue-100">
+                          Verify your email before publishing
+                        </p>
+                        <p className="text-xs text-blue-900/85 dark:text-blue-200/85 mt-0.5">
+                          Open the verification link sent to {auth?.currentUser?.email || user.email}, then tap Refresh status.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={sendingVerification}
+                        onClick={handleResendVerification}
+                        className="px-3.5 py-2 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-60"
+                      >
+                        {sendingVerification ? 'Sending…' : 'Resend email'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={reloadingAuth}
+                        onClick={handleRefreshAuthStatus}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-blue-400/70 text-blue-900 dark:text-blue-100 text-xs font-semibold hover:bg-blue-100 dark:hover:bg-blue-900/40 disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${reloadingAuth ? 'animate-spin' : ''}`} />
+                        {reloadingAuth ? 'Checking…' : 'Refresh status'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-2xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/35 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-amber-950 dark:text-amber-100">
+                          Sign in to publish live apps
+                        </p>
+                        <p className="text-xs text-amber-900/85 dark:text-amber-200/85 mt-0.5">
+                          Connect with {BOOTSTRAP_ADMIN_EMAIL} or an authorized staff account before tapping Publish APK.
+                        </p>
+                      </div>
+                    </div>
+                    {onConnectGoogle && (
+                      <button
+                        type="button"
+                        onClick={onConnectGoogle}
+                        className="shrink-0 px-4 py-2 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+                      >
+                        Sign in
+                      </button>
+                    )}
+                  </div>
+                )
+              )}
+              <AdminAppForm
+                key={editingApp?.id || 'new'}
+                initialApp={editingApp}
+                onSubmit={handleSaveApp}
+                onCancel={() => {
+                  setEditingApp(null);
+                  setTab('catalog');
+                }}
+                defaultAuthor={user.displayName || 'Studio Store'}
+              />
+            </div>
           )}
 
           {tab === 'moderation' && (
