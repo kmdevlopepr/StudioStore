@@ -271,6 +271,13 @@ export async function sendPasswordReset(email: string): Promise<void> {
 export async function reloadFirebaseUser(): Promise<User | null> {
   if (!firebaseAuth?.currentUser) return null;
   await reload(firebaseAuth.currentUser);
+  if (firebaseAuth.currentUser.emailVerified) {
+    try {
+      await firebaseAuth.currentUser.getIdToken(true);
+    } catch {
+      // Non-fatal token refresh attempt
+    }
+  }
   return firebaseAuth.currentUser;
 }
 

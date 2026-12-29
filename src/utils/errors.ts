@@ -60,6 +60,9 @@ export function getReadableErrorMessage(
   if (raw.includes('auth/operation-not-allowed')) {
     return 'This sign-in method is currently disabled in Firebase Console.';
   }
+  if (raw.includes('Missing or insufficient permissions') || raw.includes('permission-denied')) {
+    return 'Permission denied by the store server. Make sure your account email is verified (click Refresh status or sign out and back in) and your account has Owner, Admin, or Approved Developer access.';
+  }
   if (raw.includes('offline') || raw.includes('Failed to fetch') || raw.includes('auth/network-request-failed')) {
     return 'You appear to be offline or the resource could not be reached.';
   }

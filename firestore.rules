@@ -661,6 +661,7 @@ service cloud.firestore {
     match /apps/{appId} {
       allow get: if isValidAppId(appId) && (
         isStaff() ||
+        (resource == null && isApprovedDeveloper()) ||
         (resource != null && (
           existing().status == 'published' ||
           (isSignedIn() && existing().ownerId == request.auth.uid)

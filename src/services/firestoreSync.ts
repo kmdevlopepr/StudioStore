@@ -248,7 +248,9 @@ function isValidCoverForRules(url: string): string {
 function isValidGithubForRules(url: string): string {
   const trimmed = (url || '').trim().slice(0, FIELD_LIMITS.urlMax);
   if (!trimmed) return '';
-  if (/^https:\/\/github\.com\/[^\s]+$/i.test(trimmed)) return trimmed;
+  if (/^https:\/\/github\.com\/[^\s]+$/i.test(trimmed)) {
+    return trimmed.replace(/^https:\/\/github\.com\//i, 'https://github.com/');
+  }
   return '';
 }
 
@@ -503,7 +505,8 @@ export async function saveCloudStoreConfig(config: StoreConfig): Promise<void> {
  */
 export async function upsertCloudApp(
   app: StoreApp,
-  isStaffWrite = true
+  isStaffWrite = true,
+  options?: { preferCreate?: boolean }
 ): Promise<void> {
   const firestore = requireCloudWriteSession('publish app to the live store');
   const currentUser = auth!.currentUser!;
@@ -616,32 +619,61 @@ export async function upsertCloudApp(
     );
   }
 
-  try {
-    const existingSnap = await getDoc(ref);
-    if (!existingSnap.exists()) {
-      await setDoc(ref, {
-        id: app.id,
-        ...editableFields,
-        featured: isStaffWrite ? Boolean(app.featured) : false,
-        featuredGradient: isStaffWrite ? (app.featuredGradient || '').slice(0, 160) : '',
-        featuredOrder: isStaffWrite
-          ? Math.max(0, Math.min(999, Math.floor(app.featuredOrder || 0)))
-          : 0,
-        reviewNote: '',
-        diamondPrice: isStaffWrite
-          ? Math.max(0, Math.min(10000, Math.floor(Number(app.diamondPrice || 0))))
-          : 0,
-        downloadRewardDiamonds: isStaffWrite
-          ? Math.max(0, Math.min(50000, Math.floor(Number(app.downloadRewardDiamonds || 0))))
-          : 0,
-        ownerId: currentUser.uid,
-        downloadCount: 0,
-        createdAt: serverTimestamp(),
-      });
+  const createPayload = {
+    id: app.id,
+    ...editableFields,
+    featured: isStaffWrite ? Boolean(app.featured) : false,
+    featuredGradient: isStaffWrite ? (app.featuredGradient || '').slice(0, 160) : '',
+    featuredOrder: isStaffWrite
+      ? Math.max(0, Math.min(999, Math.floor(app.featuredOrder || 0)))
+      : 0,
+    reviewNote: '',
+    diamondPrice: isStaffWrite
+      ? Math.max(0, Math.min(10000, Math.floor(Number(app.diamondPrice || 0))))
+      : 0,
+    downloadRewardDiamonds: isStaffWrite
+      ? Math.max(0, Math.min(50000, Math.floor(Number(app.downloadRewardDiamonds || 0))))
+      : 0,
+    ownerId: currentUser.uid,
+    downloadCount: 0,
+    createdAt: serverTimestamp(),
+  };
+
+  const performWrite = async (): Promise<void> => {
+    if (options?.preferCreate) {
+      await setDoc(ref, createPayload);
+      return;
+    }
+    let exists = false;
+    try {
+      const existingSnap = await getDoc(ref);
+      exists = existingSnap.exists();
+    } catch {
+      // If get fails on a non-existent doc for a developer, fall through to setDoc create.
+      exists = false;
+    }
+    if (!exists) {
+      await setDoc(ref, createPayload);
     } else {
       await updateDoc(ref, editableFields);
     }
+  };
+
+  try {
+    await performWrite();
   } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    const msg = error instanceof Error ? error.message : String(error);
+    if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+      try {
+        // Refresh cached ID token once in case email verification or role changed recently.
+        await currentUser.getIdToken(true);
+        await performWrite();
+        return;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.WRITE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -738,26 +770,58 @@ export async function upsertCloudRelease(release: Release): Promise<void> {
   const firestore = requireCloudWriteSession('publish release');
   const currentUser = auth!.currentUser!;
   const path = `apps/${release.appId}/releases/${release.id}`;
+  const ref = doc(firestore, 'apps', release.appId, 'releases', release.id);
   const validSha = FIELD_PATTERNS.sha256.test((release.sha256 || '').trim())
     ? (release.sha256 || '').trim()
     : '';
+  const validVersion = FIELD_PATTERNS.version.test((release.version || '').trim())
+    ? release.version.trim().slice(0, 32)
+    : '1.0.0';
+  const editableReleaseFields = {
+    version: validVersion,
+    releaseDate: /^\d{4}-\d{2}-\d{2}$/.test(release.releaseDate)
+      ? release.releaseDate
+      : new Date().toISOString().slice(0, 10),
+    notes: (release.notes || '').slice(0, 2000),
+    fileName: (release.fileName || 'app.apk').slice(0, 160),
+    fileSize: (release.fileSize || '0 MB').slice(0, 32),
+    downloadUrl: isValidUrlForRules(release.downloadUrl || ''),
+    sha256: validSha,
+  };
+  const performWrite = async (): Promise<void> => {
+    let exists = false;
+    try {
+      const snap = await getDoc(ref);
+      exists = snap.exists();
+    } catch {
+      exists = false;
+    }
+    if (exists) {
+      await updateDoc(ref, editableReleaseFields);
+    } else {
+      await setDoc(ref, {
+        id: release.id,
+        appId: release.appId,
+        ...editableReleaseFields,
+        ownerId: currentUser.uid,
+        createdAt: serverTimestamp(),
+      });
+    }
+  };
   try {
-    await setDoc(doc(firestore, 'apps', release.appId, 'releases', release.id), {
-      id: release.id,
-      appId: release.appId,
-      version: release.version.slice(0, 32),
-      releaseDate: /^\d{4}-\d{2}-\d{2}$/.test(release.releaseDate)
-        ? release.releaseDate
-        : new Date().toISOString().slice(0, 10),
-      notes: (release.notes || '').slice(0, 2000),
-      fileName: (release.fileName || 'app.apk').slice(0, 160),
-      fileSize: (release.fileSize || '0 MB').slice(0, 32),
-      downloadUrl: isValidUrlForRules(release.downloadUrl || ''),
-      sha256: validSha,
-      ownerId: currentUser.uid,
-      createdAt: serverTimestamp(),
-    });
+    await performWrite();
   } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    const msg = error instanceof Error ? error.message : String(error);
+    if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+      try {
+        await currentUser.getIdToken(true);
+        await performWrite();
+        return;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.WRITE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }

@@ -1588,7 +1588,7 @@ export async function saveApp(
   };
 
   // Publish to Cloud Firestore FIRST so failures surface immediately rather than silently saving locally
-  await upsertCloudApp(appToSave, isStaffWrite);
+  await upsertCloudApp(appToSave, isStaffWrite, { preferCreate: !isEditing });
   if (!isEditing) {
     await upsertCloudRelease({
       id: releaseId,
@@ -1801,8 +1801,8 @@ export async function publishNewRelease(
     updatedAt: now,
   };
 
-  await upsertCloudRelease(releasePayload);
   await upsertCloudApp(nextApp, isStaffWrite);
+  await upsertCloudRelease(releasePayload);
 
   db.run('BEGIN TRANSACTION');
   try {
