@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -69,6 +69,7 @@ import { AdminAppForm } from './AdminAppForm.tsx';
 import { AdminAnalyticsPanel } from './AdminAnalyticsPanel.tsx';
 import { GitHubSqlExportPanel } from './GitHubSqlExportPanel.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
+import { FilePickerButton } from './FilePickerButton.tsx';
 import {
   AdminOffersAlertsTab,
   DeveloperApprovalsTab,
@@ -337,9 +338,7 @@ export function AdminStudio({
     }
   };
 
-  const handleReleaseFile = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleReleaseFile = async (file: File) => {
     setRelError('');
     setRelDriveInfo('');
     setRelScanReport(null);
@@ -360,7 +359,6 @@ export function AdminStudio({
       setRelError(getReadableErrorMessage(err, 'Could not scan APK file.'));
     } finally {
       setRelScanning(false);
-      e.target.value = '';
     }
   };
 
@@ -799,6 +797,11 @@ export function AdminStudio({
                                       {app.packageName}
                                     </p>
                                   )}
+                                  {(app.downloadRewardDiamonds || 0) > 0 && (
+                                    <p className="text-[10.5px] font-semibold text-amber-700 dark:text-amber-300 tabular-nums truncate max-w-[180px]">
+                                      +{(app.downloadRewardDiamonds || 0).toLocaleString()} diamonds reward
+                                    </p>
+                                  )}
                                 </div>
                               </div>
                             </td>
@@ -1206,20 +1209,18 @@ export function AdminStudio({
               <p className="text-xs text-[#D91E18] dark:text-[#FF8A85]">{relError}</p>
             )}
 
-            <label className="relative overflow-hidden block rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 px-3.5 py-3 text-xs text-slate-600 dark:text-zinc-400 cursor-pointer hover:border-[#D91E18]">
+            <FilePickerButton
+              accept={getApkFileAccept()}
+              disabled={relScanning || relUploadingDrive}
+              onFileSelect={handleReleaseFile}
+              className="w-full text-left block rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 px-3.5 py-3 text-xs text-slate-600 dark:text-zinc-400 cursor-pointer hover:border-[#D91E18] disabled:opacity-60 disabled:cursor-not-allowed"
+            >
               <span>
                 {relScanning
                   ? 'Scanning APK structure, signing block & SHA-256...'
                   : 'Select new APK file to validate, scan & auto-fill size/checksum'}
               </span>
-              <input
-                type="file"
-                accept={getApkFileAccept()}
-                disabled={relScanning || relUploadingDrive}
-                onChange={handleReleaseFile}
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
-              />
-            </label>
+            </FilePickerButton>
 
             {relFile && (
               <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/20 p-3 flex flex-wrap items-center justify-between gap-2.5">

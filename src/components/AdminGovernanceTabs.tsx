@@ -51,6 +51,7 @@ import { DEFAULT_OFFER_BANNER } from '../data/showcaseOffers.ts';
 import { compressUploadedFeaturedBackground } from '../utils/apkValidator.ts';
 import { getImageFileAccept } from '../utils/mobileFilePicker.ts';
 import { AppIconTile } from './AppIconTile.tsx';
+import { FilePickerButton } from './FilePickerButton.tsx';
 import { TrendingItemPreview } from './TrendingSection.tsx';
 
 const SECTION_LABELS: Record<StoreSectionId, string> = {
@@ -574,20 +575,15 @@ export function StorefrontCustomizerTab({
                           }
                           className="h-10 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
                         />
-                        <label className="relative overflow-hidden inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--md-secondary-container)] px-3 text-xs font-semibold text-[var(--md-on-secondary-container)] hover:brightness-95">
+                        <FilePickerButton
+                          accept={getImageFileAccept()}
+                          disabled={uploadingTrendId === item.id}
+                          onFileSelect={(file) => handleUploadTrendingImage(item.id, file)}
+                          className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--md-secondary-container)] px-3 text-xs font-semibold text-[var(--md-on-secondary-container)] hover:brightness-95 disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
                           <ImagePlus className="h-3.5 w-3.5" />
                           {uploadingTrendId === item.id ? '…' : 'Upload'}
-                          <input
-                            type="file"
-                            accept={getImageFileAccept()}
-                            disabled={uploadingTrendId === item.id}
-                            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
-                            onChange={(e) => {
-                              handleUploadTrendingImage(item.id, e.target.files?.[0]);
-                              e.target.value = '';
-                            }}
-                          />
-                        </label>
+                        </FilePickerButton>
                       </div>
                     </div>
                   </div>
@@ -858,20 +854,15 @@ export function StorefrontCustomizerTab({
                         }
                         className="h-10 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
                       />
-                      <label className="relative overflow-hidden inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--md-secondary-container)] px-3 text-xs font-semibold text-[var(--md-on-secondary-container)] hover:brightness-95">
+                      <FilePickerButton
+                        accept={getImageFileAccept()}
+                        disabled={uploadingOfferId === offer.id}
+                        onFileSelect={(file) => handleUploadOfferBanner(offer.id, file)}
+                        className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--md-secondary-container)] px-3 text-xs font-semibold text-[var(--md-on-secondary-container)] hover:brightness-95 disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
                         <ImagePlus className="h-3.5 w-3.5" />
                         {uploadingOfferId === offer.id ? '…' : 'Upload'}
-                        <input
-                          type="file"
-                          accept={getImageFileAccept()}
-                          disabled={uploadingOfferId === offer.id}
-                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
-                          onChange={(e) => {
-                            handleUploadOfferBanner(offer.id, e.target.files?.[0]);
-                            e.target.value = '';
-                          }}
-                        />
-                      </label>
+                      </FilePickerButton>
                     </div>
                   </div>
                 </div>
@@ -1415,20 +1406,15 @@ export function AdminOffersAlertsTab({
                         }
                         className="h-10 min-w-0 flex-1 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#0F1115] px-3 text-xs text-slate-900 dark:text-white"
                       />
-                      <label className="relative overflow-hidden inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--md-secondary-container)] px-3 text-xs font-semibold text-[var(--md-on-secondary-container)] hover:brightness-95">
+                      <FilePickerButton
+                        accept={getImageFileAccept()}
+                        disabled={uploadingOfferId === offer.id}
+                        onFileSelect={(file) => handleUploadBanner(offer.id, file)}
+                        className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--md-secondary-container)] px-3 text-xs font-semibold text-[var(--md-on-secondary-container)] hover:brightness-95 disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
                         <ImagePlus className="h-4 w-4" />
                         {uploadingOfferId === offer.id ? '…' : 'Upload'}
-                        <input
-                          type="file"
-                          accept={getImageFileAccept()}
-                          disabled={uploadingOfferId === offer.id}
-                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
-                          onChange={(e) => {
-                            handleUploadBanner(offer.id, e.target.files?.[0]);
-                            e.target.value = '';
-                          }}
-                        />
-                      </label>
+                      </FilePickerButton>
                     </div>
                   </div>
 

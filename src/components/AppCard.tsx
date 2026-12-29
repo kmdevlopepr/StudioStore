@@ -39,6 +39,7 @@ export function AppCard({
 }: AppCardProps & { isUnlocked?: boolean }) {
   const { t } = useLanguage();
   const price = Math.max(0, Math.floor(app.diamondPrice || 0));
+  const reward = Math.max(0, Math.floor(app.downloadRewardDiamonds || 0));
   return (
     <button
       type="button"
@@ -47,7 +48,7 @@ export function AppCard({
       title={`${app.title} · v${app.currentVersion} · ${app.fileSize}`}
       className="group flex flex-col items-start text-left w-full shrink-0 rounded-[20px] p-2 -m-2 transition-colors hover:bg-[var(--md-surface-container)] active:scale-[0.97]"
     >
-      <div className="w-full aspect-square transition-transform duration-200 ease-out group-hover:-translate-y-0.5">
+      <div className="relative w-full aspect-square transition-transform duration-200 ease-out group-hover:-translate-y-0.5">
         <AppIconTile
           title={app.title}
           category={app.category}
@@ -59,7 +60,12 @@ export function AppCard({
       <span className="mt-2.5 text-[12.5px] sm:text-[13px] font-semibold text-[var(--md-on-surface)] leading-[1.28] line-clamp-2 w-full">
         {app.title}
       </span>
-      {price > 0 ? (
+      {reward > 0 ? (
+        <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300 tabular-nums truncate w-full">
+          <Gem className="w-3 h-3 shrink-0" />
+          +{reward.toLocaleString()}
+        </span>
+      ) : price > 0 ? (
         <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--md-tertiary)] tabular-nums truncate w-full">
           <Gem className="w-3 h-3 shrink-0" />
           {isUnlocked ? t.unlockedBadge : `${price}`}
@@ -245,6 +251,7 @@ export function AppCarouselBanner({
             const isInstalled = Boolean(installedMap?.[getAppPackageName(app)]);
             const hasUpdate = Boolean(updatesMap?.[app.id]);
             const price = Math.max(0, Math.floor(app.diamondPrice || 0));
+            const reward = Math.max(0, Math.floor(app.downloadRewardDiamonds || 0));
             const needsUnlock = price > 0 && !unlockedMap?.[app.id] && !isInstalled;
             const gradientClass =
               app.featuredGradient || defaultGradientForCategory(app.category);
@@ -306,6 +313,7 @@ export function AppCarouselBanner({
                     <div className="min-w-0 flex-1 pb-0.5">
                       <p className="text-[11px] font-semibold text-white/80 truncate">
                         {t.editorsChoice} · {CATEGORY_LABELS[app.category]}
+                        {reward > 0 ? ` · +${reward.toLocaleString()} ${t.diamonds}` : ''}
                       </p>
                       <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
                         <h2 className="font-display text-lg sm:text-[22px] font-bold tracking-tight text-white leading-tight truncate">
@@ -480,6 +488,7 @@ export function AppGroupedShelf({
               const catLabel = isRtl ? catVisual.labelAr : catVisual.label;
               const isInstalled = Boolean(installedMap?.[getAppPackageName(app)]);
               const price = Math.max(0, Math.floor(app.diamondPrice || 0));
+              const reward = Math.max(0, Math.floor(app.downloadRewardDiamonds || 0));
               const isUnlocked = Boolean(unlockedMap?.[app.id]);
               const needsUnlock = price > 0 && !isUnlocked && !isInstalled;
               const ageBadge = `${app.ageRatingSystem || 'PEGI'} ${app.ageRatingValue || '3'}`;
@@ -513,6 +522,12 @@ export function AppGroupedShelf({
                     </p>
                     <div className="flex flex-wrap items-center gap-1">
                       {isInstalled && <M3Badge kind="installed" label={t.installedBadge} />}
+                      {reward > 0 && (
+                        <M3Badge
+                          kind="reward_diamonds"
+                          label={`+${reward.toLocaleString()}`}
+                        />
+                      )}
                       {price > 0 && (
                         <M3Badge
                           kind={isUnlocked ? 'unlocked' : 'diamond_price'}
@@ -635,6 +650,7 @@ export function AppChartRow({
   const catVisual = LISTING_CATEGORY_VISUALS[listingCat] || LISTING_CATEGORY_VISUALS.apps;
   const catLabel = isRtl ? catVisual.labelAr : catVisual.label;
   const price = Math.max(0, Math.floor(app.diamondPrice || 0));
+  const reward = Math.max(0, Math.floor(app.downloadRewardDiamonds || 0));
   const needsUnlock = price > 0 && !isUnlocked && !isInstalled;
 
   const rankBadge =
@@ -682,6 +698,12 @@ export function AppChartRow({
         </p>
         <div className="flex flex-wrap items-center gap-1">
           {isInstalled && <M3Badge kind="installed" label={t.installedBadge} />}
+          {reward > 0 && (
+            <M3Badge
+              kind="reward_diamonds"
+              label={`+${reward.toLocaleString()}`}
+            />
+          )}
           {price > 0 && (
             <M3Badge
               kind={isUnlocked ? 'unlocked' : 'diamond_price'}
@@ -731,6 +753,121 @@ export function AppChartRow({
         </button>
       )}
     </div>
+  );
+}
+
+/** Storefront shelf highlighting apps with admin-configured bonus diamond rewards on download. */
+export function DownloadEarnSection({
+  apps,
+  onOpenApp,
+  onQuickDownload,
+  claimedAppIds,
+  installedMap,
+}: {
+  apps: StoreApp[];
+  onOpenApp: (app: StoreApp) => void;
+  onQuickDownload: (app: StoreApp) => void;
+  claimedAppIds?: Record<string, boolean>;
+  installedMap?: Record<string, boolean>;
+}) {
+  const { isRtl, t } = useLanguage();
+  if (apps.length === 0) return null;
+
+  return (
+    <section className="space-y-3.5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <SectionIconBadge icon={Gem} tone="tertiary" />
+          <div className="min-w-0">
+            <h2 className="font-display text-[17px] sm:text-[19px] font-bold tracking-[-0.015em] text-[var(--md-on-surface)] truncate">
+              {t.downloadAndEarnTitle}
+            </h2>
+            <p className="text-[12px] text-[var(--md-on-surface-variant)] line-clamp-1">
+              {t.downloadAndEarnSubtitle}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {apps.map((app) => {
+          const reward = Math.max(0, Math.floor(app.downloadRewardDiamonds || 0));
+          const listingCat = getAppListingCategory(app);
+          const catVisual = LISTING_CATEGORY_VISUALS[listingCat] || LISTING_CATEGORY_VISUALS.apps;
+          const catLabel = isRtl ? catVisual.labelAr : catVisual.label;
+          const isClaimed = Boolean(claimedAppIds?.[app.id]);
+          const isInstalled = Boolean(installedMap?.[getAppPackageName(app)]);
+
+          return (
+            <div
+              key={app.id}
+              role="button"
+              tabIndex={0}
+              onClick={() => onOpenApp(app)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onOpenApp(app);
+                }
+              }}
+              className="flex items-center gap-3.5 p-3.5 rounded-[22px] bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] transition-colors cursor-pointer"
+            >
+              <AppIconTile
+                title={app.title}
+                category={app.category}
+                coverUrl={app.coverUrl}
+                coverPreset={app.coverPreset}
+                sizeClass="w-14 h-14 shrink-0"
+              />
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="font-display text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--md-on-surface)] truncate leading-snug">
+                  {app.title}
+                </p>
+                <p className="text-[11px] font-medium text-[var(--md-on-surface-variant)] truncate">
+                  {catLabel} · {app.fileSize}
+                </p>
+                <div className="flex flex-wrap items-center gap-1">
+                  {isClaimed ? (
+                    <M3Badge kind="unlocked" label={t.rewardClaimed} />
+                  ) : (
+                    <M3Badge
+                      kind="reward_diamonds"
+                      label={`+${reward.toLocaleString()} ${t.diamonds}`}
+                    />
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onQuickDownload(app);
+                }}
+                className={`shrink-0 min-h-[38px] px-4 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap ${
+                  isInstalled || isClaimed
+                    ? 'bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface)] hover:brightness-95'
+                    : 'bg-amber-600 hover:bg-amber-700 text-white'
+                }`}
+              >
+                {isInstalled ? (
+                  t.open
+                ) : isClaimed ? (
+                  <>
+                    <Download className="w-3.5 h-3.5" strokeWidth={2.2} />
+                    {t.install}
+                  </>
+                ) : (
+                  <>
+                    <Gem className="w-3.5 h-3.5" strokeWidth={2.2} />
+                    {t.earnDiamonds}
+                  </>
+                )}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 

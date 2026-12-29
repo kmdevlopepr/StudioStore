@@ -31,6 +31,7 @@ import {
 } from '../utils/sqlExport.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
 import { getSqliteFileAccept } from '../utils/mobileFilePicker.ts';
+import { FilePickerButton } from './FilePickerButton.tsx';
 
 type ExportTab = 'seed' | 'schema' | 'json' | 'readme';
 
@@ -157,10 +158,7 @@ export function GitHubSqlExportPanel({
     }
   };
 
-  const handleImportSqlite = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const handleImportSqlite = async (file: File) => {
     setBusyAction('import');
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -273,21 +271,15 @@ export function GitHubSqlExportPanel({
             {busyAction === 'export' ? 'Exporting...' : 'Download store.sqlite'}
           </button>
 
-          <label
-            className={`relative overflow-hidden min-h-[40px] px-4 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#111318] text-slate-800 dark:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-800 text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
-              busyAction !== null ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
-            }`}
+          <FilePickerButton
+            accept={getSqliteFileAccept()}
+            disabled={busyAction !== null}
+            onFileSelect={handleImportSqlite}
+            className="min-h-[40px] px-4 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#111318] text-slate-800 dark:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-800 text-xs font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>{busyAction === 'import' ? 'Importing...' : 'Import .sqlite file'}</span>
-            <input
-              type="file"
-              accept={getSqliteFileAccept()}
-              disabled={busyAction !== null}
-              onChange={handleImportSqlite}
-              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
-            />
-          </label>
+          </FilePickerButton>
 
           <button
             type="button"

@@ -97,6 +97,12 @@ function saveGuestDiamonds(next: GuestDiamondState): void {
   }
 }
 
+export function getAppDownloadReward(app?: { downloadRewardDiamonds?: number } | null): number {
+  const custom = Math.floor(Number(app?.downloadRewardDiamonds || 0));
+  if (custom > 0) return Math.min(50000, custom);
+  return DIAMONDS_PER_DOWNLOAD;
+}
+
 export function awardGuestDiamonds(
   appId: string,
   appTitle: string,

@@ -52,8 +52,17 @@ service cloud.firestore {
     function isStaff() {
       return isBootstrapAdmin() || (
         isVerified() && (
-          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-          exists(/databases/$(database)/documents/adminEmails/$(userEmail()))
+          (
+            exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+            (
+              !('role' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data) ||
+              get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in ['admin', 'moderator']
+            )
+          ) ||
+          (
+            exists(/databases/$(database)/documents/adminEmails/$(userEmail())) &&
+            get(/databases/$(database)/documents/adminEmails/$(userEmail())).data.role in ['admin', 'moderator']
+          )
         )
       );
     }
@@ -63,9 +72,20 @@ service cloud.firestore {
     }
 
     function isApprovedDeveloper() {
-      return isVerified() &&
-        exists(/databases/$(database)/documents/developerProfiles/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/developerProfiles/$(request.auth.uid)).data.status == 'approved';
+      return isVerified() && (
+        (
+          exists(/databases/$(database)/documents/developerProfiles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/developerProfiles/$(request.auth.uid)).data.status == 'approved'
+        ) ||
+        (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'developer'
+        ) ||
+        (
+          exists(/databases/$(database)/documents/adminEmails/$(userEmail())) &&
+          get(/databases/$(database)/documents/adminEmails/$(userEmail())).data.role == 'developer'
+        )
+      );
     }
 
     function isValidId(id) {
@@ -180,7 +200,7 @@ service cloud.firestore {
         data.keys().hasOnly(['uid', 'email', 'role', 'addedBy', 'createdAt']) &&
         data.uid is string && data.uid == docId && isValidId(data.uid) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
-        (!('role' in data) || data.role in ['admin', 'moderator']) &&
+        (!('role' in data) || data.role in ['admin', 'moderator', 'developer']) &&
         data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128 &&
         data.createdAt is timestamp;
     }
@@ -189,7 +209,7 @@ service cloud.firestore {
       return data.keys().hasAll(['email', 'role', 'addedBy', 'createdAt']) &&
         data.keys().hasOnly(['email', 'role', 'addedBy', 'addedByEmail', 'createdAt']) &&
         data.email is string && data.email == emailId && isValidEmailId(data.email) &&
-        data.role in ['admin', 'moderator'] &&
+        data.role in ['admin', 'moderator', 'developer'] &&
         data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128 &&
         (!('addedByEmail' in data) || (data.addedByEmail is string && data.addedByEmail.size() <= 200)) &&
         data.createdAt is timestamp;
@@ -328,7 +348,7 @@ service cloud.firestore {
           'featuredOrder', 'sha256', 'featured', 'status',
           'downloadCount', 'changelog', 'packageName', 'minAndroid', 'apkArch',
           'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
-          'reviewNote', 'diamondPrice', 'createdAt', 'updatedAt'
+          'reviewNote', 'diamondPrice', 'downloadRewardDiamonds', 'createdAt', 'updatedAt'
         ]) &&
         isValidAppId(data.id) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
@@ -374,6 +394,7 @@ service cloud.firestore {
         (!('tags' in data) || isValidTagsList(data.tags)) &&
         (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 500)) &&
         (!('diamondPrice' in data) || (data.diamondPrice is int && data.diamondPrice >= 0 && data.diamondPrice <= 10000)) &&
+        (!('downloadRewardDiamonds' in data) || (data.downloadRewardDiamonds is int && data.downloadRewardDiamonds >= 0 && data.downloadRewardDiamonds <= 50000)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -493,6 +514,17 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function expectedDownloadReward(appId) {
+      return (
+        exists(/databases/$(database)/documents/apps/$(appId)) &&
+        'downloadRewardDiamonds' in get(/databases/$(database)/documents/apps/$(appId)).data &&
+        get(/databases/$(database)/documents/apps/$(appId)).data.downloadRewardDiamonds is int &&
+        get(/databases/$(database)/documents/apps/$(appId)).data.downloadRewardDiamonds > 0
+      )
+        ? get(/databases/$(database)/documents/apps/$(appId)).data.downloadRewardDiamonds
+        : 25;
+    }
+
     function isValidDiamondClaim(data, userId, claimId) {
       return data.keys().hasAll(['id', 'userId', 'appId', 'appTitle', 'version', 'amount', 'claimedAt']) &&
         data.keys().hasOnly(['id', 'userId', 'appId', 'appTitle', 'version', 'amount', 'claimedAt']) &&
@@ -501,7 +533,7 @@ service cloud.firestore {
         isValidAppId(data.appId) &&
         data.appTitle is string && data.appTitle.size() >= 1 && data.appTitle.size() <= 80 &&
         isValidVersion(data.version) &&
-        data.amount is int && data.amount == 25 &&
+        data.amount is int && data.amount == expectedDownloadReward(data.appId) &&
         data.claimedAt is timestamp;
     }
 
@@ -649,9 +681,10 @@ service cloud.firestore {
           isStaff() ||
           (
             isApprovedDeveloper() &&
-            incoming().status in ['draft', 'pending_review'] &&
+            incoming().status in ['draft', 'pending_review', 'published', 'unpublished'] &&
             incoming().featured == false &&
-            (!('diamondPrice' in incoming()) || incoming().diamondPrice == 0)
+            (!('diamondPrice' in incoming()) || incoming().diamondPrice == 0) &&
+            (!('downloadRewardDiamonds' in incoming()) || incoming().downloadRewardDiamonds == 0)
           )
         );
 
@@ -673,14 +706,14 @@ service cloud.firestore {
               'featuredGradient', 'featuredOrder', 'sha256', 'featured',
               'status', 'changelog', 'packageName', 'minAndroid', 'apkArch',
               'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
-              'reviewNote', 'diamondPrice', 'updatedAt'
+              'reviewNote', 'diamondPrice', 'downloadRewardDiamonds', 'updatedAt'
             ])
           ) ||
           (
             isApprovedDeveloper() &&
             existing().ownerId == request.auth.uid &&
             incoming().featured == existing().featured &&
-            incoming().status in ['draft', 'pending_review'] &&
+            incoming().status in ['draft', 'pending_review', 'published', 'unpublished'] &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'tagline', 'description', 'category', 'listingCategory',
               'releaseAvailability', 'countryMode', 'countries', 'authorName',
@@ -898,13 +931,13 @@ service cloud.firestore {
       allow create: if isValidId(userId) &&
         isValidRewardSummary(incoming(), userId) &&
         isOwner(userId) &&
-        incoming().diamonds == 25 &&
-        incoming().totalEarned == 25 &&
-        incoming().downloadsRewarded == 1 &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         !exists(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
-        existsAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId));
+        existsAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
+        incoming().diamonds == getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount &&
+        incoming().totalEarned == getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount &&
+        incoming().downloadsRewarded == 1;
       allow update: if isValidId(userId) &&
         isValidRewardSummary(incoming(), userId) &&
         isOwner(userId) &&
@@ -912,11 +945,11 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['diamonds', 'totalEarned', 'downloadsRewarded', 'lastClaimId', 'updatedAt']) &&
-        incoming().diamonds == existing().diamonds + 25 &&
-        incoming().totalEarned == existing().totalEarned + 25 &&
-        incoming().downloadsRewarded == existing().downloadsRewarded + 1 &&
         !exists(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
-        existsAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId));
+        existsAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
+        incoming().diamonds == existing().diamonds + getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount &&
+        incoming().totalEarned == existing().totalEarned + getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount &&
+        incoming().downloadsRewarded == existing().downloadsRewarded + 1;
       allow delete: if false;
     }
 

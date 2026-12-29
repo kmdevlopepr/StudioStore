@@ -268,6 +268,7 @@ export interface StoreApp {
   tags?: string[];
   reviewNote?: string;
   diamondPrice?: number;
+  downloadRewardDiamonds?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
   isSamplePreview?: boolean;
@@ -480,6 +481,7 @@ export interface AppFormInput {
   screenshots: string[];
   tags: string[];
   diamondPrice?: number;
+  downloadRewardDiamonds?: number;
 }
 
 export interface DiamondSummary {

@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -53,6 +53,7 @@ import { getApkFileAccept, getImageFileAccept } from '../utils/mobileFilePicker.
 import { getReadableErrorMessage } from '../utils/errors.ts';
 import { AppBannerCard, FeaturedBannerPreview } from './AppCard.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
+import { FileDropzoneButton, FilePickerButton } from './FilePickerButton.tsx';
 import { CategoryIconBadge } from './StoreIcons.tsx';
 import { resolveImageUrl } from '../utils/imageUrl.ts';
 import { connectGoogleDrive, hasDriveAccessToken } from '../firebase.ts';
@@ -118,6 +119,9 @@ export function AdminAppForm({
   const [fileSizeBytes, setFileSizeBytes] = useState(initialApp?.fileSizeBytes || 0);
   const [license, setLicense] = useState(initialApp?.license || 'Free');
   const [diamondPrice, setDiamondPrice] = useState(Math.max(0, Math.floor(initialApp?.diamondPrice || 0)));
+  const [downloadRewardDiamonds, setDownloadRewardDiamonds] = useState(
+    Math.max(0, Math.min(50000, Math.floor(initialApp?.downloadRewardDiamonds || 0)))
+  );
   const [platforms, setPlatforms] = useState<Platform[]>(initialApp?.platforms || ['Android']);
   const [downloadUrl, setDownloadUrl] = useState(initialApp?.downloadUrl || '');
   const [githubRepoUrl, setGithubRepoUrl] = useState(initialApp?.githubRepoUrl || '');
@@ -215,11 +219,8 @@ export function AdminAppForm({
     }
   };
 
-  const handleLocalFileInspect = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleLocalFileInspect = async (file: File) => {
     await inspectAndPrepareApk(file);
-    e.target.value = '';
   };
 
   const handleConnectDriveOnly = async () => {
@@ -267,9 +268,7 @@ export function AdminAppForm({
     }
   };
 
-  const handleIconFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleIconFileUpload = async (file: File) => {
     setError('');
     setIconError('');
     setUploadedIconInfo(null);
@@ -285,13 +284,10 @@ export function AdminAppForm({
       setError(msg);
     } finally {
       setUploadingIcon(false);
-      e.target.value = '';
     }
   };
 
-  const handleBgFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleBgFileUpload = async (file: File) => {
     setError('');
     setBgError('');
     setUploadedBgInfo(null);
@@ -306,7 +302,6 @@ export function AdminAppForm({
       setError(msg);
     } finally {
       setUploadingBg(false);
-      e.target.value = '';
     }
   };
 
@@ -361,6 +356,7 @@ export function AdminAppForm({
           screenshots,
           tags,
           diamondPrice,
+          downloadRewardDiamonds: isDeveloperMode ? 0 : downloadRewardDiamonds,
         },
         isEditing
       );
@@ -410,6 +406,7 @@ export function AdminAppForm({
     screenshots,
     tags,
     diamondPrice,
+    downloadRewardDiamonds: isDeveloperMode ? 0 : downloadRewardDiamonds,
   };
 
   const inputClass =
@@ -453,7 +450,12 @@ export function AdminAppForm({
 
         {/* Local APK Inspector & Pre-Publish Security Scanner */}
         <div className="space-y-3">
-          <label className="relative overflow-hidden block rounded-2xl border border-dashed border-slate-300 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#121417]/60 hover:border-[#D91E18] p-5 cursor-pointer transition-colors">
+          <FileDropzoneButton
+            accept={getApkFileAccept()}
+            disabled={hashing}
+            onFileSelect={handleLocalFileInspect}
+            className="block rounded-2xl border border-dashed border-slate-300 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#121417]/60 hover:border-[#D91E18] p-5 cursor-pointer transition-colors aria-disabled:opacity-60 aria-disabled:cursor-not-allowed"
+          >
             <div className="flex items-center gap-4">
               <div className="w-11 h-11 rounded-xl bg-[#FDECEC] dark:bg-[#D91E18]/20 flex items-center justify-center text-[#D91E18] dark:text-[#FF8A85] shrink-0">
                 {hashing ? (
@@ -473,14 +475,7 @@ export function AdminAppForm({
                 </p>
               </div>
             </div>
-            <input
-              type="file"
-              accept={getApkFileAccept()}
-              disabled={hashing}
-              onChange={handleLocalFileInspect}
-              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
-            />
-          </label>
+          </FileDropzoneButton>
 
           {scanReport && (
             <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#15181F] p-4 space-y-2.5">
@@ -812,6 +807,48 @@ export function AdminAppForm({
                 className={inputClass}
               />
             </div>
+
+            {!isDeveloperMode && (
+              <div className="sm:col-span-2">
+                <label htmlFor="app-download-reward" className={labelClass}>
+                  Download reward diamonds (0 = default 25)
+                </label>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <input
+                    id="app-download-reward"
+                    type="number"
+                    min={0}
+                    max={50000}
+                    value={downloadRewardDiamonds}
+                    onChange={(e) =>
+                      setDownloadRewardDiamonds(
+                        Math.max(0, Math.min(50000, Math.floor(Number(e.target.value) || 0)))
+                      )
+                    }
+                    className={inputClass}
+                  />
+                  <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                    {[0, 100, 250, 500, 1000].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setDownloadRewardDiamonds(preset)}
+                        className={`px-2.5 py-2 rounded-lg text-[11px] font-semibold tabular-nums border transition-colors ${
+                          downloadRewardDiamonds === preset
+                            ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                            : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                        }`}
+                      >
+                        {preset === 0 ? 'Default' : `+${preset}`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400">
+                  Set a bonus amount to feature this app in Download &amp; Earn Diamonds.
+                </p>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1122,27 +1159,26 @@ export function AdminAppForm({
                     </button>
                   ) : null}
 
-                  <label
-                    className={`relative overflow-hidden min-h-[36px] px-4 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#1E232D] text-xs font-semibold text-slate-800 dark:text-zinc-100 inline-flex items-center gap-2 cursor-pointer hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors ${
-                      uploadingApkToDrive || hashing ? 'opacity-60 pointer-events-none' : ''
-                    }`}
+                  <FilePickerButton
+                    accept={getApkFileAccept()}
+                    disabled={uploadingApkToDrive || hashing}
+                    onFileSelect={async (file) => {
+                      if (!hasDriveAccessToken()) {
+                        // Start Drive auth/upload immediately before async SHA-256 scan so popup blockers allow it.
+                        await Promise.all([
+                          handleUploadSelectedApkToDrive(file),
+                          inspectAndPrepareApk(file),
+                        ]);
+                      } else {
+                        await inspectAndPrepareApk(file);
+                        await handleUploadSelectedApkToDrive(file);
+                      }
+                    }}
+                    className="min-h-[36px] px-4 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#1E232D] text-xs font-semibold text-slate-800 dark:text-zinc-100 inline-flex items-center gap-2 cursor-pointer hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     <Upload className="w-3.5 h-3.5 shrink-0" />
                     <span>{selectedApkFile ? 'Pick another APK & upload' : 'Select APK & upload to Drive'}</span>
-                    <input
-                      type="file"
-                      accept={getApkFileAccept()}
-                      disabled={uploadingApkToDrive || hashing}
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = '';
-                        if (!file) return;
-                        await inspectAndPrepareApk(file);
-                        await handleUploadSelectedApkToDrive(file);
-                      }}
-                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
-                    />
-                  </label>
+                  </FilePickerButton>
                 </div>
 
                 {uploadingApkToDrive && (
@@ -1306,21 +1342,15 @@ export function AdminAppForm({
             />
             <div className="flex flex-col gap-2 min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <label
-                  className={`relative overflow-hidden min-h-[40px] px-4 py-2 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                    uploadingIcon ? 'opacity-60 pointer-events-none' : ''
-                  }`}
+                <FilePickerButton
+                  accept={getImageFileAccept()}
+                  disabled={uploadingIcon}
+                  onFileSelect={handleIconFileUpload}
+                  className="min-h-[40px] px-4 py-2 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <ImagePlus className="w-3.5 h-3.5 shrink-0" />
                   <span>{uploadingIcon ? 'Processing icon...' : 'Upload app icon'}</span>
-                  <input
-                    type="file"
-                    accept={getImageFileAccept()}
-                    disabled={uploadingIcon}
-                    onChange={handleIconFileUpload}
-                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
-                  />
-                </label>
+                </FilePickerButton>
 
                 {coverUrl && (
                   <button
@@ -1426,21 +1456,15 @@ export function AdminAppForm({
           <FeaturedBannerPreview app={previewApp} />
 
           <div className="flex flex-wrap items-center gap-2">
-            <label
-              className={`relative overflow-hidden min-h-[40px] px-4 py-2 rounded-full bg-[var(--md-primary-container)] hover:brightness-95 text-[var(--md-on-primary-container)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
-                uploadingBg ? 'opacity-60 pointer-events-none' : ''
-              }`}
+            <FilePickerButton
+              accept={getImageFileAccept()}
+              disabled={uploadingBg}
+              onFileSelect={handleBgFileUpload}
+              className="min-h-[40px] px-4 py-2 rounded-full bg-[var(--md-primary-container)] hover:brightness-95 text-[var(--md-on-primary-container)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <ImagePlus className="w-3.5 h-3.5 shrink-0" />
               <span>{uploadingBg ? 'Processing background...' : 'Upload background'}</span>
-              <input
-                type="file"
-                accept={getImageFileAccept()}
-                disabled={uploadingBg}
-                onChange={handleBgFileUpload}
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
-              />
-            </label>
+            </FilePickerButton>
             {featuredBgUrl && (
               <button
                 type="button"
@@ -1612,39 +1636,28 @@ export function AdminAppForm({
             </div>
           )}
           <div className="flex flex-wrap gap-2">
-            <label
-              className={`relative overflow-hidden min-h-[40px] px-3.5 py-2 rounded-full bg-white dark:bg-[#1E232D] border border-slate-200 dark:border-zinc-700 text-xs font-semibold text-slate-800 dark:text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                uploadingShot || screenshots.length >= FIELD_LIMITS.screenshotsCountMax
-                  ? 'opacity-60 pointer-events-none'
-                  : ''
-              }`}
+            <FilePickerButton
+              accept={getImageFileAccept()}
+              disabled={uploadingShot || screenshots.length >= FIELD_LIMITS.screenshotsCountMax}
+              onFileSelect={async (file) => {
+                if (screenshots.length >= FIELD_LIMITS.screenshotsCountMax) return;
+                setUploadingShot(true);
+                try {
+                  const res = await compressUploadedFeaturedBackground(file);
+                  setScreenshots((prev) =>
+                    [...prev, res.dataUrl].slice(0, FIELD_LIMITS.screenshotsCountMax)
+                  );
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Could not upload screenshot.');
+                } finally {
+                  setUploadingShot(false);
+                }
+              }}
+              className="min-h-[40px] px-3.5 py-2 rounded-full bg-white dark:bg-[#1E232D] border border-slate-200 dark:border-zinc-700 text-xs font-semibold text-slate-800 dark:text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <ImagePlus className="w-3.5 h-3.5 shrink-0" />
               <span>{uploadingShot ? 'Uploading…' : 'Upload screenshot'}</span>
-              <input
-                type="file"
-                accept={getImageFileAccept()}
-                disabled={uploadingShot || screenshots.length >= FIELD_LIMITS.screenshotsCountMax}
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  if (screenshots.length >= FIELD_LIMITS.screenshotsCountMax) return;
-                  setUploadingShot(true);
-                  try {
-                    const res = await compressUploadedFeaturedBackground(file);
-                    setScreenshots((prev) =>
-                      [...prev, res.dataUrl].slice(0, FIELD_LIMITS.screenshotsCountMax)
-                    );
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : 'Could not upload screenshot.');
-                  } finally {
-                    setUploadingShot(false);
-                    e.target.value = '';
-                  }
-                }}
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
-              />
-            </label>
+            </FilePickerButton>
             <input
               type="text"
               inputMode="url"

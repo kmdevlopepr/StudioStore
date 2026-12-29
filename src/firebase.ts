@@ -172,6 +172,30 @@ export function getReadableErrorMessage(
   if (raw.includes('unauthorized-domain')) {
     return 'Google sign-in is temporarily unavailable here. Please sign in with email below.';
   }
+  if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password')) {
+    return 'Incorrect email or password. Please try again.';
+  }
+  if (raw.includes('auth/user-not-found')) {
+    return 'No account found for that email. Create an account first.';
+  }
+  if (raw.includes('auth/email-already-in-use')) {
+    return 'An account with that email already exists. Switch to Sign in.';
+  }
+  if (raw.includes('auth/weak-password')) {
+    return 'Password must be at least 6 characters long.';
+  }
+  if (raw.includes('auth/invalid-email')) {
+    return 'Please enter a valid email address.';
+  }
+  if (raw.includes('auth/too-many-requests')) {
+    return 'Too many failed attempts. Please wait a minute and try again.';
+  }
+  if (raw.includes('auth/user-disabled')) {
+    return 'This account has been disabled. Contact the store administrator.';
+  }
+  if (raw.includes('auth/operation-not-allowed')) {
+    return 'This sign-in method is currently disabled in Firebase Console.';
+  }
   if (raw.includes('the client is offline') || raw.includes('network-request-failed')) {
     return 'You appear to be offline. Reconnect and try again.';
   }
@@ -321,10 +345,142 @@ export async function signInWithGoogle(): Promise<User> {
   }
 }
 
-export async function connectGoogleDrive(): Promise<{ user: User; accessToken: string }> {
+interface GisTokenResponse {
+  access_token?: string;
+  error?: string;
+  error_description?: string;
+}
+
+interface GisTokenClient {
+  requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+}
+
+interface GoogleAccountsOAuth2 {
+  initTokenClient: (config: {
+    client_id: string;
+    scope: string;
+    hint?: string;
+    callback: (response: GisTokenResponse) => void;
+    error_callback?: (error: { type?: string; message?: string }) => void;
+  }) => GisTokenClient;
+}
+
+let gisLoadPromise: Promise<GoogleAccountsOAuth2 | null> | null = null;
+
+function loadGoogleIdentityOAuth2(): Promise<GoogleAccountsOAuth2 | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  const existing = (window as unknown as { google?: { accounts?: { oauth2?: GoogleAccountsOAuth2 } } })
+    .google?.accounts?.oauth2;
+  if (existing) return Promise.resolve(existing);
+  if (gisLoadPromise) return gisLoadPromise;
+
+  gisLoadPromise = new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    const timeout = window.setTimeout(() => {
+      resolve(null);
+    }, 6000);
+    script.onload = () => {
+      window.clearTimeout(timeout);
+      const oauth2 = (window as unknown as { google?: { accounts?: { oauth2?: GoogleAccountsOAuth2 } } })
+        .google?.accounts?.oauth2;
+      resolve(oauth2 || null);
+    };
+    script.onerror = () => {
+      window.clearTimeout(timeout);
+      gisLoadPromise = null;
+      resolve(null);
+    };
+    document.head.appendChild(script);
+  });
+  return gisLoadPromise;
+}
+
+function requestDriveTokenViaGis(oauth2: GoogleAccountsOAuth2, hint?: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    try {
+      const client = oauth2.initTokenClient({
+        client_id: googleOAuthClientId,
+        scope: SCOPES.join(' '),
+        hint: hint || undefined,
+        callback: (response) => {
+          if (response.error) {
+            reject(
+              new Error(
+                response.error_description ||
+                  (response.error === 'access_denied'
+                    ? 'Google Drive permission was denied. Allow Drive access and try again.'
+                    : `Google Drive authorization failed (${response.error}).`)
+              )
+            );
+            return;
+          }
+          if (!response.access_token) {
+            reject(new Error('Google Drive did not return an upload access token.'));
+            return;
+          }
+          resolve(response.access_token);
+        },
+        error_callback: (err) => {
+          const t = err?.type || '';
+          if (t === 'popup_closed') {
+            reject(new Error('Google Drive authorization window was closed before finishing.'));
+          } else if (t === 'popup_failed_to_open') {
+            reject(new Error('Pop-up was blocked by your browser. Allow pop-ups for this site and try again.'));
+          } else {
+            reject(new Error(err?.message || 'Google Drive pop-up could not open.'));
+          }
+        },
+      });
+      client.requestAccessToken({ prompt: 'consent' });
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error('Could not start Google Drive authorization.'));
+    }
+  });
+}
+
+export async function connectGoogleDrive(): Promise<{ user: User | null; accessToken: string }> {
+  const currentUser = firebaseAuth?.currentUser || null;
+  const isGoogleSignedIn = Boolean(
+    currentUser?.providerData.some((p) => p.providerId === 'google.com')
+  );
+
+  // Prefer Google Identity Services token flow so email/password accounts never get signed out or replaced.
+  if (googleOAuthClientId && !isCapacitorAndroidShell()) {
+    const oauth2 = await loadGoogleIdentityOAuth2();
+    if (oauth2) {
+      isConnectingDrive = true;
+      try {
+        const token = await requestDriveTokenViaGis(oauth2, currentUser?.email || undefined);
+        cachedDriveAccessToken = token;
+        return { user: currentUser, accessToken: token };
+      } catch (gisErr) {
+        const msg = gisErr instanceof Error ? gisErr.message : String(gisErr);
+        // Only fall back to Firebase popup when the user is already a Google user or signed out.
+        if (
+          msg.includes('closed before finishing') ||
+          msg.includes('denied') ||
+          msg.includes('blocked') ||
+          (currentUser && !isGoogleSignedIn)
+        ) {
+          throw gisErr;
+        }
+      } finally {
+        isConnectingDrive = false;
+      }
+    }
+  }
+
   if (!firebaseAuth) {
     throw new Error(
       'Google Drive upload is unavailable in this session. Paste a public Google Drive APK link instead.'
+    );
+  }
+  if (currentUser && !isGoogleSignedIn) {
+    throw new Error(
+      'Could not open Google Drive authorization for your email account. Allow pop-ups, check your connection, or paste a public Google Drive APK link below.'
     );
   }
   isConnectingDrive = true;

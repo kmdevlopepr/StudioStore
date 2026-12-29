@@ -28,6 +28,7 @@ import {
 } from '../types.ts';
 import {
   auth,
+  hasDriveAccessToken,
   reloadFirebaseUser,
   sendAccountVerificationEmail,
 } from '../firebase.ts';
@@ -47,11 +48,13 @@ import { getApkFileAccept } from '../utils/mobileFilePicker.ts';
 import { formatBytes } from '../utils/sqlExport.ts';
 import { AdminAppForm } from './AdminAppForm.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
+import { FilePickerButton } from './FilePickerButton.tsx';
 
 interface DeveloperPortalProps {
   user: StoreUser;
   profile: DeveloperProfile | null;
   onRefreshProfile: () => Promise<void>;
+  onRefreshAuth?: () => Promise<void>;
   onRefreshStore: () => Promise<void>;
   onNotify: (msg: string, type?: 'info' | 'success' | 'error') => void;
   onConnectGoogle?: () => void;
@@ -61,6 +64,7 @@ export function DeveloperPortal({
   user,
   profile,
   onRefreshProfile,
+  onRefreshAuth,
   onRefreshStore,
   onNotify,
   onConnectGoogle,
@@ -122,7 +126,11 @@ export function DeveloperPortal({
       const reloaded = await reloadFirebaseUser();
       if (reloaded?.emailVerified) {
         onNotify('Email verified successfully! You can now publish live apps.', 'success');
-        await onRefreshProfile();
+        if (onRefreshAuth) {
+          await onRefreshAuth();
+        } else {
+          await onRefreshProfile();
+        }
       } else {
         onNotify('Email is not yet verified. Please click the link in your email first.', 'info');
       }
@@ -186,14 +194,18 @@ export function DeveloperPortal({
   };
 
   const handleSaveDevApp = async (input: AppFormInput, isEditing: boolean) => {
-    await saveApp(input, user, isEditing, { isStaffWrite: false });
+    await saveApp(input, user, isEditing, { isStaffWrite: isOwner });
     await loadWorkspace();
     await onRefreshStore();
     setCreatingNew(false);
     setEditingApp(null);
     onNotify(
-      input.status === 'pending_review'
+      input.status === 'published'
+        ? `${input.title} published live to the store!`
+        : input.status === 'pending_review'
         ? `${input.title} submitted for admin approval.`
+        : input.status === 'unpublished'
+        ? `${input.title} unpublished from the store.`
         : `${input.title} saved as draft.`,
       'success'
     );
@@ -218,10 +230,11 @@ export function DeveloperPortal({
           sha256: relSha256 || releaseApp.sha256,
         },
         user,
-        { isStaffWrite: false }
+        { isStaffWrite: isOwner }
       );
       setReleaseApp(null);
       await loadWorkspace();
+      await onRefreshStore();
       onNotify(`Released v${relVersion.trim()} for ${releaseApp.title}.`, 'success');
     } catch (err) {
       setRelError(getReadableErrorMessage(err, 'Could not save release.'));
@@ -666,34 +679,36 @@ export function DeveloperPortal({
               <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
                 Upload APK to Google Drive (optional)
               </label>
-              <label
-                className={`relative overflow-hidden flex items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 dark:border-white/20 px-3 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer hover:border-[#D91E18] ${
-                  relUploadingDrive ? 'opacity-60 pointer-events-none' : ''
-                }`}
-              >
-                {relUploadingDrive ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin text-[#D91E18]" />
-                    <span>Uploading APK to Google Drive… {relDriveProgress}%</span>
-                  </>
-                ) : (
-                  <>
-                    <CloudUpload className="h-4 w-4 text-[#D91E18]" />
-                    <span>Select new .apk &amp; upload to Google Drive</span>
-                  </>
-                )}
-                <input
-                  type="file"
-                  accept={getApkFileAccept()}
-                  disabled={relUploadingDrive}
-                  onChange={async (ev) => {
-                    const file = ev.target.files?.[0];
-                    ev.target.value = '';
-                    if (!file || !releaseApp) return;
-                    setRelError('');
-                    setRelUploadingDrive(true);
-                    setRelDriveProgress(0);
-                    try {
+              <FilePickerButton
+                accept={getApkFileAccept()}
+                disabled={relUploadingDrive}
+                onFileSelect={async (file) => {
+                  if (!releaseApp) return;
+                  setRelError('');
+                  setRelUploadingDrive(true);
+                  setRelDriveProgress(0);
+                  try {
+                    const needsAuth = !hasDriveAccessToken();
+                    if (needsAuth) {
+                      // Start Drive upload first so OAuth popup is not delayed behind SHA-256 hashing.
+                      const [uploaded, scan] = await Promise.all([
+                        uploadApkToGoogleDrive(file, {
+                          appId: releaseApp.id,
+                          onProgress: (pct) => setRelDriveProgress(pct),
+                        }),
+                        validateAndScanApkFile(file, {
+                          expectedPackageName: releaseApp.packageName,
+                          previousSha256: releaseApp.sha256,
+                          previousVersion: releaseApp.currentVersion,
+                        }).catch(() => null),
+                      ]);
+                      setRelUrl(uploaded.downloadUrl);
+                      setRelFileName(uploaded.fileName);
+                      setRelFileSize(formatBytes(uploaded.sizeBytes));
+                      setRelFileSizeBytes(Math.floor(uploaded.sizeBytes));
+                      if (scan?.sha256) setRelSha256(scan.sha256);
+                      onNotify(`Uploaded ${uploaded.fileName} to Google Drive.`, 'success');
+                    } else {
                       const scan = await validateAndScanApkFile(file, {
                         expectedPackageName: releaseApp.packageName,
                         previousSha256: releaseApp.sha256,
@@ -709,17 +724,29 @@ export function DeveloperPortal({
                       setRelFileSizeBytes(Math.floor(uploaded.sizeBytes));
                       setRelSha256(scan.sha256);
                       onNotify(`Uploaded ${uploaded.fileName} to Google Drive.`, 'success');
-                    } catch (err) {
-                      setRelError(
-                        getReadableErrorMessage(err, 'Could not upload APK to Google Drive.')
-                      );
-                    } finally {
-                      setRelUploadingDrive(false);
                     }
-                  }}
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                />
-              </label>
+                  } catch (err) {
+                    setRelError(
+                      getReadableErrorMessage(err, 'Could not upload APK to Google Drive.')
+                    );
+                  } finally {
+                    setRelUploadingDrive(false);
+                  }
+                }}
+                className="w-full flex items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 dark:border-white/20 px-3 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer hover:border-[#D91E18] disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {relUploadingDrive ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin text-[#D91E18]" />
+                    <span>Uploading APK to Google Drive… {relDriveProgress}%</span>
+                  </>
+                ) : (
+                  <>
+                    <CloudUpload className="h-4 w-4 text-[#D91E18]" />
+                    <span>Select new .apk &amp; upload to Google Drive</span>
+                  </>
+                )}
+              </FilePickerButton>
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">

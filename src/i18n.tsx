@@ -181,6 +181,11 @@ interface Translations {
   maybeLater: string;
   needMoreDiamonds: string;
   unlockSuccess: string;
+  downloadAndEarnTitle: string;
+  downloadAndEarnSubtitle: string;
+  earnDiamonds: string;
+  bonusRewardLabel: string;
+  rewardClaimed: string;
 }
 
 const EN: Translations = {
@@ -355,6 +360,11 @@ const EN: Translations = {
   maybeLater: 'Maybe later',
   needMoreDiamonds: 'Need more Diamonds to unlock this app. Claim your daily +10 or download free apps.',
   unlockSuccess: 'Unlocked! Ready to install.',
+  downloadAndEarnTitle: 'Download & Earn Diamonds',
+  downloadAndEarnSubtitle: 'Install featured partner apps to earn bonus Diamonds instantly.',
+  earnDiamonds: 'Earn',
+  bonusRewardLabel: 'Download & earn',
+  rewardClaimed: 'Claimed',
 };
 
 const AR: Translations = {
@@ -529,6 +539,11 @@ const AR: Translations = {
   maybeLater: 'لاحقًا',
   needMoreDiamonds: 'تحتاج إلى مزيد من الألماس لفتح هذا التطبيق. احصل على مكافأتك اليومية +10 أو نزّل تطبيقات مجانية.',
   unlockSuccess: 'تم الفتح بنجاح! جاهز للتثبيت.',
+  downloadAndEarnTitle: 'حمّل واكسب الألماس',
+  downloadAndEarnSubtitle: 'ثبّت هذه التطبيقات المميزة لتحصل على مكافآت ألماس كبيرة فورًا.',
+  earnDiamonds: 'اكسب',
+  bonusRewardLabel: 'حمّل واكسب',
+  rewardClaimed: 'تم الاستلام',
 };
 
 interface LanguageContextValue {

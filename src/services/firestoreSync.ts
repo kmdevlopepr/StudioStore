@@ -161,6 +161,10 @@ function docToStoreApp(data: DocumentData, docId: string): StoreApp {
       typeof data.diamondPrice === 'number'
         ? Math.max(0, Math.min(10000, Math.floor(data.diamondPrice)))
         : 0,
+    downloadRewardDiamonds:
+      typeof data.downloadRewardDiamonds === 'number'
+        ? Math.max(0, Math.min(50000, Math.floor(data.downloadRewardDiamonds)))
+        : 0,
     createdAt: toIsoString(data.createdAt),
     updatedAt: toIsoString(data.updatedAt),
   };
@@ -606,6 +610,10 @@ export async function upsertCloudApp(
       0,
       Math.min(10000, Math.floor(Number(app.diamondPrice || 0)))
     );
+    editableFields.downloadRewardDiamonds = Math.max(
+      0,
+      Math.min(50000, Math.floor(Number(app.downloadRewardDiamonds || 0)))
+    );
   }
 
   try {
@@ -622,6 +630,9 @@ export async function upsertCloudApp(
         reviewNote: '',
         diamondPrice: isStaffWrite
           ? Math.max(0, Math.min(10000, Math.floor(Number(app.diamondPrice || 0))))
+          : 0,
+        downloadRewardDiamonds: isStaffWrite
+          ? Math.max(0, Math.min(50000, Math.floor(Number(app.downloadRewardDiamonds || 0))))
           : 0,
         ownerId: currentUser.uid,
         downloadCount: 0,
@@ -871,13 +882,13 @@ export async function fetchCloudStaffRole(uid: string, email: string): Promise<S
       const emailSnap = await getDoc(doc(db, 'adminEmails', cleanEmail));
       if (emailSnap.exists()) {
         const r = emailSnap.data()?.role;
-        return r === 'admin' ? 'admin' : 'moderator';
+        return r === 'admin' ? 'admin' : r === 'developer' ? 'developer' : 'moderator';
       }
     }
     const uidSnap = await getDoc(doc(db, 'admins', uid));
     if (uidSnap.exists()) {
       const r = uidSnap.data()?.role;
-      return r === 'moderator' ? 'moderator' : 'admin';
+      return r === 'moderator' ? 'moderator' : r === 'developer' ? 'developer' : 'admin';
     }
   } catch {
     // Non-staff users get permission denied reading other roles cleanly
@@ -921,7 +932,7 @@ export async function fetchCloudAdminEmails(): Promise<AdminEmailRecord[] | null
       const data = d.data();
       return {
         email: String(data.email || d.id),
-        role: data.role === 'admin' ? 'admin' : 'moderator',
+        role: data.role === 'admin' ? 'admin' : data.role === 'developer' ? 'developer' : 'moderator',
         addedBy: String(data.addedBy || ''),
         addedByEmail: String(data.addedByEmail || ''),
         createdAt: toIsoString(data.createdAt),

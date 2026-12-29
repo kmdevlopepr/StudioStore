@@ -22,7 +22,6 @@ import { getReadableErrorMessage } from './utils/errors.ts';
 import {
   DEFAULT_STORE_CONFIG,
   DIAMONDS_DAILY_BONUS,
-  DIAMONDS_PER_DOWNLOAD,
   type DeveloperProfile,
   type DiamondClaim,
   type DiamondRankEntry,
@@ -66,10 +65,15 @@ import {
   syncUserProfile,
   toggleBookmark,
 } from './services/storeService.ts';
-import { isCapacitorAndroidShell, onFirebaseAuthChanged } from './firebase.ts';
+import {
+  isCapacitorAndroidShell,
+  onFirebaseAuthChanged,
+  reloadFirebaseUser,
+} from './firebase.ts';
 import {
   awardGuestDiamonds,
   buildDiamondClaimId,
+  getAppDownloadReward,
   getTodayDateKey,
   hasClaimedDailyToday,
   loadGuestDiamonds,
@@ -98,6 +102,7 @@ import {
   AppChartRow,
   AppGroupedShelf,
   AppShelf,
+  DownloadEarnSection,
 } from './components/AppCard.tsx';
 import { CategoriesView } from './components/CategoriesView.tsx';
 import { TrendingSection } from './components/TrendingSection.tsx';
@@ -441,14 +446,16 @@ function StudioStoreApp() {
       if (!active) return;
       try {
         if (fbUser) {
-          const synced = await syncGoogleUserToSqlite(fbUser);
+          const isGoogle = fbUser.providerData.some((p) => p.providerId === 'google.com');
+          const synced = await syncGoogleUserToSqlite(fbUser, isGoogle ? 'google' : 'email');
           if (!active) return;
           if (!authReadyRef.current || appliedUidRef.current !== synced.uid) {
             await applyAuthenticatedUser(synced);
           }
           return;
         }
-        if (getSessionProvider() === 'google') {
+        const currentProvider = getSessionProvider();
+        if (currentProvider === 'google' || currentProvider === 'email') {
           await signOutLocalAccount();
           if (!active) return;
           if (!authReadyRef.current || appliedUidRef.current !== null) {
@@ -539,7 +546,7 @@ function StudioStoreApp() {
       unsubConfig();
       unsubCatalog();
     };
-  }, [authReady, isOnline, staffAccess.isStaff, user?.uid, refreshApps]);
+  }, [authReady, isOnline, staffAccess.isStaff, user?.uid, user?.emailVerified, refreshApps]);
 
   const hasCloudApps = cloudApps.length > 0;
   const displayApps = cloudApps;
@@ -557,6 +564,29 @@ function StudioStoreApp() {
     () => publicApps.filter((a) => Math.max(0, Math.floor(a.diamondPrice || 0)) > 0),
     [publicApps]
   );
+
+  const rewardApps = useMemo(
+    () =>
+      publicApps
+        .filter((a) => Math.max(0, Math.floor(a.downloadRewardDiamonds || 0)) > 0)
+        .sort(
+          (a, b) =>
+            Math.max(0, Math.floor(b.downloadRewardDiamonds || 0)) -
+            Math.max(0, Math.floor(a.downloadRewardDiamonds || 0))
+        ),
+    [publicApps]
+  );
+
+  const claimedRewardAppIds = useMemo(() => {
+    const map: Record<string, boolean> = {};
+    for (const app of rewardApps) {
+      const claimId = buildDiamondClaimId(app.id, app.currentVersion);
+      if (diamondClaims.some((c) => c.id === claimId)) {
+        map[app.id] = true;
+      }
+    }
+    return map;
+  }, [rewardApps, diamondClaims]);
 
   const unreadOfferCount = useMemo(
     () =>
@@ -878,9 +908,33 @@ function StudioStoreApp() {
     setAuthModalOpen(true);
   };
 
+  const refreshAuthenticatedUser = useCallback(async () => {
+    try {
+      const reloaded = await reloadFirebaseUser();
+      if (reloaded) {
+        const isGoogle = reloaded.providerData.some((p) => p.providerId === 'google.com');
+        const synced = await syncGoogleUserToSqlite(reloaded, isGoogle ? 'google' : 'email');
+        await applyAuthenticatedUser(synced);
+      } else if (user?.uid) {
+        await refreshDeveloperProfile(user.uid);
+      }
+    } catch {
+      if (user?.uid) {
+        await refreshDeveloperProfile(user.uid);
+      }
+    }
+  }, [applyAuthenticatedUser, refreshDeveloperProfile, user?.uid]);
+
   const handleAuthenticated = async (signedInUser: StoreUser) => {
     await applyAuthenticatedUser(signedInUser);
-    showToast(`Welcome, ${signedInUser.displayName}.`);
+    if (signedInUser.emailVerified === false) {
+      showToast(
+        `Welcome, ${signedInUser.displayName}. Verify your email inbox to publish apps and unlock full cloud sync.`,
+        'info'
+      );
+    } else {
+      showToast(`Welcome, ${signedInUser.displayName}.`, 'success');
+    }
   };
 
   const handleSignOut = async () => {
@@ -896,16 +950,18 @@ function StudioStoreApp() {
 
   const handleRecordDownload = async (app: StoreApp, targetVersion?: string) => {
     const ver = targetVersion || app.currentVersion;
+    const rewardAmount = getAppDownloadReward(app);
 
-    // Award +25 Diamonds once per unique appId + version
+    // Award Diamonds once per unique appId + version (admin-configured amount or default +25)
     if (user && user.emailVerified) {
       const claimPromise = awardDownloadDiamonds(app, ver, user);
       const gen = authGenRef.current;
       claimPromise
         .then((res) => {
           if (!res.awarded || gen !== authGenRef.current) return;
+          const earned = res.amount || rewardAmount;
           setDiamonds(res.diamonds);
-          setTotalEarned((prev) => prev + DIAMONDS_PER_DOWNLOAD);
+          setTotalEarned((prev) => prev + earned);
           setDownloadsRewarded((prev) => prev + 1);
           setDiamondClaims((prev) => {
             if (prev.some((c) => c.id === res.claimId)) return prev;
@@ -915,24 +971,24 @@ function StudioStoreApp() {
               appId: app.id,
               appTitle: app.title,
               version: ver,
-              amount: DIAMONDS_PER_DOWNLOAD,
+              amount: earned,
               claimedAt: new Date().toISOString(),
             };
             return [entry, ...prev].slice(0, 60);
           });
           setDiamondPulse((p) => p + 1);
-          showToast(`+${DIAMONDS_PER_DOWNLOAD} ${t.diamonds} · ${app.title}`);
+          showToast(`+${earned.toLocaleString()} ${t.diamonds} · ${app.title}`);
         })
         .catch(() => {});
     } else {
-      const { state, awarded } = awardGuestDiamonds(app.id, app.title, ver);
+      const { state, awarded } = awardGuestDiamonds(app.id, app.title, ver, rewardAmount);
       if (awarded) {
         setDiamonds(state.diamonds);
         setTotalEarned(state.totalEarned);
         setDownloadsRewarded(state.downloadsRewarded);
         setDiamondClaims(state.claims);
         setDiamondPulse((p) => p + 1);
-        showToast(`+${DIAMONDS_PER_DOWNLOAD} ${t.diamonds} · ${app.title}`);
+        showToast(`+${rewardAmount.toLocaleString()} ${t.diamonds} · ${app.title}`);
       }
     }
 
@@ -1881,6 +1937,7 @@ function StudioStoreApp() {
                 user={user}
                 profile={developerProfile}
                 onRefreshProfile={() => refreshDeveloperProfile(user.uid)}
+                onRefreshAuth={refreshAuthenticatedUser}
                 onRefreshStore={async () => {
                   await refreshApps(true);
                 }}
@@ -2181,6 +2238,15 @@ function StudioStoreApp() {
                           const node = (
                             <div key="suggested" className="space-y-7 sm:space-y-9">
                               {!renderedShortcuts && shortcutBar}
+                              {rewardApps.length > 0 && (
+                                <DownloadEarnSection
+                                  apps={rewardApps}
+                                  onOpenApp={(item) => setSelectedApp(item)}
+                                  onQuickDownload={handleQuickDownload}
+                                  claimedAppIds={claimedRewardAppIds}
+                                  installedMap={nativeInstalledMap}
+                                />
+                              )}
                               <AppGroupedShelf
                                 title={t.suggestedForYou}
                                 icon={Trophy}

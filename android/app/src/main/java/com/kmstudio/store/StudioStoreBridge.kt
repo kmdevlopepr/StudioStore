@@ -81,6 +81,7 @@ class StudioStoreBridge(
 
     init {
         ensureNotificationChannel()
+        restoreTrackedApkDownloads()
     }
 
     fun updateCurrentUrl(url: String?) {
@@ -468,7 +469,9 @@ class StudioStoreBridge(
                     ).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                    appContext.startActivity(settingsIntent)
+                    if (settingsIntent.resolveActivity(packageManager) != null) {
+                        appContext.startActivity(settingsIntent)
+                    }
                 } catch (_: Throwable) {
                     // Ignore
                 }
@@ -544,21 +547,29 @@ class StudioStoreBridge(
         if (formMatch != null) {
             val actionUrl = formMatch.groupValues[1].replace("&amp;", "&")
             val body = formMatch.groupValues[2]
-            val uriBuilder = Uri.parse(actionUrl).buildUpon()
-            val inputRegex = Regex(
-                """<input[^>]*name=["']([^"']+)["'][^>]*value=["']([^"']*)["'][^>]*>""",
-                RegexOption.IGNORE_CASE
-            )
+            val parsedAction = Uri.parse(actionUrl)
+            val existingParams = LinkedHashMap<String, String>()
+            for (key in parsedAction.queryParameterNames) {
+                existingParams[key] = parsedAction.getQueryParameter(key).orEmpty()
+            }
+            val inputTagRegex = Regex("""<input\b[^>]*>""", RegexOption.IGNORE_CASE)
+            val nameAttrRegex = Regex("""\bname=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            val valueAttrRegex = Regex("""\bvalue=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
             var foundAny = false
-            for (input in inputRegex.findAll(body)) {
-                val name = input.groupValues[1]
-                val value = input.groupValues[2]
+            for (tagMatch in inputTagRegex.findAll(body)) {
+                val tag = tagMatch.value
+                val name = nameAttrRegex.find(tag)?.groupValues?.get(1).orEmpty()
+                val value = valueAttrRegex.find(tag)?.groupValues?.get(1).orEmpty()
                 if (name.isNotBlank()) {
-                    uriBuilder.appendQueryParameter(name, value)
+                    existingParams[name] = value
                     foundAny = true
                 }
             }
             if (foundAny) {
+                val uriBuilder = parsedAction.buildUpon().clearQuery()
+                for ((k, v) in existingParams) {
+                    uriBuilder.appendQueryParameter(k, v)
+                }
                 return uriBuilder.build().toString()
             }
         }
@@ -800,6 +811,7 @@ class StudioStoreBridge(
                 readTimeout = 60_000
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/vnd.android.package-archive,application/octet-stream,*/*")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}) AppleWebKit/537.36 (KHTML, like Gecko) KMStudioStore/3.0")
                 if (cookieJar.isNotEmpty()) {
                     setRequestProperty(
                         "Cookie",
@@ -923,6 +935,7 @@ class StudioStoreBridge(
             val downloadId = dm.enqueue(request)
             if (isApk) {
                 trackedApkDownloads[downloadId] = finalName
+                persistTrackedApkDownload(downloadId, finalName)
             }
             true
         } catch (_: Throwable) {
@@ -931,7 +944,10 @@ class StudioStoreBridge(
     }
 
     fun handleDownloadComplete(downloadId: Long) {
-        val fileName = trackedApkDownloads.remove(downloadId) ?: return
+        val fileName = trackedApkDownloads.remove(downloadId)
+            ?: removePersistedTrackedApkDownload(downloadId)
+            ?: return
+        removePersistedTrackedApkDownload(downloadId)
         try {
             val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             val query = DownloadManager.Query().setFilterById(downloadId)
@@ -962,6 +978,46 @@ class StudioStoreBridge(
             }
         } catch (_: Throwable) {
             // Keep APK in Downloads on handoff error
+        }
+    }
+
+    private fun trackedDownloadsPrefs() =
+        appContext.getSharedPreferences(PREFS_TRACKED_DOWNLOADS, Context.MODE_PRIVATE)
+
+    private fun persistTrackedApkDownload(downloadId: Long, fileName: String) {
+        try {
+            trackedDownloadsPrefs().edit().putString(downloadId.toString(), fileName).apply()
+        } catch (_: Throwable) {
+            // Non-fatal fallback to in-memory map
+        }
+    }
+
+    private fun removePersistedTrackedApkDownload(downloadId: Long): String? {
+        return try {
+            val prefs = trackedDownloadsPrefs()
+            val key = downloadId.toString()
+            val saved = prefs.getString(key, null)
+            if (saved != null) {
+                prefs.edit().remove(key).apply()
+            }
+            saved
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun restoreTrackedApkDownloads() {
+        try {
+            val all = trackedDownloadsPrefs().all
+            for ((k, v) in all) {
+                val id = k.toLongOrNull() ?: continue
+                val name = v as? String ?: continue
+                if (name.isNotBlank()) {
+                    trackedApkDownloads[id] = name
+                }
+            }
+        } catch (_: Throwable) {
+            // Ignore corrupt prefs
         }
     }
 
@@ -1187,6 +1243,7 @@ class StudioStoreBridge(
         const val UPDATES_CHANNEL_ID = "studio_store_updates"
         const val NEW_APPS_CHANNEL_ID = "studio_store_new_apps"
         private const val PREFS_INSTALLED_PKGS = "studio_store_installed_pkgs"
+        private const val PREFS_TRACKED_DOWNLOADS = "studio_store_tracked_downloads"
         private const val NOTIFICATION_ACCENT_COLOR = 0xFFD91E18.toInt()
         const val REQ_POST_NOTIFICATIONS = 1042
         private const val APK_MIME_TYPE = "application/vnd.android.package-archive"

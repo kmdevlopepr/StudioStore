@@ -391,6 +391,7 @@ export type M3BadgeKind =
   | 'date'
   | 'android'
   | 'diamond_price'
+  | 'reward_diamonds'
   | 'unlocked'
   | 'unavailable'
   | 'neutral';
@@ -414,6 +415,8 @@ export function M3Badge({
       'bg-emerald-500/14 text-emerald-700 dark:bg-emerald-400/18 dark:text-emerald-300 ring-1 ring-inset ring-emerald-600/20 dark:ring-emerald-400/25',
     diamond_price:
       'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] ring-1 ring-inset ring-[var(--md-tertiary)]/25',
+    reward_diamonds:
+      'bg-amber-500/15 text-amber-800 dark:bg-amber-400/20 dark:text-amber-200 ring-1 ring-inset ring-amber-600/25 dark:ring-amber-400/30',
     update:
       'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]',
     age:
@@ -440,7 +443,7 @@ export function M3Badge({
     >
       {kind === 'installed' || kind === 'downloaded' || kind === 'unlocked' ? (
         <UiInstalledIcon className="w-[12px] h-[12px]" />
-      ) : kind === 'diamond_price' ? (
+      ) : kind === 'diamond_price' || kind === 'reward_diamonds' ? (
         <UiDiamondIcon className="w-[12px] h-[12px]" />
       ) : kind === 'version' || kind === 'update' ? (
         <UiVersionIcon className="w-[12px] h-[12px]" />

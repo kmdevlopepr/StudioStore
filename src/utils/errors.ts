@@ -36,6 +36,30 @@ export function getReadableErrorMessage(
   if (raw.includes('auth/unauthorized-domain')) {
     return 'Google sign-in is not yet authorized on this domain. Add it in Firebase Console or sign in with email below.';
   }
+  if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password')) {
+    return 'Incorrect email or password. Please try again.';
+  }
+  if (raw.includes('auth/user-not-found')) {
+    return 'No account found for that email. Create an account first.';
+  }
+  if (raw.includes('auth/email-already-in-use')) {
+    return 'An account with that email already exists. Switch to Sign in.';
+  }
+  if (raw.includes('auth/weak-password')) {
+    return 'Password must be at least 6 characters long.';
+  }
+  if (raw.includes('auth/invalid-email')) {
+    return 'Please enter a valid email address.';
+  }
+  if (raw.includes('auth/too-many-requests')) {
+    return 'Too many failed attempts. Please wait a minute and try again.';
+  }
+  if (raw.includes('auth/user-disabled')) {
+    return 'This account has been disabled. Contact the store administrator.';
+  }
+  if (raw.includes('auth/operation-not-allowed')) {
+    return 'This sign-in method is currently disabled in Firebase Console.';
+  }
   if (raw.includes('offline') || raw.includes('Failed to fetch') || raw.includes('auth/network-request-failed')) {
     return 'You appear to be offline or the resource could not be reached.';
   }

@@ -254,9 +254,10 @@ CREATE TABLE IF NOT EXISTS apps (
   screenshots_json     TEXT NOT NULL DEFAULT '[]',
   tags_json            TEXT NOT NULL DEFAULT '[]',
   review_note          TEXT NOT NULL DEFAULT '',
-  diamond_price        INTEGER NOT NULL DEFAULT 0,
-  created_at           TEXT NOT NULL DEFAULT '',
-  updated_at           TEXT NOT NULL DEFAULT ''
+  diamond_price            INTEGER NOT NULL DEFAULT 0,
+  download_reward_diamonds INTEGER NOT NULL DEFAULT 0,
+  created_at               TEXT NOT NULL DEFAULT '',
+  updated_at               TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS releases (
@@ -445,6 +446,7 @@ function ensureSchema(db: Database): void {
   ensureColumn(db, 'apps', 'tags_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'apps', 'review_note', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'apps', 'diamond_price', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'apps', 'download_reward_diamonds', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'store_config', 'trending_items_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'store_config', 'offers_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'store_config', 'hide_default_catalog', 'INTEGER NOT NULL DEFAULT 1');

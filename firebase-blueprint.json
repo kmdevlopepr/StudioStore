@@ -369,6 +369,9 @@
         "diamondPrice": {
           "type": "integer"
         },
+        "downloadRewardDiamonds": {
+          "type": "integer"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

@@ -2,13 +2,16 @@ package com.kmstudio.store
 
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.webkit.URLUtil
+import android.webkit.ValueCallback
 import android.webkit.WebSettings
 import android.app.Activity
 import android.webkit.WebView
@@ -37,6 +40,31 @@ class MainActivity : BridgeActivity() {
     private var downloadReceiverRegistered = false
     private var installReceiverRegistered = false
     private var activePopupDialog: Dialog? = null
+    private var pendingFilePathCallback: ValueCallback<Array<Uri>>? = null
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = pendingFilePathCallback
+        pendingFilePathCallback = null
+        if (callback == null) return@registerForActivityResult
+        if (result.resultCode != Activity.RESULT_OK || result.data == null) {
+            callback.onReceiveValue(null)
+            return@registerForActivityResult
+        }
+        try {
+            val data = result.data
+            val clipData = data?.clipData
+            val uris = if (clipData != null && clipData.itemCount > 0) {
+                Array(clipData.itemCount) { i -> clipData.getItemAt(i).uri }
+            } else {
+                WebChromeClient.FileChooserParams.parseResult(result.resultCode, data)
+            }
+            callback.onReceiveValue(uris)
+        } catch (_: Throwable) {
+            callback.onReceiveValue(null)
+        }
+    }
 
     private val googleSignInLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -336,6 +364,69 @@ class MainActivity : BridgeActivity() {
                 }
                 return false
             }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                // Always clear any previously unresolved callback so WebView never hangs.
+                pendingFilePathCallback?.onReceiveValue(null)
+                pendingFilePathCallback = null
+                if (filePathCallback == null) return false
+
+                pendingFilePathCallback = filePathCallback
+                val allowMultiple =
+                    fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+
+                val requestedTypes = fileChooserParams?.acceptTypes
+                    ?.map { it.trim().lowercase() }
+                    ?.filter { it.isNotEmpty() }
+                    ?: emptyList()
+
+                // Android Intent.setType crashes/returns empty for extensions like ".apk".
+                val resolvedMime = when {
+                    requestedTypes.isEmpty() -> "*/*"
+                    requestedTypes.any { it == "*/*" || it.startsWith(".") } -> "*/*"
+                    requestedTypes.size == 1 && requestedTypes[0].contains("/") -> requestedTypes[0]
+                    requestedTypes.all { it.startsWith("image/") } -> "image/*"
+                    else -> "*/*"
+                }
+
+                val contentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = resolvedMime
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
+                }
+
+                val chooserTitle = when {
+                    resolvedMime == "image/*" -> "Select image"
+                    else -> "Select file"
+                }
+
+                return try {
+                    fileChooserLauncher.launch(Intent.createChooser(contentIntent, chooserTitle))
+                    true
+                } catch (_: ActivityNotFoundException) {
+                    try {
+                        val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
+                        }
+                        fileChooserLauncher.launch(Intent.createChooser(fallbackIntent, "Select file"))
+                        true
+                    } catch (_: Throwable) {
+                        pendingFilePathCallback?.onReceiveValue(null)
+                        pendingFilePathCallback = null
+                        false
+                    }
+                } catch (_: Throwable) {
+                    pendingFilePathCallback?.onReceiveValue(null)
+                    pendingFilePathCallback = null
+                    false
+                }
+            }
         }
 
         val nativeBridge = StudioStoreBridge(
@@ -419,6 +510,8 @@ class MainActivity : BridgeActivity() {
 
     override fun onDestroy() {
         try {
+            pendingFilePathCallback?.onReceiveValue(null)
+            pendingFilePathCallback = null
             activePopupDialog?.dismiss()
             activePopupDialog = null
         } catch (_: Throwable) {}

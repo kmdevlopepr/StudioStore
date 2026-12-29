@@ -55,6 +55,7 @@ import {
   awardGuestDiamonds,
   buildDailyClaimId,
   buildDiamondClaimId,
+  getAppDownloadReward,
   getDiamondTier,
   getTodayDateKey,
   spendGuestDiamonds,
@@ -293,6 +294,7 @@ function rowToStoreApp(row: Record<string, SqlValue>): StoreApp {
     tags: safeJsonParse<string[]>(row.tags_json, []),
     reviewNote: String(row.review_note || ''),
     diamondPrice: Math.max(0, Math.floor(Number(row.diamond_price || 0))),
+    downloadRewardDiamonds: Math.max(0, Math.floor(Number(row.download_reward_diamonds || 0))),
     createdAt: String(row.created_at || ''),
     updatedAt: String(row.updated_at || ''),
   };
@@ -502,17 +504,32 @@ export async function registerLocalAccount(
       emailVerified: created.emailVerified,
     };
   } catch (fbErr) {
+    const code = (fbErr as { code?: string })?.code || '';
     const msg = fbErr instanceof Error ? fbErr.message : String(fbErr);
-    if (msg.includes('auth/email-already-in-use')) {
-      throw new Error('An account with that email already exists. Switch to Sign in.');
+    const isOfflineErr =
+      !navigator.onLine ||
+      code === 'auth/network-request-failed' ||
+      msg.includes('auth/network-request-failed') ||
+      msg.includes('the client is offline');
+    if (!isOfflineErr) {
+      if (code === 'auth/email-already-in-use' || msg.includes('auth/email-already-in-use')) {
+        throw new Error('An account with that email already exists. Switch to Sign in.');
+      }
+      if (code === 'auth/weak-password' || msg.includes('auth/weak-password')) {
+        throw new Error('Password must be at least 6 characters long.');
+      }
+      if (code === 'auth/invalid-email' || msg.includes('auth/invalid-email')) {
+        throw new Error('Please enter a valid email address.');
+      }
+      if (code === 'auth/too-many-requests' || msg.includes('auth/too-many-requests')) {
+        throw new Error('Too many attempts. Please wait a minute and try again.');
+      }
+      if (code === 'auth/operation-not-allowed' || msg.includes('auth/operation-not-allowed')) {
+        throw new Error('Email/password registration is currently disabled in Firebase Console.');
+      }
+      throw new Error(msg || 'Unable to create your account right now. Please try again.');
     }
-    if (msg.includes('auth/weak-password')) {
-      throw new Error('Password must be at least 6 characters long.');
-    }
-    if (msg.includes('auth/invalid-email')) {
-      throw new Error('Please enter a valid email address.');
-    }
-    console.warn('Firebase registration deferred to local SQLite:', fbErr);
+    console.warn('Offline: Firebase registration deferred to local SQLite:', fbErr);
   }
 
   if (fbUser) {
@@ -543,7 +560,7 @@ export async function registerLocalAccount(
     };
   }
 
-  // Fallback to local SQLite account if offline
+  // Fallback to local SQLite account only when offline
   const existing = queryOne<Record<string, SqlValue>>(
     db,
     'SELECT uid FROM users WHERE email = ?',
@@ -585,74 +602,109 @@ export async function signInLocalAccount(
   // 1. Attempt Firebase Authentication first
   try {
     const user = await signInWithEmailPassword(cleanEmail, password);
-    const synced = await syncGoogleUserToSqlite({
-      uid: user.uid,
-      email: user.email,
-      displayName: user.displayName,
-      photoURL: user.photoURL,
-      emailVerified: user.emailVerified,
-    });
-    writeSessionUid(user.uid, 'email');
-    return synced;
+    return await syncGoogleUserToSqlite(
+      {
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        photoURL: user.photoURL,
+        emailVerified: user.emailVerified,
+      },
+      'email'
+    );
   } catch (fbErr) {
+    const code = (fbErr as { code?: string })?.code || '';
     const msg = fbErr instanceof Error ? fbErr.message : String(fbErr);
-    console.warn('Firebase Auth sign-in failed, checking local credentials:', msg);
-  }
-
-  // 2. Check local SQLite account
-  const db = await getSqliteDb();
-  const row = queryOne<Record<string, SqlValue>>(
-    db,
-    'SELECT uid, email, display_name, photo_url, password_salt, password_hash, is_owner FROM users WHERE email = ?',
-    [cleanEmail]
-  );
-  if (!row) {
-    throw new Error('No account found for that email. Create an account first.');
-  }
-  const salt = String(row.password_salt || '');
-  const hash = String(row.password_hash || '');
-  if (salt === 'google' && !hash) {
-    throw new Error('This account uses Google Sign-In. Click "Continue with Google" above.');
-  }
-  if (hash) {
-    const ok = await verifyPassword(password, salt, hash);
-    if (!ok) {
+    if (code === 'auth/user-disabled' || msg.includes('auth/user-disabled')) {
+      throw new Error('This account has been disabled. Contact the store administrator.');
+    }
+    if (code === 'auth/too-many-requests' || msg.includes('auth/too-many-requests')) {
+      throw new Error('Too many failed attempts. Please wait a minute and try again.');
+    }
+    if (code === 'auth/wrong-password' || msg.includes('auth/wrong-password')) {
       throw new Error('Incorrect password. Please try again.');
     }
-  }
-
-  // If local password verified and Firebase user wasn't registered yet, try registering them now transparently!
-  try {
-    const registered = await registerWithEmailPassword(
-      cleanEmail,
-      password,
-      String(row.display_name || cleanEmail.split('@')[0])
+    if (code === 'auth/invalid-email' || msg.includes('auth/invalid-email')) {
+      throw new Error('Please enter a valid email address.');
+    }
+    // For auth/invalid-credential or auth/user-not-found, check if a legacy local-only SQLite account exists to migrate
+    console.warn('Firebase Auth sign-in failed, checking local credentials:', msg);
+    const db = await getSqliteDb();
+    const row = queryOne<Record<string, SqlValue>>(
+      db,
+      'SELECT uid, email, display_name, photo_url, password_salt, password_hash, is_owner FROM users WHERE email = ?',
+      [cleanEmail]
     );
-    const synced = await syncGoogleUserToSqlite({
-      uid: registered.uid,
-      email: registered.email,
-      displayName: registered.displayName,
-      photoURL: registered.photoURL,
-      emailVerified: registered.emailVerified,
-    });
-    writeSessionUid(registered.uid, 'email');
-    return synced;
-  } catch {
-    // Continue with local session if registration wasn't possible
-  }
+    if (!row) {
+      if (
+        code === 'auth/invalid-credential' ||
+        msg.includes('auth/invalid-credential')
+      ) {
+        throw new Error('Incorrect email or password. Please check your credentials and try again.');
+      }
+      if (code === 'auth/user-not-found' || msg.includes('auth/user-not-found')) {
+        throw new Error('No account found for that email. Create an account first.');
+      }
+      if (code === 'auth/network-request-failed' || msg.includes('auth/network-request-failed') || !navigator.onLine) {
+        throw new Error('You appear to be offline. Reconnect and try again.');
+      }
+      throw new Error(msg || 'No account found for that email. Create an account first.');
+    }
+    const salt = String(row.password_salt || '');
+    const hash = String(row.password_hash || '');
+    if (salt === 'google' && !hash) {
+      if (code === 'auth/invalid-credential' || msg.includes('auth/invalid-credential')) {
+        throw new Error('Incorrect password, or this account uses Google Sign-In above.');
+      }
+      throw new Error('This account uses Google Sign-In. Click "Continue with Google" above.');
+    }
+    if (hash) {
+      const ok = await verifyPassword(password, salt, hash);
+      if (!ok) {
+        throw new Error('Incorrect password. Please try again.');
+      }
+    }
 
-  const user = rowToStoreUser(row);
-  writeSessionUid(user.uid, 'local');
-  return user;
+    // Legacy local password verified; migrate into Firebase Auth if not already registered
+    try {
+      const registered = await registerWithEmailPassword(
+        cleanEmail,
+        password,
+        String(row.display_name || cleanEmail.split('@')[0])
+      );
+      return await syncGoogleUserToSqlite(
+        {
+          uid: registered.uid,
+          email: registered.email,
+          displayName: registered.displayName,
+          photoURL: registered.photoURL,
+          emailVerified: registered.emailVerified,
+        },
+        'email'
+      );
+    } catch {
+      // If user is truly offline, allow local session; otherwise surface clear error
+      if (navigator.onLine && (code === 'auth/invalid-credential' || msg.includes('auth/invalid-credential'))) {
+        throw new Error('Incorrect password for your cloud account. Use Forgot password? to reset it.');
+      }
+    }
+
+    const localUser = rowToStoreUser(row);
+    writeSessionUid(localUser.uid, 'local');
+    return localUser;
+  }
 }
 
-export async function syncGoogleUserToSqlite(fbUser: {
-  uid: string;
-  email: string | null;
-  displayName: string | null;
-  photoURL: string | null;
-  emailVerified?: boolean;
-}): Promise<StoreUser> {
+export async function syncGoogleUserToSqlite(
+  fbUser: {
+    uid: string;
+    email: string | null;
+    displayName: string | null;
+    photoURL: string | null;
+    emailVerified?: boolean;
+  },
+  provider: 'google' | 'email' = 'google'
+): Promise<StoreUser> {
   const db = await getSqliteDb();
   const cleanEmail = (fbUser.email || '').trim().toLowerCase().slice(0, FIELD_LIMITS.emailMax);
   const fallbackName = cleanEmail ? cleanEmail.split('@')[0] : 'Member';
@@ -691,7 +743,7 @@ export async function syncGoogleUserToSqlite(fbUser: {
     );
     await persistSqliteDb();
 
-    writeSessionUid(fbUser.uid, 'google');
+    writeSessionUid(fbUser.uid, provider);
     return {
       uid: fbUser.uid,
       email: String(existing.email || cleanEmail),
@@ -708,11 +760,11 @@ export async function syncGoogleUserToSqlite(fbUser: {
     `INSERT INTO users (
       uid, email, display_name, photo_url, password_salt, password_hash, is_owner, created_at, updated_at
     ) VALUES (?,?,?,?,?,?,?,?,?)`,
-    [fbUser.uid, cleanEmail, cleanName, cleanPhoto, 'google', '', assignOwner ? 1 : 0, now, now]
+    [fbUser.uid, cleanEmail, cleanName, cleanPhoto, provider, '', assignOwner ? 1 : 0, now, now]
   );
   await persistSqliteDb();
 
-  writeSessionUid(fbUser.uid, 'google');
+  writeSessionUid(fbUser.uid, provider);
   return {
     uid: fbUser.uid,
     email: cleanEmail,
@@ -1111,8 +1163,8 @@ async function mirrorCloudAppsToSqlite(
           featured_bg_url, featured_gradient, featured_order, sha256,
           featured, status, download_count, changelog, package_name,
           min_android, apk_arch, age_rating_system, age_rating_value,
-          screenshots_json, tags_json, review_note, diamond_price, created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+          screenshots_json, tags_json, review_note, diamond_price, download_reward_diamonds, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET
           title = excluded.title,
           tagline = excluded.tagline,
@@ -1152,6 +1204,7 @@ async function mirrorCloudAppsToSqlite(
           tags_json = excluded.tags_json,
           review_note = excluded.review_note,
           diamond_price = excluded.diamond_price,
+          download_reward_diamonds = excluded.download_reward_diamonds,
           updated_at = excluded.updated_at`,
         [
           app.id,
@@ -1193,6 +1246,7 @@ async function mirrorCloudAppsToSqlite(
           JSON.stringify(app.tags || []),
           app.reviewNote || '',
           Math.max(0, Math.floor(app.diamondPrice || 0)),
+          Math.max(0, Math.min(50000, Math.floor(app.downloadRewardDiamonds || 0))),
           createdAt,
           updatedAt,
         ]
@@ -1444,7 +1498,7 @@ export async function saveApp(
   const db = await getSqliteDb();
   const existing = queryOne<Record<string, SqlValue>>(
     db,
-    'SELECT featured, featured_gradient, featured_order, owner_id, download_count, created_at FROM apps WHERE id = ?',
+    'SELECT featured, featured_gradient, featured_order, owner_id, download_count, download_reward_diamonds, created_at FROM apps WHERE id = ?',
     [id]
   );
 
@@ -1461,6 +1515,11 @@ export async function saveApp(
 
   const safeDiamondPrice = isStaffWrite
     ? Math.max(0, Math.min(10000, Math.floor(Number(input.diamondPrice || 0))))
+    : 0;
+  const safeDownloadReward = isStaffWrite
+    ? Math.max(0, Math.min(50000, Math.floor(Number(input.downloadRewardDiamonds || 0))))
+    : existing
+    ? Math.max(0, Math.min(50000, Math.floor(Number(existing.download_reward_diamonds || 0))))
     : 0;
   const featured = isStaffWrite
     ? Boolean(input.featured)
@@ -1523,6 +1582,7 @@ export async function saveApp(
     tags: cleanTags,
     reviewNote: '',
     diamondPrice: safeDiamondPrice,
+    downloadRewardDiamonds: safeDownloadReward,
     createdAt: existing ? String(existing.created_at || now) : now,
     updatedAt: now,
   };
@@ -1557,8 +1617,8 @@ export async function saveApp(
         featured_bg_url, featured_gradient, featured_order, sha256,
         featured, status, download_count, changelog, package_name,
         min_android, apk_arch, age_rating_system, age_rating_value,
-        screenshots_json, tags_json, review_note, diamond_price, created_at, updated_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        screenshots_json, tags_json, review_note, diamond_price, download_reward_diamonds, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         tagline = excluded.tagline,
@@ -1595,6 +1655,7 @@ export async function saveApp(
         screenshots_json = excluded.screenshots_json,
         tags_json = excluded.tags_json,
         diamond_price = excluded.diamond_price,
+        download_reward_diamonds = excluded.download_reward_diamonds,
         updated_at = excluded.updated_at`,
       [
         appToSave.id,
@@ -1636,6 +1697,7 @@ export async function saveApp(
         JSON.stringify(cleanTags),
         '',
         safeDiamondPrice,
+        safeDownloadReward,
         String(appToSave.createdAt || now),
         now,
       ]
@@ -2299,8 +2361,9 @@ export async function awardDownloadDiamonds(
   app: StoreApp,
   version: string,
   user: StoreUser
-): Promise<{ awarded: boolean; diamonds: number; claimId: string }> {
+): Promise<{ awarded: boolean; diamonds: number; claimId: string; amount: number }> {
   const claimId = buildDiamondClaimId(app.id, version);
+  const rewardAmount = getAppDownloadReward(app);
   const db = await getSqliteDb();
   const existingSum = queryOne<Record<string, SqlValue>>(
     db,
@@ -2314,7 +2377,7 @@ export async function awardDownloadDiamonds(
     [user.uid, claimId]
   );
   if (existingClaim) {
-    return { awarded: false, diamonds: currentBalance, claimId };
+    return { awarded: false, diamonds: currentBalance, claimId, amount: rewardAmount };
   }
 
   const now = new Date().toISOString();
@@ -2329,7 +2392,7 @@ export async function awardDownloadDiamonds(
         sanitizeString(app.id, FIELD_LIMITS.appIdMax),
         sanitizeString(app.title, FIELD_LIMITS.titleMax),
         sanitizeString(version, FIELD_LIMITS.versionMax),
-        DIAMONDS_PER_DOWNLOAD,
+        rewardAmount,
         now,
       ]
     );
@@ -2342,27 +2405,28 @@ export async function awardDownloadDiamonds(
           last_claim_id = ?,
           updated_at = ?
         WHERE user_id = ?`,
-        [DIAMONDS_PER_DOWNLOAD, DIAMONDS_PER_DOWNLOAD, claimId, now, user.uid]
+        [rewardAmount, rewardAmount, claimId, now, user.uid]
       );
     } else {
       db.run(
         `INSERT INTO reward_summaries (
           user_id, diamonds, total_earned, downloads_rewarded, last_claim_id, created_at, updated_at
         ) VALUES (?,?,?,?,?,?,?)`,
-        [user.uid, DIAMONDS_PER_DOWNLOAD, DIAMONDS_PER_DOWNLOAD, 1, claimId, now, now]
+        [user.uid, rewardAmount, rewardAmount, 1, claimId, now, now]
       );
     }
     db.run('COMMIT');
   } catch (err) {
     db.run('ROLLBACK');
     console.warn('Diamond claim skipped:', err);
-    return { awarded: false, diamonds: currentBalance, claimId };
+    return { awarded: false, diamonds: currentBalance, claimId, amount: rewardAmount };
   }
   await persistSqliteDb();
   return {
     awarded: true,
-    diamonds: currentBalance + DIAMONDS_PER_DOWNLOAD,
+    diamonds: currentBalance + rewardAmount,
     claimId,
+    amount: rewardAmount,
   };
 }
 

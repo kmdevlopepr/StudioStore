@@ -22,7 +22,6 @@ import {
 } from 'lucide-react';
 import {
   CATEGORY_LABELS,
-  DIAMONDS_PER_DOWNLOAD,
   REPORT_REASON_LABELS,
   type AppReview,
   type DownloadRecord,
@@ -42,6 +41,7 @@ import {
 import { getReadableErrorMessage } from '../utils/errors.ts';
 import { SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
 import { formatDownloads, M3Badge } from './StoreIcons.tsx';
+import { getAppDownloadReward } from '../utils/diamonds.ts';
 import { AppIconTile } from './AppIconTile.tsx';
 import {
   PlayIconProgressRing,
@@ -261,6 +261,8 @@ export function AppDetailModal({
   const pkgName = getAppPackageName(app);
   const isInstalledOnDevice = Boolean(isNativeInstalled || deviceMatch);
   const diamondPrice = Math.max(0, Math.floor(app.diamondPrice || 0));
+  const customDownloadReward = Math.max(0, Math.floor(app.downloadRewardDiamonds || 0));
+  const downloadReward = getAppDownloadReward(app);
   const requiresDiamondUnlock = diamondPrice > 0 && !isUnlocked && !isInstalledOnDevice;
   const availability = evaluateAppAvailability(app, userCountry, {
     notAvailable: t.notAvailable,
@@ -465,6 +467,16 @@ export function AppDetailModal({
                   }
                 />
               )}
+              {customDownloadReward > 0 && availability.available && (
+                <M3Badge
+                  kind={hasEarnedDiamonds ? 'unlocked' : 'reward_diamonds'}
+                  label={
+                    hasEarnedDiamonds
+                      ? t.rewardClaimed
+                      : `${t.bonusRewardLabel} +${downloadReward.toLocaleString()}`
+                  }
+                />
+              )}
               <M3Badge kind="age" label={ageLabel} />
               <M3Badge kind="version" label={`v${app.currentVersion}`} />
               <M3Badge kind="size" label={app.fileSize} />
@@ -578,8 +590,14 @@ export function AppDetailModal({
               )}
 
               {availability.available && diamondPrice === 0 && !hasEarnedDiamonds && !isBusyInstall && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[#FCE8E6] px-3 py-1.5 text-xs font-semibold text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A85]">
-                  <Gem className="h-3.5 w-3.5" />+{DIAMONDS_PER_DOWNLOAD}
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold tabular-nums ${
+                    customDownloadReward > 0
+                      ? 'bg-amber-500/15 text-amber-800 dark:bg-amber-400/20 dark:text-amber-200'
+                      : 'bg-[#FCE8E6] text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A85]'
+                  }`}
+                >
+                  <Gem className="h-3.5 w-3.5" />+{downloadReward.toLocaleString()}
                 </span>
               )}
             </div>
