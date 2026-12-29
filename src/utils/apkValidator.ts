@@ -268,35 +268,72 @@ interface DetectedImageFormat {
   isHeic: boolean;
   isTiff: boolean;
   isKnownRaster: boolean;
+  detectedMime: string;
 }
 
-/** Read leading bytes to identify image format even when Android/PC leaves MIME blank */
-async function sniffImageFormat(file: File): Promise<DetectedImageFormat> {
+function readBlobAsArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === 'function') {
+    return blob.arrayBuffer();
+  }
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Could not read image bytes.'));
+      }
+    };
+    reader.onerror = () => reject(reader.error || new Error('Could not read image bytes.'));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+/**
+ * Eagerly read the selected File into memory before any async tick or input reset.
+ * On Android WebView / content:// pickers, the first read can occasionally fail
+ * transiently, so retry briefly with both arrayBuffer() and FileReader.
+ */
+async function readFileBytesEagerly(file: File): Promise<Uint8Array> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const buf = await readBlobAsArrayBuffer(file);
+      if (buf && buf.byteLength > 0) {
+        return new Uint8Array(buf);
+      }
+    } catch {
+      // Retry via FileReader fallback below
+    }
+    try {
+      const buf = await new Promise<ArrayBuffer>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (reader.result instanceof ArrayBuffer) {
+            resolve(reader.result);
+          } else {
+            reject(new Error('Empty read result.'));
+          }
+        };
+        reader.onerror = () => reject(reader.error || new Error('FileReader failed.'));
+        reader.readAsArrayBuffer(file);
+      });
+      if (buf && buf.byteLength > 0) {
+        return new Uint8Array(buf);
+      }
+    } catch {
+      if (attempt < 2) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 100 * (attempt + 1)));
+      }
+    }
+  }
+  throw new Error('Could not read the selected image file. Please try selecting it again.');
+}
+
+/** Inspect leading bytes to identify the real image format even when Android/PC leaves MIME blank or generic */
+function sniffImageFormatFromBytes(bytes: Uint8Array, file: File): DetectedImageFormat {
   const mime = (file.type || '').toLowerCase();
   const nameLower = (file.name || '').toLowerCase();
-
-  let header = new Uint8Array(0);
-  try {
-    const sliceBuf = await file.slice(0, 64).arrayBuffer();
-    header = new Uint8Array(sliceBuf);
-  } catch {
-    header = new Uint8Array(0);
-  }
-
-  const headAscii = (() => {
-    try {
-      return new TextDecoder('utf-8', { fatal: false }).decode(header).toLowerCase();
-    } catch {
-      return '';
-    }
-  })();
-
-  const isSvg =
-    mime === 'image/svg+xml' ||
-    nameLower.endsWith('.svg') ||
-    nameLower.endsWith('.svgz') ||
-    headAscii.includes('<svg') ||
-    (headAscii.trimStart().startsWith('<?xml') && headAscii.includes('svg'));
+  const header = bytes.subarray(0, 64);
 
   // ISO BMFF box check (bytes 4..7 == 'ftyp', bytes 8..11 == brand)
   const isFtyp =
@@ -308,22 +345,6 @@ async function sniffImageFormat(file: File): Promise<DetectedImageFormat> {
   const ftypBrand = isFtyp
     ? String.fromCharCode(header[8], header[9], header[10], header[11]).toLowerCase()
     : '';
-
-  const isHeic =
-    mime === 'image/heic' ||
-    mime === 'image/heif' ||
-    mime === 'image/heic-sequence' ||
-    mime === 'image/heif-sequence' ||
-    /\.(heic|heif)$/i.test(nameLower) ||
-    ['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1'].includes(
-      ftypBrand
-    );
-
-  const isAvif =
-    mime === 'image/avif' ||
-    /\.avif$/i.test(nameLower) ||
-    ftypBrand === 'avif' ||
-    ftypBrand === 'avis';
 
   const isPng =
     header.length >= 4 &&
@@ -355,12 +376,67 @@ async function sniffImageFormat(file: File): Promise<DetectedImageFormat> {
     header[1] === 0x00 &&
     (header[2] === 0x01 || header[2] === 0x02) &&
     header[3] === 0x00;
+  const isAvif =
+    ftypBrand === 'avif' ||
+    ftypBrand === 'avis' ||
+    mime === 'image/avif' ||
+    /\.avif$/i.test(nameLower);
+  const isHeic =
+    ['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1'].includes(
+      ftypBrand
+    ) ||
+    mime === 'image/heic' ||
+    mime === 'image/heif' ||
+    mime === 'image/heic-sequence' ||
+    mime === 'image/heif-sequence' ||
+    /\.(heic|heif)$/i.test(nameLower);
   const isTiff =
-    mime === 'image/tiff' ||
-    /\.(tiff?|dng)$/i.test(nameLower) ||
     (header.length >= 4 &&
       ((header[0] === 0x49 && header[1] === 0x49 && header[2] === 0x2a && header[3] === 0x00) ||
-        (header[0] === 0x4d && header[1] === 0x4d && header[2] === 0x00 && header[3] === 0x2a)));
+        (header[0] === 0x4d && header[1] === 0x4d && header[2] === 0x00 && header[3] === 0x2a))) ||
+    mime === 'image/tiff' ||
+    /\.(tiff?|dng)$/i.test(nameLower);
+
+  const hasBinaryRasterMagic = isPng || isJpeg || isGif || isWebp || isBmp || isIco || isAvif || isHeic || isTiff;
+
+  const headAscii = (() => {
+    try {
+      return new TextDecoder('utf-8', { fatal: false }).decode(header).toLowerCase();
+    } catch {
+      return '';
+    }
+  })();
+
+  // Binary raster headers take precedence so random bytes inside a real photo never trip SVG checks.
+  const isSvg =
+    !hasBinaryRasterMagic &&
+    (mime === 'image/svg+xml' ||
+      nameLower.endsWith('.svg') ||
+      nameLower.endsWith('.svgz') ||
+      headAscii.trimStart().startsWith('<svg') ||
+      (headAscii.trimStart().startsWith('<?xml') && headAscii.includes('<svg')));
+
+  const detectedMime = isPng
+    ? 'image/png'
+    : isJpeg
+    ? 'image/jpeg'
+    : isWebp
+    ? 'image/webp'
+    : isGif
+    ? 'image/gif'
+    : isBmp
+    ? 'image/bmp'
+    : isIco
+    ? 'image/x-icon'
+    : isAvif
+    ? 'image/avif'
+    : isHeic
+    ? 'image/heic'
+    : isTiff
+    ? 'image/tiff'
+    : mime.startsWith('image/') && !isSvg
+    ? mime
+    : 'image/jpeg';
 
   const isExtRaster = /\.(png|jpe?g|jfif|pjpeg|pjp|webp|gif|avif|bmp|ico|heic|heif|tiff?)$/i.test(
     nameLower
@@ -370,25 +446,23 @@ async function sniffImageFormat(file: File): Promise<DetectedImageFormat> {
     isSvg,
     isHeic,
     isTiff,
-    isKnownRaster:
-      isPng ||
-      isJpeg ||
-      isGif ||
-      isWebp ||
-      isBmp ||
-      isIco ||
-      isAvif ||
-      isHeic ||
-      isTiff ||
-      isExtRaster ||
-      (mime.startsWith('image/') && !isSvg),
+    detectedMime,
+    isKnownRaster: hasBinaryRasterMagic || isExtRaster || (mime.startsWith('image/') && !isSvg),
   };
 }
 
 function loadImageElement(src: string): Promise<HTMLImageElement> {
   return new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
-    el.onload = () => {
+    el.decoding = 'async';
+    el.onload = async () => {
+      try {
+        if (typeof el.decode === 'function') {
+          await el.decode().catch(() => {});
+        }
+      } catch {
+        // Proceed if onload already reported valid dimensions
+      }
       const w = el.naturalWidth || el.width;
       const h = el.naturalHeight || el.height;
       if (w > 0 && h > 0) {
@@ -441,25 +515,28 @@ async function compressRasterUpload(
   dimensions: string;
 }> {
   if (!file || file.size === 0) {
-    throw new Error('Selected image file is empty.');
+    throw new Error('Selected image file is empty. Please try picking it again.');
   }
   if (file.size > MAX_ICON_UPLOAD_BYTES) {
     throw new Error(`${kindLabel} file is too large (max 30 MB before compression).`);
   }
 
-  await new Promise<void>((resolve) => window.setTimeout(resolve, 16));
+  // Lock the bytes into memory immediately before yielding or touching canvas.
+  const rawBytes = await readFileBytesEagerly(file);
+  const format = sniffImageFormatFromBytes(rawBytes, file);
 
-  const format = await sniffImageFormat(file);
   if (format.isSvg) {
     throw new Error(
       `SVG ${kindLabel.toLowerCase()}s are blocked for security. Please choose a PNG, JPG, WebP, GIF, AVIF, or HEIC image.`
     );
   }
-  if (!format.isKnownRaster && file.type && !file.type.startsWith('image/')) {
-    throw new Error('Unsupported file format. Please choose a PNG, JPG, WebP, GIF, AVIF, BMP, or HEIC image.');
-  }
 
-  let sourceBlob: Blob = file;
+  // Re-wrap with the real magic-byte MIME so decoders never choke on blank or octet-stream MIME types.
+  const stableBuffer = rawBytes.buffer.slice(
+    rawBytes.byteOffset,
+    rawBytes.byteOffset + rawBytes.byteLength
+  ) as ArrayBuffer;
+  let sourceBlob: Blob = new Blob([stableBuffer], { type: format.detectedMime });
   let bitmap: ImageBitmap | null = null;
   let imgEl: HTMLImageElement | null = null;
   let bitmapUrl: string | null = null;
@@ -508,15 +585,28 @@ async function compressRasterUpload(
   try {
     let decoded = await tryDecodeBlob(sourceBlob);
 
+    // Retry once after a short yield for transient mobile WebView decoder hiccups.
+    if (!decoded) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 120));
+      decoded = await tryDecodeBlob(sourceBlob);
+    }
+
+    // If HEIC/HEIF (or an unknown container that failed native decode), try converting via heic2any.
     if (!decoded && format.isHeic) {
       try {
-        sourceBlob = await convertHeicBlobToJpeg(file);
+        const converted = await convertHeicBlobToJpeg(sourceBlob);
+        sourceBlob = converted;
         decoded = await tryDecodeBlob(sourceBlob);
       } catch {
         throw new Error(
           'Could not convert this HEIC/HEIF photo. Try exporting it as JPG or PNG and uploading again.'
         );
       }
+    }
+
+    // If magic bytes differed from the browser's own MIME sniff, retry using the original File object.
+    if (!decoded && file.type && file.type !== format.detectedMime) {
+      decoded = await tryDecodeBlob(file);
     }
 
     if (!decoded) {
@@ -612,6 +702,10 @@ async function compressRasterUpload(
           dataUrl.startsWith('data:image/jpeg;base64,') ||
           dataUrl.startsWith('data:image/webp;base64,')
         ) {
+          // Skip WebP silent-fallback PNGs when we already have a JPEG pass coming next.
+          if (fmt.mime === 'image/webp' && !dataUrl.startsWith('data:image/webp;base64,')) {
+            continue;
+          }
           if (dataUrl.length <= FIELD_LIMITS.coverDataUrlMax) {
             return {
               dataUrl,

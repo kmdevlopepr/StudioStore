@@ -668,9 +668,27 @@ export async function upsertCloudApp(
       try {
         // Refresh cached ID token once in case email verification or role changed recently.
         await currentUser.getIdToken(true);
+        if (options?.preferCreate) {
+          let alreadyExists = false;
+          try {
+            const snap = await getDoc(ref);
+            alreadyExists = snap.exists();
+          } catch {
+            alreadyExists = false;
+          }
+          if (alreadyExists) {
+            throw new Error(
+              `An app with Store ID "${app.id}" already exists in the live store. Choose a different Store ID or edit the existing app.`
+            );
+          }
+        }
         await performWrite();
         return;
       } catch (retryError) {
+        const retryMsg = retryError instanceof Error ? retryError.message : String(retryError);
+        if (retryMsg.includes('already exists in the live store')) {
+          throw retryError;
+        }
         handleFirestoreError(retryError, OperationType.WRITE, path);
       }
     }
@@ -783,8 +801,8 @@ export async function upsertCloudRelease(release: Release): Promise<void> {
       ? release.releaseDate
       : new Date().toISOString().slice(0, 10),
     notes: (release.notes || '').slice(0, 2000),
-    fileName: (release.fileName || 'app.apk').slice(0, 160),
-    fileSize: (release.fileSize || '0 MB').slice(0, 32),
+    fileName: (release.fileName || 'app.apk').trim().slice(0, 160) || 'app.apk',
+    fileSize: (release.fileSize || '0 MB').trim().slice(0, 32) || '0 MB',
     downloadUrl: isValidUrlForRules(release.downloadUrl || ''),
     sha256: validSha,
   };
