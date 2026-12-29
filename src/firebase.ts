@@ -1,13 +1,19 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithCredential,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut as firebaseSignOut,
+  updateProfile,
   type Auth,
   type User,
 } from 'firebase/auth';
@@ -187,6 +193,63 @@ export function isCapacitorAndroidShell(): boolean {
   );
 }
 
+export async function registerWithEmailPassword(
+  email: string,
+  password: string,
+  displayName?: string
+): Promise<User> {
+  if (!firebaseAuth) {
+    throw new Error('Authentication is unavailable right now. Please try again.');
+  }
+  const cleanEmail = email.trim().toLowerCase();
+  const res = await createUserWithEmailAndPassword(firebaseAuth, cleanEmail, password);
+  if (displayName?.trim()) {
+    try {
+      await updateProfile(res.user, { displayName: displayName.trim() });
+    } catch {
+      // Non-critical profile update
+    }
+  }
+  try {
+    await sendEmailVerification(res.user);
+  } catch (err) {
+    console.warn('Could not send initial verification email:', err);
+  }
+  return res.user;
+}
+
+export async function signInWithEmailPassword(
+  email: string,
+  password: string
+): Promise<User> {
+  if (!firebaseAuth) {
+    throw new Error('Authentication is unavailable right now. Please try again.');
+  }
+  const cleanEmail = email.trim().toLowerCase();
+  const res = await signInWithEmailAndPassword(firebaseAuth, cleanEmail, password);
+  return res.user;
+}
+
+export async function sendAccountVerificationEmail(): Promise<void> {
+  if (!firebaseAuth?.currentUser) {
+    throw new Error('Sign in to your account first.');
+  }
+  await sendEmailVerification(firebaseAuth.currentUser);
+}
+
+export async function sendPasswordReset(email: string): Promise<void> {
+  if (!firebaseAuth) {
+    throw new Error('Authentication is unavailable right now. Please try again.');
+  }
+  await sendPasswordResetEmail(firebaseAuth, email.trim().toLowerCase());
+}
+
+export async function reloadFirebaseUser(): Promise<User | null> {
+  if (!firebaseAuth?.currentUser) return null;
+  await reload(firebaseAuth.currentUser);
+  return firebaseAuth.currentUser;
+}
+
 export async function signInWithGoogle(): Promise<User> {
   if (!firebaseAuth) {
     throw new Error('Google Sign-In is unavailable in this session. Use email sign-in below.');
@@ -194,9 +257,18 @@ export async function signInWithGoogle(): Promise<User> {
 
   if (isCapacitorAndroidShell()) {
     if (!hasNativeGoogleSignIn()) {
-      throw new Error(
-        'Google Sign-In is unavailable in this app build. Please sign in with email below.'
-      );
+      // Fallback to web popup directly
+      try {
+        const result = await signInWithPopup(firebaseAuth, googleProvider);
+        return result.user;
+      } catch (err) {
+        throw new Error(
+          getReadableErrorMessage(
+            err,
+            'Google Sign-In is unavailable on this app build. Please sign in with email below.'
+          )
+        );
+      }
     }
     if (!googleOAuthClientId) {
       throw new Error(
@@ -205,6 +277,24 @@ export async function signInWithGoogle(): Promise<User> {
     }
     const nativeRes = await requestNativeGoogleSignIn(googleOAuthClientId);
     if (nativeRes.error) {
+      // If code is 10 (DEVELOPER_ERROR) or Play Services configuration issue, fall back to Web popup
+      if (
+        nativeRes.code === 10 ||
+        nativeRes.error.includes('unavailable on this app build') ||
+        nativeRes.error.includes('DEVELOPER_ERROR')
+      ) {
+        console.warn('Native Play Services reported code 10; attempting in-app browser Google Sign-In fallback...');
+        try {
+          const result = await signInWithPopup(firebaseAuth, googleProvider);
+          return result.user;
+        } catch (popupErr) {
+          const pMsg = popupErr instanceof Error ? popupErr.message : String(popupErr);
+          if (pMsg.includes('popup-blocked')) {
+            throw new Error('Sign-in window was blocked. Please sign in with email below.');
+          }
+          throw new Error('Google Sign-In is unavailable on this app build. Please sign in with email below.');
+        }
+      }
       throw new Error(nativeRes.error);
     }
     if (!nativeRes.idToken) {
@@ -213,17 +303,6 @@ export async function signInWithGoogle(): Promise<User> {
     const credential = GoogleAuthProvider.credential(nativeRes.idToken);
     const result = await signInWithCredential(firebaseAuth, credential);
     return result.user;
-  }
-
-  const isStandaloneShell =
-    isMobileAppEnvironment() &&
-    (window.matchMedia?.('(display-mode: standalone)')?.matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true ||
-      /; wv\)/i.test(navigator.userAgent || ''));
-
-  if (isStandaloneShell) {
-    await signInWithRedirect(firebaseAuth, googleProvider);
-    throw new Error('Redirecting to Google Sign-In…');
   }
 
   try {

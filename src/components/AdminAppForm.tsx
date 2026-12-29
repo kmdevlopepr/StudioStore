@@ -139,7 +139,7 @@ export function AdminAppForm({
   const [sha256, setSha256] = useState(initialApp?.sha256 || '');
   const [featured, setFeatured] = useState(initialApp?.featured ?? false);
   const [status, setStatus] = useState<AppStatus>(
-    initialApp?.status || (isDeveloperMode ? 'draft' : 'published')
+    initialApp?.status || 'published'
   );
   const [changelog, setChangelog] = useState(initialApp?.changelog || 'Initial Android release.');
 
@@ -351,10 +351,7 @@ export function AdminAppForm({
           featuredOrder,
           sha256,
           featured: isDeveloperMode ? false : featured,
-          status:
-            isDeveloperMode && status !== 'pending_review' && status !== 'draft'
-              ? 'draft'
-              : status,
+          status,
           changelog,
           packageName,
           minAndroid,
@@ -1732,10 +1729,7 @@ export function AdminAppForm({
             )}
 
             <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-zinc-800">
-              {(isDeveloperMode
-                ? (['draft', 'pending_review'] as AppStatus[])
-                : (['published', 'draft', 'pending_review', 'unpublished'] as AppStatus[])
-              ).map((s) => (
+              {(['published', 'draft', 'pending_review', 'unpublished'] as AppStatus[]).map((s) => (
                 <button
                   key={s}
                   type="button"
@@ -1785,15 +1779,15 @@ export function AdminAppForm({
             >
               {submitting
                 ? 'Saving...'
-                : isDeveloperMode
-                ? status === 'pending_review'
-                  ? 'Submit for approval'
-                  : 'Save draft'
+                : status === 'published'
+                ? isPersistedEdit
+                  ? 'Update published APK'
+                  : 'Publish APK'
+                : status === 'pending_review'
+                ? 'Submit for approval'
                 : isPersistedEdit
                 ? 'Save APK listing'
-                : status === 'published'
-                ? 'Publish APK'
-                : 'Save listing'}
+                : 'Save draft'}
             </button>
           </div>
         </div>

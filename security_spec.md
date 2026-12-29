@@ -2,13 +2,14 @@
 
 ## 1. Data Invariants
 1. Default-deny catch-all closes all unspecified paths.
-2. Only verified admins (runtime owner email `khaleddzbessnes1@gmail.com` with `email_verified == true`, or listed in `/admins/{uid}`) can create, edit, or delete catalog items (`apps`) and version entries (`releases`).
-3. Regular visitors and users can read (`get`, `list`) only `published` apps and releases under `published` parents. `draft` apps remain strictly admin-only.
-4. Verified signed-in users can increment `downloadCount` by strictly `+1` on a `published` app, with no other field modified except `updatedAt == request.time`.
-5. User PII (`email`, `displayName`, `photoURL`) is isolated in `/users/{userId}/private/profile` and readable/writable only by `owner` or `admin`.
-6. User `downloads` and `bookmarks` are strictly scoped to `userId == request.auth.uid`.
-7. Every string, list, URL, and document ID is strictly validated for type, regex, and length bounds.
-8. `createdAt`, `updatedAt`, `downloadedAt` must match `request.time`.
+2. Verified admins/moderators (`khaleddzbessnes1@gmail.com`, `/admins/{uid}`, or `/adminEmails/{email}` with role `admin` or `moderator` and `email_verified == true`) manage catalog items, storefront config, and moderation.
+3. Verified approved developers (approved `/developerProfiles/{uid}` or team-assigned `developer` role with `email_verified == true`) can create, publish (`published`, `draft`, `pending_review`, `unpublished`), and release updates strictly for their own listings (`ownerId == request.auth.uid`), without modifying staff-only curation fields (`featured`, `featuredOrder`, `reviewNote`, `diamondPrice`).
+4. Regular visitors and users can read (`get`, `list`) only `published` apps and releases under `published` parents. `draft` apps remain restricted to staff and their owner.
+5. Verified signed-in users can increment `downloadCount` by strictly `+1` on a `published` app, with no other field modified except `updatedAt == request.time`.
+6. User PII (`email`, `displayName`, `photoURL`) is isolated in `/users/{userId}/private/profile` and readable/writable only by `owner` or `admin`.
+7. User `downloads` and `bookmarks` are strictly scoped to `userId == request.auth.uid`.
+8. Every string, list, URL, and document ID is strictly validated for type, regex, and length bounds.
+9. `createdAt`, `updatedAt`, `downloadedAt` must match `request.time`.
 
 ## 2. Adversarial Payloads ("Dirty Dozen")
 1. **Unauthenticated app create**: `{ title: "Malware", status: "published" }` -> `PERMISSION_DENIED`.

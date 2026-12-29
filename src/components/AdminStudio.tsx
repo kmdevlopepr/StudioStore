@@ -673,10 +673,10 @@ export function AdminStudio({
                     <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-amber-950 dark:text-amber-100">
-                        Signed in locally only — Live Cloud Hosting disconnected
+                        Live Cloud Hosting disconnected
                       </p>
                       <p className="text-xs text-amber-900/85 dark:text-amber-200/85 mt-0.5">
-                        Connect with Google ({BOOTSTRAP_ADMIN_EMAIL}) so every app upload, edit, offer, and storefront change publishes live to all users and Android APK installers.
+                        Connect with your account ({BOOTSTRAP_ADMIN_EMAIL} or authorized staff) so every app upload, edit, offer, and storefront change publishes live to all users and Android APK installers.
                       </p>
                     </div>
                   </div>
@@ -686,7 +686,7 @@ export function AdminStudio({
                       onClick={onConnectGoogle}
                       className="shrink-0 px-4 py-2 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors"
                     >
-                      Sign in with Google
+                      Sign in to Cloud
                     </button>
                   )}
                 </div>
@@ -998,6 +998,7 @@ export function AdminStudio({
                     className="px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#0F1115] text-slate-900 dark:text-zinc-100 focus:border-[#D91E18] focus:outline-none"
                   >
                     <option value="moderator">Moderator — Upload &amp; Edit</option>
+                    <option value="developer">Developer — Publish &amp; Edit Own Apps</option>
                     <option value="admin">Administrator — Full Access</option>
                   </select>
                 </div>
@@ -1053,6 +1054,7 @@ export function AdminStudio({
                       className="px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#0F1115] text-slate-900 dark:text-zinc-100"
                     >
                       <option value="moderator">Moderator</option>
+                      <option value="developer">Developer</option>
                       <option value="admin">Administrator</option>
                     </select>
                   </div>

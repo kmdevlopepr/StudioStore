@@ -61,7 +61,12 @@ import {
 } from '../utils/diamonds.ts';
 import { normalizeCountriesList } from '../utils/countryAvailability.ts';
 import { normalizeApkDownloadUrl } from '../utils/downloadManager.ts';
-import { signInWithGoogle, signOutUser } from '../firebase.ts';
+import {
+  registerWithEmailPassword,
+  signInWithEmailPassword,
+  signInWithGoogle,
+  signOutUser,
+} from '../firebase.ts';
 import {
   deleteCloudAdminEmail,
   deleteCloudApp,
@@ -106,7 +111,7 @@ const SESSION_PROVIDER_KEY = 'studiostore-session-provider-v1';
 const PUBLIC_CATALOG_CACHE_KEY = 'studiostore-public-catalog-v1';
 const STORE_CONFIG_CACHE_KEY = 'studiostore-store-config-v1';
 
-export type SessionProvider = 'local' | 'google';
+export type SessionProvider = 'local' | 'google' | 'email';
 
 function sanitizeString(value: string, maxLen: number): string {
   return value.trim().slice(0, maxLen);
@@ -383,7 +388,7 @@ function readSessionUid(): string | null {
 export function getSessionProvider(): SessionProvider | null {
   try {
     const val = localStorage.getItem(SESSION_PROVIDER_KEY);
-    return val === 'google' || val === 'local' ? val : null;
+    return val === 'google' || val === 'local' || val === 'email' ? val : null;
   } catch {
     return null;
   }
@@ -439,6 +444,33 @@ export async function getCurrentSessionUser(): Promise<StoreUser | null> {
   }
 }
 
+function migrateSqliteUserUid(
+  db: { run: (sql: string, params?: SqlValue[]) => void },
+  oldUid: string,
+  newUid: string
+): void {
+  if (!oldUid || !newUid || oldUid === newUid) return;
+  try {
+    db.run('UPDATE apps SET owner_id = ? WHERE owner_id = ?', [newUid, oldUid]);
+    db.run('UPDATE releases SET owner_id = ? WHERE owner_id = ?', [newUid, oldUid]);
+    db.run('UPDATE reviews SET user_id = ? WHERE user_id = ?', [newUid, oldUid]);
+    db.run('UPDATE reports SET reporter_user_id = ? WHERE reporter_user_id = ?', [newUid, oldUid]);
+    db.run('UPDATE reports SET app_owner_id = ? WHERE app_owner_id = ?', [newUid, oldUid]);
+    db.run('UPDATE developer_profiles SET user_id = ? WHERE user_id = ?', [newUid, oldUid]);
+    db.run('UPDATE staff_emails SET added_by = ? WHERE added_by = ?', [newUid, oldUid]);
+    db.run('UPDATE admins SET uid = ? WHERE uid = ?', [newUid, oldUid]);
+    db.run('UPDATE user_downloads SET user_id = ? WHERE user_id = ?', [newUid, oldUid]);
+    db.run('UPDATE user_bookmarks SET user_id = ? WHERE user_id = ?', [newUid, oldUid]);
+    db.run('UPDATE reward_summaries SET user_id = ? WHERE user_id = ?', [newUid, oldUid]);
+    db.run('UPDATE diamond_claims SET user_id = ? WHERE user_id = ?', [newUid, oldUid]);
+    db.run('UPDATE user_offer_states SET user_id = ? WHERE user_id = ?', [newUid, oldUid]);
+    db.run('UPDATE user_unlocked_apps SET user_id = ? WHERE user_id = ?', [newUid, oldUid]);
+    db.run('UPDATE users SET uid = ? WHERE uid = ?', [newUid, oldUid]);
+  } catch (err) {
+    console.warn('SQLite user UID migration non-fatal warning:', err);
+  }
+}
+
 export async function registerLocalAccount(
   email: string,
   password: string,
@@ -454,6 +486,64 @@ export async function registerLocalAccount(
   }
 
   const db = await getSqliteDb();
+  const assignOwner = cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  const { saltHex, hashHex } = await hashPassword(password);
+  const now = new Date().toISOString();
+
+  // 1. Register with real Firebase Authentication so cloud publishing and security rules work
+  let fbUser: { uid: string; email: string | null; displayName: string | null; photoURL: string | null; emailVerified?: boolean } | null = null;
+  try {
+    const created = await registerWithEmailPassword(cleanEmail, password, cleanName);
+    fbUser = {
+      uid: created.uid,
+      email: created.email,
+      displayName: created.displayName,
+      photoURL: created.photoURL,
+      emailVerified: created.emailVerified,
+    };
+  } catch (fbErr) {
+    const msg = fbErr instanceof Error ? fbErr.message : String(fbErr);
+    if (msg.includes('auth/email-already-in-use')) {
+      throw new Error('An account with that email already exists. Switch to Sign in.');
+    }
+    if (msg.includes('auth/weak-password')) {
+      throw new Error('Password must be at least 6 characters long.');
+    }
+    if (msg.includes('auth/invalid-email')) {
+      throw new Error('Please enter a valid email address.');
+    }
+    console.warn('Firebase registration deferred to local SQLite:', fbErr);
+  }
+
+  if (fbUser) {
+    const existing = queryOne<Record<string, SqlValue>>(
+      db,
+      'SELECT uid FROM users WHERE email = ?',
+      [cleanEmail]
+    );
+    if (existing && String(existing.uid) !== fbUser.uid) {
+      migrateSqliteUserUid(db, String(existing.uid), fbUser.uid);
+    }
+
+    db.run(
+      `INSERT OR REPLACE INTO users (
+        uid, email, display_name, photo_url, password_salt, password_hash, is_owner, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?)`,
+      [fbUser.uid, cleanEmail, cleanName, fbUser.photoURL || '', saltHex, hashHex, assignOwner ? 1 : 0, now, now]
+    );
+    await persistSqliteDb();
+    writeSessionUid(fbUser.uid, 'email');
+    return {
+      uid: fbUser.uid,
+      email: cleanEmail,
+      displayName: cleanName,
+      photoURL: fbUser.photoURL || '',
+      emailVerified: fbUser.emailVerified ?? false,
+      isOwner: assignOwner,
+    };
+  }
+
+  // Fallback to local SQLite account if offline
   const existing = queryOne<Record<string, SqlValue>>(
     db,
     'SELECT uid FROM users WHERE email = ?',
@@ -463,12 +553,7 @@ export async function registerLocalAccount(
     throw new Error('An account with that email already exists. Switch to Sign in.');
   }
 
-  const assignOwner = cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
-
-  const { saltHex, hashHex } = await hashPassword(password);
   const uid = generateUserId();
-  const now = new Date().toISOString();
-
   db.run(
     `INSERT INTO users (
       uid, email, display_name, photo_url, password_salt, password_hash, is_owner, created_at, updated_at
@@ -483,7 +568,7 @@ export async function registerLocalAccount(
     email: cleanEmail,
     displayName: cleanName,
     photoURL: '',
-    emailVerified: true,
+    emailVerified: false,
     isOwner: assignOwner,
   };
 }
@@ -496,6 +581,25 @@ export async function signInLocalAccount(
   if (!cleanEmail || !password) {
     throw new Error('Enter both your email and password.');
   }
+
+  // 1. Attempt Firebase Authentication first
+  try {
+    const user = await signInWithEmailPassword(cleanEmail, password);
+    const synced = await syncGoogleUserToSqlite({
+      uid: user.uid,
+      email: user.email,
+      displayName: user.displayName,
+      photoURL: user.photoURL,
+      emailVerified: user.emailVerified,
+    });
+    writeSessionUid(user.uid, 'email');
+    return synced;
+  } catch (fbErr) {
+    const msg = fbErr instanceof Error ? fbErr.message : String(fbErr);
+    console.warn('Firebase Auth sign-in failed, checking local credentials:', msg);
+  }
+
+  // 2. Check local SQLite account
   const db = await getSqliteDb();
   const row = queryOne<Record<string, SqlValue>>(
     db,
@@ -507,13 +611,36 @@ export async function signInLocalAccount(
   }
   const salt = String(row.password_salt || '');
   const hash = String(row.password_hash || '');
-  if (salt === 'google' || !hash) {
+  if (salt === 'google' && !hash) {
     throw new Error('This account uses Google Sign-In. Click "Continue with Google" above.');
   }
-  const ok = await verifyPassword(password, salt, hash);
-  if (!ok) {
-    throw new Error('Incorrect password. Please try again.');
+  if (hash) {
+    const ok = await verifyPassword(password, salt, hash);
+    if (!ok) {
+      throw new Error('Incorrect password. Please try again.');
+    }
   }
+
+  // If local password verified and Firebase user wasn't registered yet, try registering them now transparently!
+  try {
+    const registered = await registerWithEmailPassword(
+      cleanEmail,
+      password,
+      String(row.display_name || cleanEmail.split('@')[0])
+    );
+    const synced = await syncGoogleUserToSqlite({
+      uid: registered.uid,
+      email: registered.email,
+      displayName: registered.displayName,
+      photoURL: registered.photoURL,
+      emailVerified: registered.emailVerified,
+    });
+    writeSessionUid(registered.uid, 'email');
+    return synced;
+  } catch {
+    // Continue with local session if registration wasn't possible
+  }
+
   const user = rowToStoreUser(row);
   writeSessionUid(user.uid, 'local');
   return user;
@@ -528,9 +655,9 @@ export async function syncGoogleUserToSqlite(fbUser: {
 }): Promise<StoreUser> {
   const db = await getSqliteDb();
   const cleanEmail = (fbUser.email || '').trim().toLowerCase().slice(0, FIELD_LIMITS.emailMax);
-  const fallbackName = cleanEmail ? cleanEmail.split('@')[0] : 'Google User';
+  const fallbackName = cleanEmail ? cleanEmail.split('@')[0] : 'Member';
   const cleanName =
-    sanitizeString(fbUser.displayName || fallbackName, FIELD_LIMITS.displayNameMax) || 'Google User';
+    sanitizeString(fbUser.displayName || fallbackName, FIELD_LIMITS.displayNameMax) || 'Member';
   const cleanPhoto = sanitizeString(fbUser.photoURL || '', FIELD_LIMITS.urlMax);
   const isBootstrapOwner =
     cleanEmail !== '' && cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
@@ -551,25 +678,22 @@ export async function syncGoogleUserToSqlite(fbUser: {
 
   if (existing) {
     const existingUid = String(existing.uid || fbUser.uid);
-    const nextOwner = Number(existing.is_owner) === 1 || isBootstrapOwner;
-    const nextName = cleanName || String(existing.display_name || 'Google User');
-    const nextPhoto = cleanPhoto || String(existing.photo_url || '');
-    const changed =
-      String(existing.display_name || '') !== nextName ||
-      String(existing.photo_url || '') !== nextPhoto ||
-      (Number(existing.is_owner) === 1) !== nextOwner;
-
-    if (changed) {
-      db.run(
-        'UPDATE users SET display_name = ?, photo_url = ?, is_owner = ?, updated_at = ? WHERE uid = ?',
-        [nextName, nextPhoto, nextOwner ? 1 : 0, now, existingUid]
-      );
-      await persistSqliteDb();
+    if (existingUid !== fbUser.uid) {
+      migrateSqliteUserUid(db, existingUid, fbUser.uid);
     }
+    const nextOwner = Number(existing.is_owner) === 1 || isBootstrapOwner;
+    const nextName = cleanName || String(existing.display_name || 'Member');
+    const nextPhoto = cleanPhoto || String(existing.photo_url || '');
 
-    writeSessionUid(existingUid, 'google');
+    db.run(
+      'UPDATE users SET uid = ?, display_name = ?, photo_url = ?, is_owner = ?, updated_at = ? WHERE uid = ?',
+      [fbUser.uid, nextName, nextPhoto, nextOwner ? 1 : 0, now, fbUser.uid]
+    );
+    await persistSqliteDb();
+
+    writeSessionUid(fbUser.uid, 'google');
     return {
-      uid: existingUid,
+      uid: fbUser.uid,
       email: String(existing.email || cleanEmail),
       displayName: nextName,
       photoURL: nextPhoto,
@@ -1303,10 +1427,10 @@ export async function saveApp(
   const isStaffWrite = options?.isStaffWrite !== false;
   const id = input.id.trim();
   const now = new Date().toISOString();
-  const safeStatus: AppStatus = isStaffWrite
+  const safeStatus: AppStatus = ['published', 'draft', 'pending_review', 'unpublished'].includes(input.status)
     ? input.status
-    : input.status === 'pending_review'
-    ? 'pending_review'
+    : isStaffWrite
+    ? 'published'
     : 'draft';
   const listingCategory = (LISTING_CATEGORY_IDS as readonly string[]).includes(input.listingCategory)
     ? input.listingCategory
@@ -1329,6 +1453,11 @@ export async function saveApp(
       `An app with Store ID "${id}" already exists. Choose a different Store ID or edit the existing app.`
     );
   }
+
+  const safeOwnerId =
+    existing && existing.owner_id && !String(existing.owner_id).startsWith('usr_')
+      ? String(existing.owner_id)
+      : user.uid;
 
   const safeDiamondPrice = isStaffWrite
     ? Math.max(0, Math.min(10000, Math.floor(Number(input.diamondPrice || 0))))
@@ -1365,7 +1494,7 @@ export async function saveApp(
     countryMode,
     countries,
     authorName: sanitizeString(input.authorName, FIELD_LIMITS.authorNameMax),
-    ownerId: existing ? String(existing.owner_id || user.uid) : user.uid,
+    ownerId: safeOwnerId,
     currentVersion: sanitizeString(input.currentVersion, FIELD_LIMITS.versionMax),
     releaseDate: input.releaseDate.trim(),
     fileName: sanitizeString(input.fileName, FIELD_LIMITS.fileNameMax),
@@ -2775,7 +2904,7 @@ export async function addAdminEmailRecord(
   if (cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
     throw new Error('That email is already the primary store owner.');
   }
-  const cloudRole: 'admin' | 'moderator' = role === 'admin' ? 'admin' : 'moderator';
+  const cloudRole: StaffRole = role === 'admin' ? 'admin' : role === 'developer' ? 'developer' : 'moderator';
   await syncCloudStaffEmail(cleanEmail, cloudRole, currentUser.email);
   const db = await getSqliteDb();
   db.run(
@@ -2793,7 +2922,7 @@ export async function addAdminEmailRecord(
 }
 
 export async function updateAdminEmailRole(email: string, role: StaffRole): Promise<void> {
-  const cloudRole: 'admin' | 'moderator' = role === 'admin' ? 'admin' : 'moderator';
+  const cloudRole: StaffRole = role === 'admin' ? 'admin' : role === 'developer' ? 'developer' : 'moderator';
   await syncCloudStaffEmail(email, cloudRole, getCloudAuthEmail());
   const db = await getSqliteDb();
   db.run('UPDATE staff_emails SET role = ? WHERE email = ?', [cloudRole, email.trim().toLowerCase()]);

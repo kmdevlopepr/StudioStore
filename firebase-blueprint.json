@@ -18,7 +18,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "moderator"]
+          "enum": ["admin", "moderator", "developer"]
         },
         "addedBy": {
           "type": "string",
@@ -44,7 +44,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "moderator"]
+          "enum": ["admin", "moderator", "developer"]
         },
         "addedBy": {
           "type": "string",

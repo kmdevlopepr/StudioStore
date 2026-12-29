@@ -6,6 +6,7 @@ import {
   signInLocalAccount,
   signInWithGoogleAccount,
 } from '../services/storeService.ts';
+import { sendPasswordReset } from '../firebase.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
 import { useLanguage } from '../i18n.tsx';
 
@@ -23,11 +24,14 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
   const [displayName, setDisplayName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
+  const [resetLoading, setResetLoading] = useState(false);
+  const [infoNotice, setInfoNotice] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!open) return;
     setError('');
+    setInfoNotice('');
   }, [open]);
 
   if (!open) return null;
@@ -49,9 +53,36 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
     }
   };
 
+  const handleForgotPassword = async () => {
+    if (!email.trim() || !email.includes('@')) {
+      setError(
+        lang === 'ar'
+          ? 'أدخل بريدك الإلكتروني أولاً لإرسال رابط إعادة تعيين كلمة المرور.'
+          : 'Enter your email address first to receive a password reset link.'
+      );
+      return;
+    }
+    setError('');
+    setInfoNotice('');
+    setResetLoading(true);
+    try {
+      await sendPasswordReset(email.trim());
+      setInfoNotice(
+        lang === 'ar'
+          ? 'تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني. تحقق من صندوق الوارد.'
+          : 'Password reset link sent! Check your email inbox.'
+      );
+    } catch (err) {
+      setError(getReadableErrorMessage(err, 'Could not send password reset email.'));
+    } finally {
+      setResetLoading(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setInfoNotice('');
     setSubmitting(true);
     try {
       const user =
@@ -253,7 +284,31 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
                   className="w-full min-h-[44px] ps-10 pe-4 rounded-2xl bg-[var(--md-surface-container)] text-sm text-[var(--md-on-surface)] placeholder:text-[var(--md-on-surface-variant)]/60 outline-none focus:ring-2 focus:ring-[var(--md-primary)]"
                 />
               </div>
+              {mode === 'signin' && (
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    disabled={isBusy || resetLoading}
+                    onClick={handleForgotPassword}
+                    className="text-xs font-medium text-[var(--md-primary)] hover:underline disabled:opacity-50"
+                  >
+                    {resetLoading
+                      ? lang === 'ar'
+                        ? 'جارٍ الإرسال...'
+                        : 'Sending...'
+                      : lang === 'ar'
+                      ? 'هل نسيت كلمة المرور؟'
+                      : 'Forgot password?'}
+                  </button>
+                </div>
+              )}
             </label>
+
+            {infoNotice && (
+              <p className="px-3.5 py-2.5 rounded-2xl bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-xs font-medium">
+                {infoNotice}
+              </p>
+            )}
 
             {error && (
               <p className="px-3.5 py-2.5 rounded-2xl bg-red-500/12 text-red-700 dark:text-red-300 text-xs font-medium">

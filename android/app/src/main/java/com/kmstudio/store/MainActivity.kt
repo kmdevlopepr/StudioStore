@@ -20,6 +20,12 @@ import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.WebViewListener
+import android.app.Dialog
+import android.os.Message
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebViewClient
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes
@@ -30,6 +36,7 @@ class MainActivity : BridgeActivity() {
     private var storeBridge: StudioStoreBridge? = null
     private var downloadReceiverRegistered = false
     private var installReceiverRegistered = false
+    private var activePopupDialog: Dialog? = null
 
     private val googleSignInLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -254,13 +261,81 @@ class MainActivity : BridgeActivity() {
         super.onCreate(savedInstanceState)
 
         val webView = bridge?.webView ?: return
+        val baseUa = webView.settings.userAgentString
+        val sanitizedUa = baseUa.replace("; wv", "").replace(Regex("Version/\\d+\\.\\d+\\s*"), "")
+
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             allowContentAccess = true
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            setSupportMultipleWindows(false)
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
+            userAgentString = sanitizedUa
+        }
+
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                if (resultMsg == null) return false
+                val popupWebView = WebView(this@MainActivity).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.allowContentAccess = true
+                    settings.userAgentString = sanitizedUa
+                    settings.setSupportMultipleWindows(true)
+                    settings.javaScriptCanOpenWindowsAutomatically = true
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+                CookieManager.getInstance().setAcceptThirdPartyCookies(popupWebView, true)
+
+                val popupDialog = Dialog(this@MainActivity, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen).apply {
+                    setContentView(popupWebView)
+                    setOnDismissListener {
+                        if (activePopupDialog === this) {
+                            activePopupDialog = null
+                        }
+                        try {
+                            popupWebView.destroy()
+                        } catch (_: Throwable) {}
+                    }
+                }
+                activePopupDialog = popupDialog
+
+                popupWebView.webChromeClient = object : WebChromeClient() {
+                    override fun onCloseWindow(window: WebView?) {
+                        try {
+                            popupDialog.dismiss()
+                        } catch (_: Throwable) {}
+                    }
+                }
+
+                popupWebView.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                        return false
+                    }
+                }
+
+                val transport = resultMsg.obj as? WebView.WebViewTransport
+                if (transport != null) {
+                    transport.webView = popupWebView
+                    resultMsg.sendToTarget()
+                    popupDialog.show()
+                    return true
+                }
+                return false
+            }
         }
 
         val nativeBridge = StudioStoreBridge(
@@ -321,6 +396,12 @@ class MainActivity : BridgeActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                val dialog = activePopupDialog
+                if (dialog != null && dialog.isShowing) {
+                    dialog.dismiss()
+                    activePopupDialog = null
+                    return
+                }
                 val wv = bridge?.webView
                 if (wv != null && wv.canGoBack()) {
                     wv.goBack()
@@ -337,6 +418,10 @@ class MainActivity : BridgeActivity() {
     }
 
     override fun onDestroy() {
+        try {
+            activePopupDialog?.dismiss()
+            activePopupDialog = null
+        } catch (_: Throwable) {}
         if (downloadReceiverRegistered) {
             try {
                 unregisterReceiver(downloadCompleteReceiver)

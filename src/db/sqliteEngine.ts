@@ -334,7 +334,7 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE TABLE IF NOT EXISTS staff_emails (
   email          TEXT PRIMARY KEY,
-  role           TEXT NOT NULL CHECK (role IN ('admin','moderator')),
+  role           TEXT NOT NULL CHECK (role IN ('admin','moderator','developer')),
   added_by       TEXT NOT NULL DEFAULT '',
   added_by_email TEXT NOT NULL DEFAULT '',
   created_at     TEXT NOT NULL DEFAULT ''
@@ -343,7 +343,7 @@ CREATE TABLE IF NOT EXISTS staff_emails (
 CREATE TABLE IF NOT EXISTS admins (
   uid        TEXT PRIMARY KEY,
   email      TEXT NOT NULL,
-  role       TEXT NOT NULL CHECK (role IN ('admin','moderator')),
+  role       TEXT NOT NULL CHECK (role IN ('admin','moderator','developer')),
   added_by   TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT ''
 );

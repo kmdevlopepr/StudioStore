@@ -8,13 +8,16 @@ import {
   Flag,
   FolderPlus,
   Loader2,
+  Mail,
   Pencil,
+  RefreshCw,
   Send,
   Tag,
   XCircle,
 } from 'lucide-react';
 import {
   APP_STATUS_LABELS,
+  BOOTSTRAP_ADMIN_EMAIL,
   CATEGORY_LABELS,
   REPORT_REASON_LABELS,
   type AppFormInput,
@@ -23,6 +26,11 @@ import {
   type StoreApp,
   type StoreUser,
 } from '../types.ts';
+import {
+  auth,
+  reloadFirebaseUser,
+  sendAccountVerificationEmail,
+} from '../firebase.ts';
 import {
   fetchDeveloperApps,
   fetchDeveloperReports,
@@ -90,8 +98,40 @@ export function DeveloperPortal({
   const [relSaving, setRelSaving] = useState(false);
   const [relError, setRelError] = useState('');
 
-  const isApproved = profile?.status === 'approved';
+  const isOwner = user.isOwner || (user.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  const isApproved = profile?.status === 'approved' || isOwner;
   const cloudConnected = hasCloudAuthSession();
+  const [sendingVerification, setSendingVerification] = useState(false);
+  const [reloadingUser, setReloadingUser] = useState(false);
+
+  const handleSendVerification = async () => {
+    setSendingVerification(true);
+    try {
+      await sendAccountVerificationEmail();
+      onNotify('Verification email sent! Check your inbox and spam folder.', 'success');
+    } catch (err) {
+      onNotify(getReadableErrorMessage(err, 'Could not send verification email.'), 'error');
+    } finally {
+      setSendingVerification(false);
+    }
+  };
+
+  const handleReloadVerification = async () => {
+    setReloadingUser(true);
+    try {
+      const reloaded = await reloadFirebaseUser();
+      if (reloaded?.emailVerified) {
+        onNotify('Email verified successfully! You can now publish live apps.', 'success');
+        await onRefreshProfile();
+      } else {
+        onNotify('Email is not yet verified. Please click the link in your email first.', 'info');
+      }
+    } catch (err) {
+      onNotify(getReadableErrorMessage(err, 'Could not refresh verification status.'), 'error');
+    } finally {
+      setReloadingUser(false);
+    }
+  };
 
   const loadWorkspace = async () => {
     if (!isApproved) return;
@@ -379,7 +419,7 @@ export function DeveloperPortal({
             setCreatingNew(false);
             setEditingApp(null);
           }}
-          defaultAuthor={profile.studioName || user.displayName || 'Developer'}
+          defaultAuthor={profile?.studioName || user.displayName || 'Developer'}
           mode="developer"
         />
       </div>
@@ -394,7 +434,7 @@ export function DeveloperPortal({
         <div>
           <div className="flex items-center gap-2">
             <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
-              {profile.studioName}
+              {profile?.studioName || user.displayName || 'Developer Studio'}
             </h1>
             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
               <CheckCircle2 className="h-3 w-3" />
@@ -417,23 +457,53 @@ export function DeveloperPortal({
       </div>
 
       {!cloudConnected && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300/80 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            <p>
-              Connect with Google Sign-In to submit or update live apps across the hosted store.
-            </p>
+        auth?.currentUser && !auth.currentUser.emailVerified ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-blue-300/80 bg-blue-50 p-4 text-xs text-blue-900 dark:border-blue-800/70 dark:bg-blue-950/35 dark:text-blue-200">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Mail className="mt-0.5 h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+              <p>
+                Your account email ({auth.currentUser.email}) needs verification before publishing live apps to the store. Check your inbox and spam folders.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={sendingVerification}
+                onClick={handleSendVerification}
+                className="shrink-0 rounded-full bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+              >
+                {sendingVerification ? 'Sending...' : 'Resend verification'}
+              </button>
+              <button
+                type="button"
+                disabled={reloadingUser}
+                onClick={handleReloadVerification}
+                className="inline-flex items-center gap-1 shrink-0 rounded-full border border-blue-400/60 px-3 py-1.5 text-xs font-semibold hover:bg-blue-100 dark:hover:bg-blue-900/40 disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3 w-3 ${reloadingUser ? 'animate-spin' : ''}`} />
+                {reloadingUser ? 'Checking...' : 'Refresh status'}
+              </button>
+            </div>
           </div>
-          {onConnectGoogle && (
-            <button
-              type="button"
-              onClick={onConnectGoogle}
-              className="shrink-0 rounded-full bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
-            >
-              Sign in with Google
-            </button>
-          )}
-        </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300/80 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <p>
+                Sign in to your account to publish and update live apps across the hosted store.
+              </p>
+            </div>
+            {onConnectGoogle && (
+              <button
+                type="button"
+                onClick={onConnectGoogle}
+                className="shrink-0 rounded-full bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+              >
+                Sign in
+              </button>
+            )}
+          </div>
+        )
       )}
 
       {/* Own Apps */}

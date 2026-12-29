@@ -85,12 +85,13 @@ function requireCloudWriteSession(actionDesc: string): NonNullable<typeof db> {
   }
   if (!auth?.currentUser) {
     throw new Error(
-      `Sign in with Google (${BOOTSTRAP_ADMIN_EMAIL} or an authorized staff account) to ${actionDesc} for all users.`
+      `Sign in to your account (Owner, Developer, or Staff) to ${actionDesc} for all users.`
     );
   }
   if (!auth.currentUser.emailVerified) {
+    const userEmail = auth.currentUser.email || 'your account email';
     throw new Error(
-      `Your Google account email must be verified before you can ${actionDesc}.`
+      `Please verify your email address (${userEmail}) to ${actionDesc}. Check your inbox for the verification email and click Refresh.`
     );
   }
   return db;
@@ -577,10 +578,10 @@ export async function upsertCloudApp(
     coverPreset: (app.coverPreset || 'minimal-slate').slice(0, 64),
     featuredBgUrl: isValidCoverForRules(app.featuredBgUrl || ''),
     sha256: validSha,
-    status: isStaffWrite
-      ? app.status || 'published'
-      : app.status === 'pending_review'
-      ? 'pending_review'
+    status: ['published', 'draft', 'pending_review', 'unpublished'].includes(app.status)
+      ? app.status
+      : isStaffWrite
+      ? 'published'
       : 'draft',
     changelog: (app.changelog || '').slice(0, 2000),
     packageName: safePkg,
@@ -886,7 +887,7 @@ export async function fetchCloudStaffRole(uid: string, email: string): Promise<S
 
 export async function syncCloudStaffEmail(
   email: string,
-  role: 'admin' | 'moderator',
+  role: StaffRole,
   addedByEmail: string
 ): Promise<void> {
   const firestore = requireCloudWriteSession('manage staff allowlist');
