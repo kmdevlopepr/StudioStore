@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import { Check, Loader2 } from 'lucide-react';
+import { Check, Download, Gem, Loader2, RefreshCw } from 'lucide-react';
+import { useLanguage } from '../i18n.tsx';
 
 export type PlayInstallPhase = 'idle' | 'downloading' | 'installing' | 'installed' | 'failed';
 
@@ -198,5 +199,230 @@ export function PlayStatusStrip({
         </div>
       )}
     </div>
+  );
+}
+
+export interface PlayDownloadButtonProps {
+  phase?: PlayInstallPhase;
+  progress?: number;
+  isInstalled?: boolean;
+  hasUpdate?: boolean;
+  needsUnlock?: boolean;
+  price?: number;
+  reward?: number;
+  isClaimed?: boolean;
+  onAction?: () => void;
+  onOpenApp?: () => void;
+  onCancel?: () => void;
+  size?: 'sm' | 'md' | 'lg';
+  variant?: 'primary' | 'white' | 'amber';
+  className?: string;
+  label?: string;
+  installedLabel?: string;
+}
+
+/**
+ * Material Design 3 / Google Play Store interactive install & download action button.
+ * - Idle / Not installed: "Install" (or Price / Reward)
+ * - Downloading: transforms into an animated filling progress bar with real-time percentage
+ * - Installing: pulsing spinner and "Installing…"
+ * - Installed: turns off (disabled/subdued) and displays "✓ Installed" until app is uninstalled
+ * - Update available: "Update" button to upgrade
+ */
+export function PlayDownloadButton({
+  phase = 'idle',
+  progress = 0,
+  isInstalled = false,
+  hasUpdate = false,
+  needsUnlock = false,
+  price = 0,
+  reward = 0,
+  isClaimed = false,
+  onAction,
+  onOpenApp,
+  onCancel,
+  size = 'md',
+  variant = 'primary',
+  className = '',
+  label,
+  installedLabel,
+}: PlayDownloadButtonProps) {
+  const { t } = useLanguage();
+  const clampedProgress = Math.max(0, Math.min(100, Math.round(progress)));
+
+  const sizeClasses =
+    size === 'sm'
+      ? 'min-h-[32px] px-3 text-[11px]'
+      : size === 'lg'
+      ? 'min-h-[44px] px-6 text-sm'
+      : 'min-h-[36px] sm:min-h-[38px] px-4 text-xs';
+
+  const iconClass =
+    size === 'sm'
+      ? 'w-3 h-3'
+      : size === 'lg'
+      ? 'w-4 h-4'
+      : 'w-3.5 h-3.5';
+
+  const defaultThemeClasses =
+    variant === 'white'
+      ? 'bg-white text-[#141519] hover:bg-white/92'
+      : variant === 'amber'
+      ? 'bg-amber-600 hover:bg-amber-700 text-white'
+      : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]';
+
+  // 1. Google Play Downloading animation with real-time percentage fill
+  if (phase === 'downloading') {
+    return (
+      <div className="inline-flex items-center gap-1.5 shrink-0">
+        <div
+          role="progressbar"
+          aria-valuenow={clampedProgress}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className={`relative overflow-hidden rounded-full font-semibold tabular-nums inline-flex items-center justify-center select-none shadow-sm ${sizeClasses} ${className} bg-slate-200/90 dark:bg-slate-800/90 min-w-[100px]`}
+        >
+          {/* Filling background bar like Google Play */}
+          <div
+            className={`absolute inset-y-0 start-0 transition-all duration-200 ease-out ${
+              hasUpdate ? 'bg-[#00658E]' : 'bg-[#D91E18]'
+            }`}
+            style={{ width: `${Math.max(10, clampedProgress)}%` }}
+          />
+          {/* Subtle shimmer */}
+          <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/20 to-transparent animate-play-shimmer pointer-events-none" />
+          <span className="relative z-10 inline-flex items-center gap-1.5 text-white font-bold drop-shadow-sm">
+            <Loader2 className={`${iconClass} animate-spin shrink-0`} strokeWidth={2.4} />
+            <span>{clampedProgress}%</span>
+          </span>
+        </div>
+        {onCancel && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onCancel();
+            }}
+            aria-label={t.cancel}
+            title={t.cancel}
+            className="w-8 h-8 rounded-full border border-slate-300 dark:border-white/20 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-center text-xs font-bold transition active:scale-95"
+          >
+            ✕
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  // 2. Installing phase
+  if (phase === 'installing') {
+    return (
+      <div
+        className={`relative overflow-hidden rounded-full font-semibold inline-flex items-center justify-center select-none shadow-sm cursor-wait ${sizeClasses} ${className} bg-emerald-950/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 min-w-[110px]`}
+      >
+        <div className="absolute inset-0 bg-emerald-500/20 animate-pulse" />
+        <span className="relative z-10 inline-flex items-center gap-1.5 font-bold">
+          <Loader2 className={`${iconClass} animate-spin shrink-0 text-emerald-600 dark:text-emerald-400`} strokeWidth={2.4} />
+          <span>{hasUpdate ? 'Updating…' : 'Installing…'}</span>
+        </span>
+      </div>
+    );
+  }
+
+  // 3. Installed state: button turns OFF (disabled/subdued) until uninstalled or deleted by user
+  if (isInstalled && !hasUpdate) {
+    const text = installedLabel || t.installedBadge || 'Installed';
+    return (
+      <div className="inline-flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          disabled
+          aria-disabled="true"
+          title={`${text} on this device`}
+          className={`relative rounded-full font-semibold inline-flex items-center justify-center gap-1.5 cursor-default pointer-events-none select-none opacity-85 ${sizeClasses} ${className} bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-500/30`}
+        >
+          <Check className={`${iconClass} text-emerald-600 dark:text-emerald-400 shrink-0`} strokeWidth={2.8} />
+          <span>{text}</span>
+        </button>
+        {onOpenApp && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenApp();
+            }}
+            className={`rounded-full font-semibold inline-flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition active:scale-[0.98] ${sizeClasses}`}
+          >
+            {t.open}
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  // 4. Update available
+  if (hasUpdate) {
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onAction?.();
+        }}
+        className={`shrink-0 rounded-full font-semibold inline-flex items-center justify-center gap-1.5 transition active:scale-[0.97] shadow-sm bg-[#D91E18] text-white hover:bg-[#B81D18] ${sizeClasses} ${className}`}
+      >
+        <RefreshCw className={`${iconClass} shrink-0`} strokeWidth={2.2} />
+        <span>{t.update}</span>
+      </button>
+    );
+  }
+
+  // 5. Requires Diamond unlock
+  if (needsUnlock) {
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onAction?.();
+        }}
+        className={`shrink-0 rounded-full font-semibold inline-flex items-center justify-center gap-1.5 transition active:scale-[0.97] shadow-sm bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95 ${sizeClasses} ${className}`}
+      >
+        <Gem className={`${iconClass} shrink-0`} strokeWidth={2.2} />
+        <span>{price > 0 ? price : t.unlockWithDiamonds}</span>
+      </button>
+    );
+  }
+
+  // 6. Earn Diamonds reward
+  if (reward > 0 && !isClaimed) {
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onAction?.();
+        }}
+        className={`shrink-0 rounded-full font-semibold inline-flex items-center justify-center gap-1.5 transition active:scale-[0.97] shadow-sm bg-amber-600 hover:bg-amber-700 text-white ${sizeClasses} ${className}`}
+      >
+        <Gem className={`${iconClass} shrink-0`} strokeWidth={2.2} />
+        <span>{t.earnDiamonds}</span>
+      </button>
+    );
+  }
+
+  // 7. Standard Install
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onAction?.();
+      }}
+      className={`shrink-0 rounded-full font-semibold inline-flex items-center justify-center gap-1.5 transition active:scale-[0.97] shadow-sm ${defaultThemeClasses} ${sizeClasses} ${className}`}
+    >
+      <Download className={`${iconClass} shrink-0`} strokeWidth={2.2} />
+      <span>{label || t.install}</span>
+    </button>
   );
 }

@@ -60,6 +60,7 @@ class StudioStoreBridge(
     private val onLaunchGoogleSignIn: (String) -> Unit = {},
     private val onCheckBiometricAvailable: () -> Boolean = { false },
     private val onLaunchBiometric: (String, String, String) -> Unit = { _, _, _ -> },
+    private val onLaunchFolderPicker: (String) -> Unit = {},
 ) {
     private val appContext: Context = activity.applicationContext
     private val packageManager: PackageManager = appContext.packageManager
@@ -82,6 +83,39 @@ class StudioStoreBridge(
     init {
         ensureNotificationChannel()
         restoreTrackedApkDownloads()
+    }
+
+    @JavascriptInterface
+    fun hasFolderPicker(): Boolean {
+        return originAllowed
+    }
+
+    @JavascriptInterface
+    fun pickDownloadFolder(requestId: String): Boolean {
+        if (!originAllowed) {
+            dispatchFolderPickerResult(requestId, null)
+            return false
+        }
+        val cleanId = requestId.trim()
+        mainHandler.post {
+            onLaunchFolderPicker(cleanId)
+        }
+        return true
+    }
+
+    fun dispatchFolderPickerResult(requestId: String, path: String?) {
+        val payload = JSONObject().apply {
+            put("requestId", requestId)
+            if (path != null) put("path", path)
+            put("cancelled", path == null)
+        }.toString()
+        mainHandler.post {
+            if (!isOriginAllowed(webView.url)) return@post
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('$JS_FOLDER_PICKER_RESULT_EVENT', { detail: $payload }));",
+                null
+            )
+        }
     }
 
     fun updateCurrentUrl(url: String?) {
@@ -787,10 +821,28 @@ class StudioStoreBridge(
         }
     }
 
+    private fun sanitizeSubfolder(rawFolder: String?): String {
+        val trimmed = (rawFolder ?: "").trim()
+            .replace('\\', '/')
+            .removePrefix("/")
+            .removeSuffix("/")
+        val stripped = trimmed.replace(Regex("^(Downloads?|storage/[^/]+/Downloads?)/?", RegexOption.IGNORE_CASE), "").trim()
+        val parts = stripped.split('/').map { seg ->
+            seg.replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1f]"), "_").trim()
+        }.filter { it.isNotEmpty() && it != "." && it != ".." }
+        return if (parts.isEmpty()) "StudioStore" else parts.joinToString("/")
+    }
+
     @JavascriptInterface
     fun downloadFile(url: String, fileName: String, title: String): Boolean {
         if (!originAllowed) return false
-        return enqueueDownload(url, fileName, title, null)
+        return enqueueDownload(url, fileName, title, null, null)
+    }
+
+    @JavascriptInterface
+    fun downloadFileToFolder(url: String, fileName: String, title: String, folderPath: String): Boolean {
+        if (!originAllowed) return false
+        return enqueueDownload(url, fileName, title, null, folderPath)
     }
 
     fun enqueueDownload(
@@ -798,6 +850,7 @@ class StudioStoreBridge(
         suggestedFileName: String?,
         title: String?,
         mimeType: String?,
+        folderPath: String? = null,
     ): Boolean {
         val trimmed = normalizeApkUrl(url.trim())
         val uri = try {
@@ -820,11 +873,14 @@ class StudioStoreBridge(
             safeName
         }
 
+        val subFolder = sanitizeSubfolder(folderPath)
+        val destinationPath = "$subFolder/$finalName"
+
         return try {
             val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             val request = DownloadManager.Request(uri).apply {
                 setTitle(title?.ifBlank { finalName } ?: finalName)
-                setDescription("Downloading from KM Studio Store")
+                setDescription("Downloading to $subFolder from KM Studio Store")
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 setAllowedOverMetered(true)
                 setAllowedOverRoaming(true)
@@ -833,12 +889,12 @@ class StudioStoreBridge(
                 } else if (isApk) {
                     setMimeType(APK_MIME_TYPE)
                 }
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, finalName)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, destinationPath)
             }
             val downloadId = dm.enqueue(request)
             if (isApk) {
-                trackedApkDownloads[downloadId] = finalName
-                persistTrackedApkDownload(downloadId, finalName)
+                trackedApkDownloads[downloadId] = destinationPath
+                persistTrackedApkDownload(downloadId, destinationPath)
             }
             true
         } catch (_: Throwable) {
@@ -847,7 +903,7 @@ class StudioStoreBridge(
     }
 
     fun handleDownloadComplete(downloadId: Long) {
-        val fileName = trackedApkDownloads.remove(downloadId)
+        val relativeOrFileName = trackedApkDownloads.remove(downloadId)
             ?: removePersistedTrackedApkDownload(downloadId)
             ?: return
         removePersistedTrackedApkDownload(downloadId)
@@ -868,7 +924,7 @@ class StudioStoreBridge(
             } else {
                 val fallbackFile = File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    fileName
+                    relativeOrFileName
                 )
                 if (fallbackFile.exists()) {
                     val fileUri = FileProvider.getUriForFile(
@@ -926,6 +982,11 @@ class StudioStoreBridge(
 
     @JavascriptInterface
     fun saveBase64File(base64Data: String, fileName: String, mimeType: String): Boolean {
+        return saveBase64FileToFolder(base64Data, fileName, mimeType, null)
+    }
+
+    @JavascriptInterface
+    fun saveBase64FileToFolder(base64Data: String, fileName: String, mimeType: String, folderPath: String?): Boolean {
         if (!originAllowed) return false
         if (base64Data.isBlank() || base64Data.length > MAX_BASE64_LENGTH) return false
         val safeName = sanitizeFileName(fileName.ifBlank { "studio-store-export.bin" })
@@ -933,6 +994,7 @@ class StudioStoreBridge(
             if (safeName.endsWith(".apk", ignoreCase = true)) APK_MIME_TYPE
             else "application/octet-stream"
         }
+        val subFolder = sanitizeSubfolder(folderPath)
 
         executor.execute {
             try {
@@ -942,10 +1004,11 @@ class StudioStoreBridge(
                     resolvedMime.equals(APK_MIME_TYPE, ignoreCase = true)
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val relativeDir = "${Environment.DIRECTORY_DOWNLOADS}/$subFolder"
                     val values = ContentValues().apply {
                         put(MediaStore.Downloads.DISPLAY_NAME, safeName)
                         put(MediaStore.Downloads.MIME_TYPE, resolvedMime)
-                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                        put(MediaStore.Downloads.RELATIVE_PATH, relativeDir)
                         put(MediaStore.Downloads.IS_PENDING, 1)
                     }
                     val resolver = appContext.contentResolver
@@ -960,8 +1023,8 @@ class StudioStoreBridge(
                         }
                     }
                 } else {
-                    val targetDir = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                        ?: appContext.cacheDir
+                    val baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    val targetDir = File(baseDir, subFolder)
                     if (!targetDir.exists()) targetDir.mkdirs()
                     val targetFile = File(targetDir, safeName)
                     FileOutputStream(targetFile).use { it.write(bytes) }
@@ -1143,6 +1206,7 @@ class StudioStoreBridge(
         const val JS_INSTALL_COMPLETE_EVENT = "studiostore:install-complete"
         const val JS_GOOGLE_AUTH_RESULT_EVENT = "studiostore:google-auth-result"
         const val JS_BIOMETRIC_RESULT_EVENT = "studiostore:biometric-result"
+        const val JS_FOLDER_PICKER_RESULT_EVENT = "studiostore:folder-picker-result"
         const val UPDATES_CHANNEL_ID = "studio_store_updates"
         const val NEW_APPS_CHANNEL_ID = "studio_store_new_apps"
         private const val PREFS_INSTALLED_PKGS = "studio_store_installed_pkgs"

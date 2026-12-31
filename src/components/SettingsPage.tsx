@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import {
   Bell,
+  Building2,
   Code2,
   Download,
+  ExternalLink,
   Fingerprint,
   Folder,
   Globe,
@@ -10,13 +12,16 @@ import {
   Laptop,
   LogOut,
   MapPin,
+  MessageCircle,
   Moon,
   RefreshCw,
   Shield,
   Sun,
   Trash2,
+  User,
 } from 'lucide-react';
 import {
+  STORE_DEVELOPER_INFO,
   STORE_RELEASE_DATE,
   STORE_VERSION,
   type DeveloperProfile,
@@ -34,7 +39,7 @@ interface SettingsPageProps {
   user: StoreUser | null;
   developerProfile: DeveloperProfile | null;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
-  onChooseFolder: () => Promise<void>;
+  onChooseFolder: () => Promise<boolean>;
   onClearHistory: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
@@ -333,7 +338,13 @@ export function SettingsPage({
                 {canPickFolder && (
                   <button
                     type="button"
-                    onClick={onChooseFolder}
+                    onClick={async () => {
+                      const picked = await onChooseFolder();
+                      if (!picked) {
+                        setFolderDraft(settings.downloadFolderLabel);
+                        setEditingFolder(true);
+                      }
+                    }}
                     className="inline-flex h-8 items-center rounded-full bg-[#ECE7E7] px-3.5 text-xs font-semibold text-slate-900 hover:bg-[#E2DBDB] dark:bg-white/10 dark:text-white dark:hover:bg-white/15"
                   >
                     Pick folder
@@ -502,6 +513,82 @@ export function SettingsPage({
               Check for updates
             </button>
           </div>
+        </div>
+      </section>
+
+      {/* Company & Developer Contact */}
+      <section className="rounded-[24px] bg-[#F5F1F1] p-5 dark:bg-[#1B1D23] space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#FCE8E6] text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A85]">
+              <Building2 className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {lang === 'ar' ? 'المطوّر والشركة' : 'Company & Developer'}
+              </p>
+              <h3 className="font-display text-base font-extrabold text-slate-900 dark:text-white truncate">
+                {STORE_DEVELOPER_INFO.company}
+              </h3>
+            </div>
+          </div>
+
+          <div className="inline-flex items-center gap-2 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 dark:bg-[#23262E] dark:text-slate-100">
+            <User className="h-3.5 w-3.5 text-[#D91E18] dark:text-[#FF8A85]" />
+            <span>{STORE_DEVELOPER_INFO.developer}</span>
+          </div>
+        </div>
+
+        <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+          {lang === 'ar'
+            ? 'تم تصميم وتطوير متجر ستوديو ستور بواسطة KM TECHNOLOGIES بإشراف خالد مقداد. للدعم الفني أو الشراكات تواصل معنا مباشرة:'
+            : 'Built and maintained by KM TECHNOLOGIES (Developer: Khaled Mokdad). Reach out directly for technical support, app publishing inquiries, or business partnerships:'}
+        </p>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <a
+            href={STORE_DEVELOPER_INFO.whatsappUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center justify-between gap-3 rounded-2xl bg-white p-3.5 text-slate-900 transition hover:bg-emerald-50 dark:bg-[#23262E] dark:text-white dark:hover:bg-emerald-950/30 border border-transparent hover:border-emerald-500/40"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
+                <MessageCircle className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  WhatsApp
+                </p>
+                <p className="truncate font-mono text-xs font-bold">
+                  {STORE_DEVELOPER_INFO.whatsappDisplay}
+                </p>
+              </div>
+            </div>
+            <ExternalLink className="h-4 w-4 shrink-0 text-slate-400" />
+          </a>
+
+          <a
+            href={STORE_DEVELOPER_INFO.facebookUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center justify-between gap-3 rounded-2xl bg-white p-3.5 text-slate-900 transition hover:bg-blue-50 dark:bg-[#23262E] dark:text-white dark:hover:bg-blue-950/30 border border-transparent hover:border-blue-500/40"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1877F2] text-white">
+                <Globe className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Facebook
+                </p>
+                <p className="truncate text-xs font-bold">
+                  {STORE_DEVELOPER_INFO.company}
+                </p>
+              </div>
+            </div>
+            <ExternalLink className="h-4 w-4 shrink-0 text-slate-400" />
+          </a>
         </div>
       </section>
 

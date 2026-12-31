@@ -24,6 +24,7 @@ import {
 } from './StoreIcons.tsx';
 import { resolveImageUrl } from '../utils/imageUrl.ts';
 import { useLanguage } from '../i18n.tsx';
+import { PlayDownloadButton, type PlayInstallState } from './PlayInstallProgress.tsx';
 
 interface AppCardProps {
   app: StoreApp;
@@ -90,6 +91,8 @@ export function AppCarouselBanner({
   installedMap,
   updatesMap,
   unlockedMap,
+  installStates,
+  onOpenNativeApp,
 }: {
   apps: StoreApp[];
   onOpen: (app: StoreApp) => void;
@@ -97,6 +100,8 @@ export function AppCarouselBanner({
   installedMap?: Record<string, boolean>;
   updatesMap?: Record<string, boolean>;
   unlockedMap?: Record<string, boolean>;
+  installStates?: Record<string, PlayInstallState>;
+  onOpenNativeApp?: (app: StoreApp) => void;
 }) {
   const { isRtl, t } = useLanguage();
   const slides = apps.slice(0, 5);
@@ -333,39 +338,19 @@ export function AppCarouselBanner({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onQuickDownload(app);
-                    }}
-                    className={`self-start sm:self-end shrink-0 min-h-[40px] px-5 rounded-full text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] shadow-md ${
-                      hasUpdate
-                        ? 'bg-[#D91E18] text-white hover:bg-[#B81D18]'
-                        : isInstalled
-                        ? 'bg-emerald-500 text-white hover:bg-emerald-600'
-                        : 'bg-white text-[#141519] hover:bg-white/92'
-                    }`}
-                  >
-                    {hasUpdate ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={2.2} />
-                        {t.update}
-                      </>
-                    ) : isInstalled ? (
-                      t.open
-                    ) : needsUnlock ? (
-                      <>
-                        <Gem className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={2.2} />
-                        {price}
-                      </>
-                    ) : (
-                      <>
-                        <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={2.3} />
-                        {t.install}
-                      </>
-                    )}
-                  </button>
+                  <PlayDownloadButton
+                    phase={installStates?.[app.id]?.phase || 'idle'}
+                    progress={installStates?.[app.id]?.progress || 0}
+                    isInstalled={isInstalled}
+                    hasUpdate={hasUpdate}
+                    needsUnlock={needsUnlock}
+                    price={price}
+                    onAction={() => onQuickDownload(app)}
+                    onOpenApp={onOpenNativeApp ? () => onOpenNativeApp(app) : undefined}
+                    variant="white"
+                    size="md"
+                    className="self-start sm:self-end shrink-0 shadow-md"
+                  />
                 </div>
               </div>
             );
@@ -435,7 +420,10 @@ export function AppGroupedShelf({
   onQuickDownload,
   onSeeAll,
   installedMap,
+  updatesMap,
   unlockedMap,
+  installStates,
+  onOpenNativeApp,
 }: {
   title: string;
   icon?: LucideIcon;
@@ -445,7 +433,10 @@ export function AppGroupedShelf({
   onQuickDownload: (app: StoreApp) => void;
   onSeeAll?: () => void;
   installedMap?: Record<string, boolean>;
+  updatesMap?: Record<string, boolean>;
   unlockedMap?: Record<string, boolean>;
+  installStates?: Record<string, PlayInstallState>;
+  onOpenNativeApp?: (app: StoreApp) => void;
 }) {
   const { isRtl, t } = useLanguage();
   if (apps.length === 0) return null;
@@ -540,31 +531,17 @@ export function AppGroupedShelf({
                       <M3Badge kind="downloads" label={formatDownloads(app.downloadCount)} />
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onQuickDownload(app);
-                    }}
-                    className={`shrink-0 min-h-[36px] px-4 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] ${
-                      isInstalled
-                        ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
-                        : needsUnlock
-                        ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
-                        : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
-                    }`}
-                  >
-                    {isInstalled ? (
-                      t.open
-                    ) : needsUnlock ? (
-                      <>
-                        <Gem className="w-3.5 h-3.5" strokeWidth={2.2} />
-                        {price}
-                      </>
-                    ) : (
-                      t.install
-                    )}
-                  </button>
+                  <PlayDownloadButton
+                    phase={installStates?.[app.id]?.phase || 'idle'}
+                    progress={installStates?.[app.id]?.progress || 0}
+                    isInstalled={isInstalled}
+                    hasUpdate={Boolean(updatesMap?.[app.id])}
+                    needsUnlock={needsUnlock}
+                    price={price}
+                    onAction={() => onQuickDownload(app)}
+                    onOpenApp={onOpenNativeApp ? () => onOpenNativeApp(app) : undefined}
+                    size="sm"
+                  />
                 </div>
               );
             })}
@@ -638,11 +615,17 @@ export function AppChartRow({
   onQuickDownload,
   isInstalled,
   isUnlocked,
+  hasUpdate,
+  installState,
+  onOpenNativeApp,
   unavailableLabel,
 }: AppCardProps & {
   rank: number;
   isInstalled?: boolean;
   isUnlocked?: boolean;
+  hasUpdate?: boolean;
+  installState?: PlayInstallState;
+  onOpenNativeApp?: (app: StoreApp) => void;
   unavailableLabel?: string;
 }) {
   const { isRtl, t } = useLanguage();
@@ -722,35 +705,20 @@ export function AppChartRow({
           {unavailableLabel}
         </span>
       ) : (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
+        <PlayDownloadButton
+          phase={installState?.phase || 'idle'}
+          progress={installState?.progress || 0}
+          isInstalled={isInstalled}
+          hasUpdate={hasUpdate}
+          needsUnlock={needsUnlock}
+          price={price}
+          onAction={() => {
             if (onQuickDownload) onQuickDownload(app);
             else onOpen(app);
           }}
-          className={`shrink-0 min-h-[38px] px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap ${
-            isInstalled
-              ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
-              : needsUnlock
-              ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95'
-              : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
-          }`}
-        >
-          {isInstalled ? (
-            t.open
-          ) : needsUnlock ? (
-            <>
-              <Gem className="w-3.5 h-3.5" strokeWidth={2.2} />
-              {t.unlockWithDiamonds} · {price}
-            </>
-          ) : (
-            <>
-              <Download className="w-3.5 h-3.5" strokeWidth={2.2} />
-              {t.install}
-            </>
-          )}
-        </button>
+          onOpenApp={onOpenNativeApp ? () => onOpenNativeApp(app) : undefined}
+          size="md"
+        />
       )}
     </div>
   );
@@ -763,19 +731,23 @@ export function DownloadEarnSection({
   onQuickDownload,
   claimedAppIds,
   installedMap,
+  installStates,
+  onOpenNativeApp,
 }: {
   apps: StoreApp[];
   onOpenApp: (app: StoreApp) => void;
   onQuickDownload: (app: StoreApp) => void;
   claimedAppIds?: Record<string, boolean>;
   installedMap?: Record<string, boolean>;
+  installStates?: Record<string, PlayInstallState>;
+  onOpenNativeApp?: (app: StoreApp) => void;
 }) {
   const { isRtl, t } = useLanguage();
   if (apps.length === 0) return null;
 
   return (
     <section className="space-y-3.5">
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex items-start justify-between gap-3 px-4 sm:px-6 lg:px-8">
         <div className="flex items-center gap-3 min-w-0">
           <SectionIconBadge icon={Gem} tone="tertiary" />
           <div className="min-w-0">
@@ -789,7 +761,8 @@ export function DownloadEarnSection({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+      <div className="px-4 sm:px-6 lg:px-8">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
         {apps.map((app) => {
           const reward = Math.max(0, Math.floor(app.downloadRewardDiamonds || 0));
           const listingCat = getAppListingCategory(app);
@@ -837,35 +810,21 @@ export function DownloadEarnSection({
                   )}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onQuickDownload(app);
-                }}
-                className={`shrink-0 min-h-[38px] px-4 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap ${
-                  isInstalled || isClaimed
-                    ? 'bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface)] hover:brightness-95'
-                    : 'bg-amber-600 hover:bg-amber-700 text-white'
-                }`}
-              >
-                {isInstalled ? (
-                  t.open
-                ) : isClaimed ? (
-                  <>
-                    <Download className="w-3.5 h-3.5" strokeWidth={2.2} />
-                    {t.install}
-                  </>
-                ) : (
-                  <>
-                    <Gem className="w-3.5 h-3.5" strokeWidth={2.2} />
-                    {t.earnDiamonds}
-                  </>
-                )}
-              </button>
+              <PlayDownloadButton
+                phase={installStates?.[app.id]?.phase || 'idle'}
+                progress={installStates?.[app.id]?.progress || 0}
+                isInstalled={isInstalled}
+                reward={reward}
+                isClaimed={isClaimed}
+                variant="amber"
+                onAction={() => onQuickDownload(app)}
+                onOpenApp={onOpenNativeApp ? () => onOpenNativeApp(app) : undefined}
+                size="md"
+              />
             </div>
           );
         })}
+        </div>
       </div>
     </section>
   );
@@ -1040,7 +999,20 @@ export function FeaturedBannerPreview({ app }: { app: StoreApp }) {
 }
 
 /** Compact Material Design 3 filled preview card used inside AdminAppForm */
-export function AppBannerCard({ app, onOpen, onQuickDownload }: AppCardProps) {
+export function AppBannerCard({
+  app,
+  onOpen,
+  onQuickDownload,
+  isInstalled = false,
+  hasUpdate = false,
+  installState,
+  onOpenNativeApp,
+}: AppCardProps & {
+  isInstalled?: boolean;
+  hasUpdate?: boolean;
+  installState?: PlayInstallState;
+  onOpenNativeApp?: (app: StoreApp) => void;
+}) {
   return (
     <div
       onClick={() => onOpen(app)}
@@ -1071,18 +1043,18 @@ export function AppBannerCard({ app, onOpen, onQuickDownload }: AppCardProps) {
           <M3Badge kind="age" label={`${app.ageRatingSystem || 'PEGI'} ${app.ageRatingValue || '3'}`} />
         </div>
       </div>
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
+      <PlayDownloadButton
+        phase={installState?.phase || 'idle'}
+        progress={installState?.progress || 0}
+        isInstalled={isInstalled}
+        hasUpdate={hasUpdate}
+        onAction={() => {
           if (onQuickDownload) onQuickDownload(app);
           else onOpen(app);
         }}
-        className="shrink-0 min-h-[38px] px-4 rounded-full bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-      >
-        <Download className="w-3.5 h-3.5" />
-        Install
-      </button>
+        onOpenApp={onOpenNativeApp ? () => onOpenNativeApp(app) : undefined}
+        size="md"
+      />
     </div>
   );
 }

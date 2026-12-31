@@ -582,3 +582,12 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   preferredCountry: '',
   requireFingerprintBeforeDownload: true,
 };
+
+export const STORE_DEVELOPER_INFO = {
+  company: 'KM TECHNOLOGIES',
+  developer: 'Khaled Mokdad',
+  whatsappNumber: '213655919446',
+  whatsappDisplay: '+213 655 91 94 46',
+  whatsappUrl: 'https://wa.me/213655919446',
+  facebookUrl: 'https://www.facebook.com/share/1dXHUV8RLU/',
+} as const;

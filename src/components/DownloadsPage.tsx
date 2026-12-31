@@ -37,10 +37,18 @@ interface DownloadsPageProps {
   onClearCompleted: () => void;
   onOpenFile: (record: DownloadRecord) => void;
   onInstallApk: (record: DownloadRecord) => void;
-  onChooseFolder: () => Promise<void>;
+  onChooseFolder: () => Promise<boolean>;
+  onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onSelectApp: (app: StoreApp) => void;
   onDismissHighlight: () => void;
 }
+
+const PRESET_DESTINATIONS = [
+  'Downloads/StudioStore',
+  'Downloads/APKs',
+  'Downloads/Games',
+  'Downloads',
+] as const;
 
 export function DownloadsPage({
   downloads,
@@ -55,6 +63,7 @@ export function DownloadsPage({
   onOpenFile,
   onInstallApk,
   onChooseFolder,
+  onUpdateSettings,
   onSelectApp,
   onDismissHighlight,
 }: DownloadsPageProps) {
@@ -63,6 +72,8 @@ export function DownloadsPage({
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [locationDialog, setLocationDialog] = useState<DownloadRecord | null>(null);
   const [folderBusy, setFolderBusy] = useState(false);
+  const [editingFolder, setEditingFolder] = useState(false);
+  const [folderDraft, setFolderDraft] = useState(settings.downloadFolderLabel);
   const canPickFolder = supportsDirectoryPicker();
 
   const activeItems = useMemo(
@@ -93,13 +104,28 @@ export function DownloadsPage({
     older: t.older,
   };
 
-  const handleFolderClick = async () => {
+  const handleOpenFolderEditor = () => {
+    setFolderDraft(settings.downloadFolderLabel);
+    setEditingFolder((prev) => !prev);
+  };
+
+  const handlePickNativeFolder = async () => {
     setFolderBusy(true);
     try {
-      await onChooseFolder();
+      const picked = await onChooseFolder();
+      if (picked) {
+        setEditingFolder(false);
+      }
     } finally {
       setFolderBusy(false);
     }
+  };
+
+  const handleSaveDestination = (nextPath?: string) => {
+    const clean = (nextPath ?? folderDraft).trim().slice(0, 120) || 'Downloads/StudioStore';
+    onUpdateSettings({ downloadFolderLabel: clean });
+    setFolderDraft(clean);
+    setEditingFolder(false);
   };
 
   const openAppListing = (appId: string) => {
@@ -146,29 +172,91 @@ export function DownloadsPage({
           </div>
         </div>
 
-        <div className="mt-4 flex flex-col gap-3 rounded-2xl bg-white p-3.5 sm:flex-row sm:items-center sm:justify-between dark:bg-[#23262E]">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FCE8E6] text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A80]">
-              <Folder className="h-5 w-5" />
+        <div className="mt-4 rounded-2xl bg-white p-3.5 dark:bg-[#23262E]">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FCE8E6] text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A80]">
+                <Folder className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  {t.defaultFolder}
+                </p>
+                <p className="truncate font-mono text-sm font-medium text-slate-900 dark:text-white">
+                  {settings.downloadFolderLabel}
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                {t.defaultFolder}
-              </p>
-              <p className="truncate font-mono text-sm font-medium text-slate-900 dark:text-white">
-                {settings.downloadFolderLabel}
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={handleOpenFolderEditor}
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[#ECE7E7] px-4 text-xs font-semibold text-slate-900 transition hover:bg-[#E2DBDB] dark:bg-white/10 dark:text-white dark:hover:bg-white/15"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              {editingFolder ? t.close : t.changeFolder}
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={folderBusy}
-            onClick={handleFolderClick}
-            className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[#ECE7E7] px-4 text-xs font-semibold text-slate-900 transition hover:bg-[#E2DBDB] disabled:opacity-60 dark:bg-white/10 dark:text-white dark:hover:bg-white/15"
-          >
-            <FolderOpen className="h-3.5 w-3.5" />
-            {canPickFolder ? t.changeFolder : 'Folder label'}
-          </button>
+
+          {editingFolder && (
+            <div className="mt-3.5 space-y-3 border-t border-slate-200/80 pt-3.5 dark:border-white/10">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleSaveDestination();
+                }}
+                className="flex flex-col gap-2 sm:flex-row sm:items-center"
+              >
+                <input
+                  type="text"
+                  value={folderDraft}
+                  maxLength={120}
+                  onChange={(e) => setFolderDraft(e.target.value)}
+                  placeholder="Downloads/StudioStore"
+                  aria-label={t.defaultFolder}
+                  className="h-10 flex-1 rounded-xl border border-slate-300 bg-transparent px-3 font-mono text-xs text-slate-900 focus:border-[#D91E18] focus:outline-none dark:border-white/20 dark:text-white"
+                />
+                <div className="flex items-center gap-2 shrink-0">
+                  {canPickFolder && (
+                    <button
+                      type="button"
+                      disabled={folderBusy}
+                      onClick={handlePickNativeFolder}
+                      className="inline-flex h-10 items-center gap-1.5 rounded-full border border-slate-300 px-3.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50 disabled:opacity-60 dark:border-white/15 dark:text-slate-100 dark:hover:bg-white/10"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      {folderBusy ? 'Opening…' : 'Browse folder'}
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    className="inline-flex h-10 items-center rounded-full bg-[#D91E18] px-4 text-xs font-semibold text-white transition hover:bg-[#B81D18]"
+                  >
+                    {t.save}
+                  </button>
+                </div>
+              </form>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {PRESET_DESTINATIONS.map((preset) => {
+                  const isCurrent = settings.downloadFolderLabel === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => handleSaveDestination(preset)}
+                      className={`rounded-full px-3 py-1 font-mono text-[11px] font-medium transition ${
+                        isCurrent
+                          ? 'bg-[#D91E18] text-white'
+                          : 'bg-[#F5F1F1] text-slate-700 hover:bg-[#EAE3E3] dark:bg-white/10 dark:text-slate-200 dark:hover:bg-white/15'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

@@ -87,10 +87,10 @@ let cachedDriveAccessToken: string | null = null;
 let cachedDriveExpiresAt = 0;
 const driveTokenListeners = new Set<(connected: boolean) => void>();
 
-function loadPersistedDriveToken(): { token: string; expiresAt: number } | null {
-  if (typeof window === 'undefined') return null;
+function readStoredDriveSession(storage: Storage | undefined): { token: string; expiresAt: number } | null {
+  if (!storage) return null;
   try {
-    const raw = sessionStorage.getItem(DRIVE_SESSION_KEY);
+    const raw = storage.getItem(DRIVE_SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { token?: unknown; expiresAt?: unknown };
     if (
@@ -101,11 +101,19 @@ function loadPersistedDriveToken(): { token: string; expiresAt: number } | null 
     ) {
       return { token: parsed.token, expiresAt: parsed.expiresAt };
     }
-    sessionStorage.removeItem(DRIVE_SESSION_KEY);
+    storage.removeItem(DRIVE_SESSION_KEY);
   } catch {
     // Ignore storage errors
   }
   return null;
+}
+
+function loadPersistedDriveToken(): { token: string; expiresAt: number } | null {
+  if (typeof window === 'undefined') return null;
+  return (
+    readStoredDriveSession(window.sessionStorage) ||
+    readStoredDriveSession(window.localStorage)
+  );
 }
 
 const initialDriveSession = loadPersistedDriveToken();
@@ -162,11 +170,14 @@ export function setDriveAccessToken(
     cachedDriveAccessToken = token;
     cachedDriveExpiresAt = Date.now() + ttlMs;
     if (typeof window !== 'undefined') {
+      const payload = JSON.stringify({ token, expiresAt: cachedDriveExpiresAt });
       try {
-        sessionStorage.setItem(
-          DRIVE_SESSION_KEY,
-          JSON.stringify({ token, expiresAt: cachedDriveExpiresAt })
-        );
+        sessionStorage.setItem(DRIVE_SESSION_KEY, payload);
+      } catch {
+        // Ignore storage quota errors
+      }
+      try {
+        localStorage.setItem(DRIVE_SESSION_KEY, payload);
       } catch {
         // Ignore storage quota errors
       }
@@ -178,6 +189,11 @@ export function setDriveAccessToken(
     if (typeof window !== 'undefined') {
       try {
         sessionStorage.removeItem(DRIVE_SESSION_KEY);
+      } catch {
+        // Ignore
+      }
+      try {
+        localStorage.removeItem(DRIVE_SESSION_KEY);
       } catch {
         // Ignore
       }
@@ -217,6 +233,11 @@ export function clearDriveAccessToken(clearHint = false): void {
     } catch {
       // Ignore
     }
+    try {
+      localStorage.removeItem(DRIVE_SESSION_KEY);
+    } catch {
+      // Ignore
+    }
   }
   if (clearHint) {
     clearDriveHint();
@@ -234,124 +255,10 @@ export function subscribeDriveConnection(listener: (connected: boolean) => void)
   };
 }
 
-let gisScriptPromise: Promise<boolean> | null = null;
-
-function loadGoogleIdentityServices(): Promise<boolean> {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return Promise.resolve(false);
-  }
-  const win = window as unknown as {
-    google?: { accounts?: { oauth2?: { initTokenClient?: unknown } } };
-  };
-  if (win.google?.accounts?.oauth2?.initTokenClient) {
-    return Promise.resolve(true);
-  }
-  if (gisScriptPromise) return gisScriptPromise;
-
-  gisScriptPromise = new Promise((resolve) => {
-    const existing = document.querySelector('script[src="https://accounts.google.com/gsi/client"]');
-    if (existing) {
-      window.setTimeout(() => {
-        resolve(Boolean(win.google?.accounts?.oauth2?.initTokenClient));
-      }, 600);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.defer = true;
-    const timer = window.setTimeout(() => resolve(false), 5000);
-    script.onload = () => {
-      window.clearTimeout(timer);
-      resolve(Boolean(win.google?.accounts?.oauth2?.initTokenClient));
-    };
-    script.onerror = () => {
-      window.clearTimeout(timer);
-      resolve(false);
-    };
-    document.head.appendChild(script);
-  });
-  return gisScriptPromise;
-}
-
-let inflightSilentDrivePromise: Promise<string | null> | null = null;
-
 export async function ensureSilentDriveToken(): Promise<string | null> {
-  const existing = getDriveAccessToken();
-  if (existing) return existing;
-  if (!googleOAuthClientId || typeof window === 'undefined') return null;
-
-  const hint = (firebaseAuth?.currentUser?.email || getSavedDriveHint() || '').trim();
-  if (!hint) return null;
-
-  if (inflightSilentDrivePromise) return inflightSilentDrivePromise;
-
-  inflightSilentDrivePromise = (async () => {
-    const loaded = await loadGoogleIdentityServices();
-    if (!loaded) return null;
-
-    type GisTokenResponse = {
-      access_token?: string;
-      expires_in?: number;
-      error?: string;
-    };
-    const oauth2 = (
-      window as unknown as {
-        google?: {
-          accounts?: {
-            oauth2?: {
-              initTokenClient?: (cfg: {
-                client_id: string;
-                scope: string;
-                prompt?: string;
-                hint?: string;
-                callback: (resp: GisTokenResponse) => void;
-                error_callback?: () => void;
-              }) => { requestAccessToken: (override?: { prompt?: string; hint?: string }) => void };
-            };
-          };
-        };
-      }
-    ).google?.accounts?.oauth2;
-
-    const initTokenClient = oauth2?.initTokenClient;
-    if (!initTokenClient) return null;
-
-    return await new Promise<string | null>((resolve) => {
-      let done = false;
-      const finish = (tok: string | null) => {
-        if (done) return;
-        done = true;
-        window.clearTimeout(timer);
-        resolve(tok);
-      };
-      const timer = window.setTimeout(() => finish(null), 4500);
-      try {
-        const client = initTokenClient({
-          client_id: googleOAuthClientId,
-          scope: GOOGLE_DRIVE_SCOPES.join(' '),
-          prompt: '',
-          hint,
-          callback: (resp) => {
-            if (resp?.access_token && !resp.error) {
-              setDriveAccessToken(resp.access_token, resp.expires_in || 3500, hint);
-              finish(resp.access_token);
-            } else {
-              finish(null);
-            }
-          },
-          error_callback: () => finish(null),
-        });
-        client.requestAccessToken({ prompt: '', hint });
-      } catch {
-        finish(null);
-      }
-    });
-  })().finally(() => {
-    inflightSilentDrivePromise = null;
-  });
-
-  return inflightSilentDrivePromise;
+  // Never trigger GIS background popups (window.open) outside an explicit user click.
+  // Returns the persisted local/session OAuth token if still valid.
+  return getDriveAccessToken();
 }
 
 export enum OperationType {

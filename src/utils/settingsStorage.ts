@@ -1,4 +1,5 @@
 import { DEFAULT_USER_SETTINGS, type ThemePreference, type UserSettings } from '../types.ts';
+import { hasNativeFolderPicker } from './nativeInstalledApps.ts';
 
 const SETTINGS_KEY = 'buildshelf-settings-v2';
 
@@ -98,8 +99,14 @@ export function applyThemeToDocument(theme: ThemePreference): 'light' | 'dark' {
 }
 
 export function supportsDirectoryPicker(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (hasNativeFolderPicker()) return true;
+  try {
+    if (window.self !== window.top) return false;
+  } catch {
+    return false;
+  }
   return (
-    typeof window !== 'undefined' &&
     'showDirectoryPicker' in window &&
     typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function'
   );

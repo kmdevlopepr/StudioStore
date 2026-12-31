@@ -41,6 +41,47 @@ class MainActivity : BridgeActivity() {
     private var installReceiverRegistered = false
     private var activePopupDialog: Dialog? = null
     private var pendingFilePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingFolderRequestId: String? = null
+
+    private val folderPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        val reqId = pendingFolderRequestId
+        pendingFolderRequestId = null
+        if (reqId == null) return@registerForActivityResult
+        if (uri == null) {
+            storeBridge?.dispatchFolderPickerResult(reqId, null)
+            return@registerForActivityResult
+        }
+        try {
+            val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            contentResolver.takePersistableUriPermission(uri, takeFlags)
+        } catch (_: Throwable) {
+            // Non-fatal if persistable flags unsupported
+        }
+        val friendly = resolveFriendlyFolderPath(uri)
+        storeBridge?.dispatchFolderPickerResult(reqId, friendly)
+    }
+
+    private fun resolveFriendlyFolderPath(uri: Uri): String {
+        val path = uri.path.orEmpty()
+        val docId = try {
+            android.provider.DocumentsContract.getTreeDocumentId(uri)
+        } catch (_: Throwable) {
+            ""
+        }
+        val raw = if (docId.isNotBlank()) docId else path
+        val colonIdx = raw.indexOf(':')
+        val relative = if (colonIdx >= 0) raw.substring(colonIdx + 1).trim() else raw.trim()
+        val cleaned = relative.removePrefix("/").removeSuffix("/")
+        return if (cleaned.isBlank() || cleaned.equals("primary", ignoreCase = true)) {
+            "Downloads/StudioStore"
+        } else if (!cleaned.startsWith("Download", ignoreCase = true)) {
+            "Downloads/$cleaned"
+        } else {
+            cleaned
+        }
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -442,6 +483,14 @@ class MainActivity : BridgeActivity() {
             },
             onLaunchBiometric = { requestId, title, subtitle ->
                 launchBiometricPrompt(requestId, title, subtitle)
+            },
+            onLaunchFolderPicker = { requestId ->
+                pendingFolderRequestId = requestId
+                try {
+                    folderPickerLauncher.launch(null)
+                } catch (_: Throwable) {
+                    storeBridge?.dispatchFolderPickerResult(requestId, null)
+                }
             },
         )
         storeBridge = nativeBridge

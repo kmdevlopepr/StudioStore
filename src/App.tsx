@@ -70,8 +70,6 @@ import {
   toggleBookmark,
 } from './services/storeService.ts';
 import {
-  ensureSilentDriveToken,
-  hasDriveAccessToken,
   isCapacitorAndroidShell,
   onFirebaseAuthChanged,
   reloadFirebaseUser,
@@ -787,12 +785,6 @@ function StudioStoreApp() {
     showToast,
   ]);
 
-  // Silently restore Google Drive session token for authorized staff so uploads never re-prompt
-  useEffect(() => {
-    if (!authReady || !staffAccess.isStaff || hasDriveAccessToken()) return;
-    void ensureSilentDriveToken().catch(() => {});
-  }, [authReady, staffAccess.isStaff]);
-
   // Automatically download & install updates inside Android shell when autoInstallUpdates is enabled
   useEffect(() => {
     if (!authReady || loadingApps || !isOnline || !nativeAvailable) return;
@@ -1321,10 +1313,9 @@ function StudioStoreApp() {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  const handleChooseDownloadFolder = useCallback(async () => {
+  const handleChooseDownloadFolder = useCallback(async (): Promise<boolean> => {
     if (!supportsDirectoryPicker()) {
-      showToast('Your browser manages downloads in the default Downloads folder.');
-      return;
+      return false;
     }
     try {
       const picked = await pickDownloadFolder();
@@ -1332,9 +1323,11 @@ function StudioStoreApp() {
         folderHandleRef.current = picked.handle;
         setSettings((prev) => ({ ...prev, downloadFolderLabel: picked.folderName }));
         showToast(`Download folder set to ${picked.folderName}.`);
+        return true;
       }
+      return false;
     } catch {
-      showToast('Could not select download folder.');
+      return false;
     }
   }, [showToast]);
 
@@ -2111,6 +2104,7 @@ function StudioStoreApp() {
             onOpenFile={handleOpenDownloadedFile}
             onInstallApk={handleInstallDownloadedApk}
             onChooseFolder={handleChooseDownloadFolder}
+            onUpdateSettings={handleUpdateSettings}
             onSelectApp={(item) => setSelectedApp(item)}
             onDismissHighlight={() => setHighlightedDownloadId(null)}
           />
@@ -2381,6 +2375,8 @@ function StudioStoreApp() {
                             installedMap={nativeInstalledMap}
                             updatesMap={updatesMap}
                             unlockedMap={unlockedAppIds}
+                            installStates={installStates}
+                            onOpenNativeApp={handleOpenNativeApp}
                           />
                         )}
                         <AppGroupedShelf
@@ -2432,6 +2428,8 @@ function StudioStoreApp() {
                                 installedMap={nativeInstalledMap}
                                 updatesMap={updatesMap}
                                 unlockedMap={unlockedAppIds}
+                                installStates={installStates}
+                                onOpenNativeApp={handleOpenNativeApp}
                               />
                               {!renderedShortcuts && shortcutBar}
                             </div>

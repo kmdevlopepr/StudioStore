@@ -13,7 +13,16 @@ export interface BuildShelfNativeBridge {
     appTitle: string
   ) => boolean;
   downloadFile?: (url: string, fileName: string, title: string) => boolean;
+  downloadFileToFolder?: (url: string, fileName: string, title: string, folderPath: string) => boolean;
   saveBase64File?: (base64Data: string, fileName: string, mimeType: string) => boolean;
+  saveBase64FileToFolder?: (
+    base64Data: string,
+    fileName: string,
+    mimeType: string,
+    folderPath: string
+  ) => boolean;
+  hasFolderPicker?: () => boolean;
+  pickDownloadFolder?: (requestId: string) => boolean;
   notifyAppUpdate?: (appId: string, title: string, body: string, packageName: string) => boolean;
   notifyNewApp?: (appId: string, title: string, body: string) => boolean;
   requestNotificationPermission?: () => void;
@@ -37,6 +46,7 @@ export const NATIVE_INSTALL_PROGRESS_EVENT = 'studiostore:install-progress';
 export const NATIVE_INSTALL_COMPLETE_EVENT = 'studiostore:install-complete';
 export const NATIVE_GOOGLE_AUTH_RESULT_EVENT = 'studiostore:google-auth-result';
 export const NATIVE_BIOMETRIC_RESULT_EVENT = 'studiostore:biometric-result';
+export const NATIVE_FOLDER_PICKER_RESULT_EVENT = 'studiostore:folder-picker-result';
 
 function getNativeBridge(): BuildShelfNativeBridge | undefined {
   if (typeof window === 'undefined') return undefined;
@@ -228,32 +238,52 @@ export function hasNativeDownloader(): boolean {
 }
 
 /** Hand an HTTPS download (e.g. an APK) to Android's native DownloadManager + installer. */
-export function downloadNativeFile(url: string, fileName: string, title?: string): boolean {
+export function downloadNativeFile(
+  url: string,
+  fileName: string,
+  title?: string,
+  folderPath?: string
+): boolean {
   const bridge = getNativeBridge();
-  if (!bridge || typeof bridge.downloadFile !== 'function') return false;
+  if (!bridge) return false;
   if (!/^https:\/\//i.test(url.trim())) return false;
   try {
-    return Boolean(bridge.downloadFile(url.trim(), fileName, title || fileName));
+    if (folderPath && typeof bridge.downloadFileToFolder === 'function') {
+      return Boolean(bridge.downloadFileToFolder(url.trim(), fileName, title || fileName, folderPath));
+    }
+    if (typeof bridge.downloadFile === 'function') {
+      return Boolean(bridge.downloadFile(url.trim(), fileName, title || fileName));
+    }
+    return false;
   } catch {
     return false;
   }
 }
 
-/** Save an in-memory Blob (SQLite backup, SQL export, manifest, etc.) to Android Downloads. */
-export function saveNativeBlob(blob: Blob, fileName: string): boolean {
+/** Save an in-memory Blob (SQLite backup, SQL export, manifest, etc.) to Android Downloads folder or subfolder. */
+export function saveNativeBlob(blob: Blob, fileName: string, folderPath?: string): boolean {
   const bridge = getNativeBridge();
-  if (!bridge || typeof bridge.saveBase64File !== 'function') return false;
+  if (!bridge) return false;
   if (blob.size > 24 * 1024 * 1024) return false;
   try {
     const reader = new FileReader();
     reader.onloadend = () => {
       if (typeof reader.result !== 'string') return;
       try {
-        bridge.saveBase64File?.(
-          reader.result,
-          fileName,
-          blob.type || 'application/octet-stream'
-        );
+        if (folderPath && typeof bridge.saveBase64FileToFolder === 'function') {
+          bridge.saveBase64FileToFolder(
+            reader.result,
+            fileName,
+            blob.type || 'application/octet-stream',
+            folderPath
+          );
+        } else {
+          bridge.saveBase64File?.(
+            reader.result,
+            fileName,
+            blob.type || 'application/octet-stream'
+          );
+        }
       } catch {
         // Ignore bridge write errors
       }
@@ -263,6 +293,59 @@ export function saveNativeBlob(blob: Blob, fileName: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** True when the Android shell exposes native folder picker (Storage Access Framework). */
+export function hasNativeFolderPicker(): boolean {
+  const bridge = getNativeBridge();
+  return Boolean(
+    bridge &&
+      (typeof bridge.pickDownloadFolder === 'function' ||
+        (typeof bridge.hasFolderPicker === 'function' && bridge.hasFolderPicker()))
+  );
+}
+
+export interface NativeFolderPickResult {
+  path: string | null;
+  cancelled?: boolean;
+}
+
+/** Launch Android's native SAF folder picker dialog to select any directory. */
+export function requestNativeFolderPicker(timeoutMs = 60000): Promise<string | null> {
+  return new Promise((resolve) => {
+    const bridge = getNativeBridge();
+    const requestId = `dir_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    if (!bridge || typeof bridge.pickDownloadFolder !== 'function') {
+      resolve(null);
+      return;
+    }
+
+    let settled = false;
+    const cleanup = () => {
+      window.removeEventListener(NATIVE_FOLDER_PICKER_RESULT_EVENT, handleEvent as EventListener);
+      window.clearTimeout(timer);
+    };
+    const finish = (path: string | null) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(path);
+    };
+    const handleEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ requestId?: string; path?: string; cancelled?: boolean } | undefined>).detail;
+      if (!detail || detail.requestId !== requestId) return;
+      finish(detail.path || null);
+    };
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
+
+    window.addEventListener(NATIVE_FOLDER_PICKER_RESULT_EVENT, handleEvent as EventListener);
+    try {
+      const launched = bridge.pickDownloadFolder(requestId);
+      if (!launched) finish(null);
+    } catch {
+      finish(null);
+    }
+  });
 }
 
 /** Toggle Android FLAG_KEEP_SCREEN_ON during active background downloads. */

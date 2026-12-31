@@ -30,7 +30,6 @@ import {
 import {
   auth,
   connectGoogleDrive,
-  ensureSilentDriveToken,
   hasDriveAccessToken,
   reloadFirebaseUser,
   sendAccountVerificationEmail,
@@ -119,9 +118,6 @@ export function DeveloperPortal({
   const [reloadingUser, setReloadingUser] = useState(false);
 
   useEffect(() => {
-    if (!hasDriveAccessToken()) {
-      void ensureSilentDriveToken().catch(() => {});
-    }
     return subscribeDriveConnection((connected) => {
       setDriveConnected(connected);
     });

@@ -156,18 +156,18 @@ export function Header({
           type="button"
           onClick={() => onSelectSection('apps')}
           aria-label="Studio Store Home"
-          className="flex items-center justify-center lg:justify-start px-2 mb-4 group focus-visible:outline-2 rounded-2xl min-h-[32px]"
+          className="flex items-center justify-center lg:justify-start px-2 mb-4 group focus-visible:outline-2 rounded-2xl min-h-[40px]"
         >
           {logoFailed ? (
-            <span className="w-6 h-6 rounded-[24%] bg-[var(--md-primary)] text-[var(--md-on-primary)] flex items-center justify-center shrink-0">
-              <Package className="w-3.5 h-3.5" strokeWidth={2} />
+            <span className="w-9 h-9 rounded-[24%] bg-[var(--md-primary)] text-[var(--md-on-primary)] flex items-center justify-center shrink-0">
+              <Package className="w-5 h-5" strokeWidth={2} />
             </span>
           ) : (
             <img
               src={HEADER_LOGO_SRC}
               alt="Studio Store"
               onError={() => setLogoFailed(true)}
-              className="h-6 w-auto max-w-[64px] object-contain shrink-0 transition-transform duration-200 group-hover:scale-105 dark:drop-shadow-[0_2px_10px_rgba(255,255,255,0.14)]"
+              className="h-9 w-auto max-w-[96px] object-contain shrink-0 transition-transform duration-200 group-hover:scale-105 dark:drop-shadow-[0_2px_10px_rgba(255,255,255,0.14)]"
             />
           )}
         </button>
@@ -268,6 +268,7 @@ export function Header({
             <button
               type="button"
               onClick={onOpenVersion}
+              title={`KM TECHNOLOGIES · Studio Store v${STORE_VERSION}`}
               className="w-full hidden lg:flex items-center gap-3 px-4 py-2 rounded-full text-[11px] font-mono text-[var(--md-on-surface-variant)]/80 hover:text-[var(--md-primary)] hover:bg-[var(--md-surface-container-high)] transition-colors"
             >
               <Info className="w-3.5 h-3.5" />
@@ -294,18 +295,18 @@ export function Header({
               type="button"
               onClick={() => onSelectSection('apps')}
               aria-label="Studio Store Home"
-              className="md:hidden inline-flex items-center justify-center min-h-[32px] py-0.5 shrink-0 active:scale-95 transition-transform"
+              className="md:hidden inline-flex items-center justify-center min-h-[36px] py-0.5 shrink-0 active:scale-95 transition-transform"
             >
               {logoFailed ? (
-                <span className="w-5 h-5 rounded-[24%] bg-[var(--md-primary)] text-[var(--md-on-primary)] flex items-center justify-center shrink-0">
-                  <Package className="w-3 h-3" strokeWidth={2} />
+                <span className="w-7 h-7 rounded-[24%] bg-[var(--md-primary)] text-[var(--md-on-primary)] flex items-center justify-center shrink-0">
+                  <Package className="w-4 h-4" strokeWidth={2} />
                 </span>
               ) : (
                 <img
                   src={HEADER_LOGO_SRC}
                   alt="Studio Store"
                   onError={() => setLogoFailed(true)}
-                  className="h-5 w-auto max-w-[48px] object-contain dark:drop-shadow-[0_2px_8px_rgba(255,255,255,0.14)]"
+                  className="h-8 w-auto max-w-[72px] object-contain dark:drop-shadow-[0_2px_8px_rgba(255,255,255,0.14)]"
                 />
               )}
             </button>

@@ -3,7 +3,9 @@ import { buildReleaseManifestText, isSafeDownloadUrl } from './sqlExport.ts';
 import { extractGoogleDriveFileId } from './googleDriveStorage.ts';
 import {
   downloadNativeFile,
+  hasNativeFolderPicker,
   installOrUpdateNativeApk,
+  requestNativeFolderPicker,
   saveNativeBlob,
 } from './nativeInstalledApps.ts';
 
@@ -111,6 +113,18 @@ export interface DirectoryPickResult {
 }
 
 export async function pickDownloadFolder(): Promise<DirectoryPickResult | null> {
+  if (hasNativeFolderPicker()) {
+    try {
+      const pickedPath = await requestNativeFolderPicker();
+      if (pickedPath) {
+        return { folderName: pickedPath, handle: null };
+      }
+      return null;
+    } catch {
+      // Fall through to showDirectoryPicker if available
+    }
+  }
+
   const win = window as unknown as {
     showDirectoryPicker?: (opts?: { mode?: string }) => Promise<FileSystemDirectoryHandle>;
   };
@@ -126,9 +140,9 @@ export async function pickDownloadFolder(): Promise<DirectoryPickResult | null> 
   }
 }
 
-export function triggerBrowserSave(blob: Blob, fileName: string): string {
+export function triggerBrowserSave(blob: Blob, fileName: string, folderPath?: string): string {
   const url = URL.createObjectURL(blob);
-  if (saveNativeBlob(blob, fileName)) {
+  if (saveNativeBlob(blob, fileName, folderPath)) {
     return url;
   }
   const a = document.createElement('a');
@@ -410,7 +424,7 @@ export async function runManagedTransfer(options: {
         };
       }
 
-      if (downloadNativeFile(nativeTargetUrl, record.fileName, record.appTitle)) {
+      if (downloadNativeFile(nativeTargetUrl, record.fileName, record.appTitle, record.destinationFolder)) {
         const total = record.totalBytes || 0;
         return {
           mode: 'native_download_manager',
@@ -655,7 +669,8 @@ export async function runManagedTransfer(options: {
       const handledNatively = downloadNativeFile(
         record.downloadUrl,
         record.fileName,
-        record.appTitle
+        record.appTitle,
+        record.destinationFolder
       );
       if (!handledNatively) {
         const a = document.createElement('a');
