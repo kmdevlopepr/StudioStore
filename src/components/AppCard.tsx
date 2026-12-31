@@ -48,7 +48,7 @@ export function AppCard({
       title={`${app.title} · v${app.currentVersion} · ${app.fileSize}`}
       className="group flex flex-col items-start text-left w-full shrink-0 rounded-[20px] p-2 -m-2 transition-colors hover:bg-[var(--md-surface-container)] active:scale-[0.97]"
     >
-      <div className="relative w-full aspect-square transition-transform duration-200 ease-out group-hover:-translate-y-0.5">
+      <div className="relative w-full aspect-square transition-transform duration-200 ease-out group-hover:-translate-y-0.5 group-hover:scale-[1.035]">
         <AppIconTile
           title={app.title}
           category={app.category}

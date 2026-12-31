@@ -396,6 +396,12 @@ export function SettingsPage({
             onChange={(val) => onUpdateSettings({ autoUpdateCheck: val })}
           />
           <ToggleRow
+            label="Automatically update installed apps"
+            description="Download and install updates automatically in the Android app when new versions are published."
+            checked={settings.autoInstallUpdates}
+            onChange={(val) => onUpdateSettings({ autoInstallUpdates: val })}
+          />
+          <ToggleRow
             label={t.backgroundAccess}
             description={t.backgroundAccessDesc}
             checked={settings.backgroundKeepAlive}

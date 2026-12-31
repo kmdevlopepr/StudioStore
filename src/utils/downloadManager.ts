@@ -1,6 +1,6 @@
 import type { DownloadRecord, StoreApp } from '../types.ts';
 import { buildReleaseManifestText, isSafeDownloadUrl } from './sqlExport.ts';
-import { isGoogleDriveUrl, normalizeGoogleDriveDownloadUrl } from './googleDriveHost.ts';
+import { extractGoogleDriveFileId } from './googleDriveStorage.ts';
 import {
   downloadNativeFile,
   installOrUpdateNativeApk,
@@ -141,9 +141,110 @@ export function triggerBrowserSave(blob: Blob, fileName: string): string {
   return url;
 }
 
-/** Convert GitHub webpage blob URLs and Google Drive share URLs to direct download URLs. */
-export function normalizeApkDownloadUrl(rawUrl: string): string {
-  const trimmed = (rawUrl || '').trim();
+const LARGE_STREAM_TO_DISK_BYTES = 350 * 1024 * 1024; // Avoid buffering >350 MB files in JS RAM
+const PROXY_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB chunks stay well under Cloud Run's 32 MiB HTTP/1.1 cap
+
+function resolveAbsoluteDownloadUrl(url: string): string {
+  if (url.startsWith('/') && typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}${url}`;
+  }
+  return url;
+}
+
+function parseTotalFromContentRange(header: string | null): number {
+  if (!header) return 0;
+  const match = header.match(/\/(\d+)$/);
+  return match?.[1] ? Number.parseInt(match[1], 10) || 0 : 0;
+}
+
+async function resolveDirectDriveInfo(
+  fileId: string,
+  fileName: string,
+  signal: AbortSignal
+): Promise<{ directUrl: string; sizeBytes: number }> {
+  const resolvePath = `/api/drive/resolve/${encodeURIComponent(fileId)}?filename=${encodeURIComponent(fileName)}`;
+  const res = await fetch(resolvePath, { signal });
+  if (res.ok) {
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      directUrl?: string;
+      sizeBytes?: number;
+    };
+    if (data.ok && data.directUrl) {
+      return { directUrl: data.directUrl, sizeBytes: data.sizeBytes || 0 };
+    }
+  } else if (res.status === 403 || res.status === 404) {
+    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+    if (errBody.error) {
+      throw new Error(errBody.error);
+    }
+  }
+  return {
+    directUrl: `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`,
+    sizeBytes: 0,
+  };
+}
+
+async function readStreamChunks(options: {
+  response: Response;
+  signal: AbortSignal;
+  isPaused: () => boolean;
+  chunks: Uint8Array[];
+  initialReceived: number;
+  expectedTotal: number;
+  startTs: number;
+  onProgress: (patch: Partial<DownloadRecord>) => void;
+}): Promise<number> {
+  const { response, signal, isPaused, chunks, initialReceived, expectedTotal, startTs, onProgress } = options;
+  if (!response.body) {
+    const buf = new Uint8Array(await response.arrayBuffer());
+    if (buf.byteLength > 0) chunks.push(buf);
+    return buf.byteLength;
+  }
+
+  const reader = response.body.getReader();
+  let chunkBytes = 0;
+  let lastEmit = 0;
+
+  while (true) {
+    while (isPaused()) {
+      if (signal.aborted) {
+        await reader.cancel().catch(() => {});
+        throw new DOMException('Cancelled', 'AbortError');
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      chunks.push(value);
+      chunkBytes += value.byteLength;
+      const totalReceived = initialReceived + chunkBytes;
+      const now = performance.now();
+      if (now - lastEmit >= 120 || (expectedTotal > 0 && totalReceived >= expectedTotal)) {
+        lastEmit = now;
+        const elapsedSec = Math.max(0.1, (now - startTs) / 1000);
+        const speedBps = totalReceived / elapsedSec;
+        const pct =
+          expectedTotal > 0 ? Math.min(99, Math.round((totalReceived / expectedTotal) * 100)) : 0;
+        const remaining = expectedTotal > totalReceived ? expectedTotal - totalReceived : 0;
+        const etaSeconds = speedBps > 0 && remaining > 0 ? remaining / speedBps : null;
+        onProgress({
+          downloadedBytes: totalReceived,
+          totalBytes: expectedTotal || totalReceived,
+          progress: pct,
+          speedBps,
+          etaSeconds,
+        });
+      }
+    }
+  }
+  return chunkBytes;
+}
+
+/** Convert GitHub blob URLs and Google Drive links to direct in-app download URLs. */
+export function normalizeApkDownloadUrl(rawUrl: string, fileName?: string): string {
+  const trimmed = (rawUrl || '').trim().replace(/^https?:\/\//i, (m) => m.toLowerCase());
   if (!trimmed) return '';
   const githubBlob = trimmed.match(
     /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/i
@@ -152,8 +253,11 @@ export function normalizeApkDownloadUrl(rawUrl: string): string {
     const [, owner, repo, branch, path] = githubBlob;
     return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${path}`;
   }
-  if (isGoogleDriveUrl(trimmed)) {
-    return normalizeGoogleDriveDownloadUrl(trimmed);
+  const driveFileId = extractGoogleDriveFileId(trimmed);
+  if (driveFileId) {
+    const cleanFileName = (fileName || '').trim().replace(/[\r\n"\\/:*?<>|\x00-\x1f]/g, '_');
+    const base = `/api/drive/download/${encodeURIComponent(driveFileId)}`;
+    return cleanFileName ? `${base}?filename=${encodeURIComponent(cleanFileName)}` : base;
   }
   return trimmed;
 }
@@ -162,20 +266,18 @@ export function createManagedRecord(
   app: StoreApp,
   destinationFolder: string
 ): DownloadRecord {
-  const normalizedUrl = normalizeApkDownloadUrl(app.downloadUrl);
-  const hasRealUrl = Boolean(normalizedUrl && isSafeDownloadUrl(normalizedUrl));
   const rawName = (app.fileName || '').trim();
+  const normalizedUrl = normalizeApkDownloadUrl(app.downloadUrl, rawName || `${app.id}-${app.currentVersion}.apk`);
+  const hasRealUrl = Boolean(normalizedUrl && isSafeDownloadUrl(normalizedUrl));
   const fileName = hasRealUrl
     ? rawName || `${app.id}-${app.currentVersion}.apk`
     : `${app.id}-${app.currentVersion}-release-info.txt`;
-  const isDriveHost = isGoogleDriveUrl(normalizedUrl);
   const isApk =
     hasRealUrl &&
     (/\.apk(\?.*|#.*)?$/i.test(fileName) ||
       /\.apk(\?.*|#.*)?$/i.test(normalizedUrl) ||
-      /github\.com\/[^/]+\/[^/]+\/releases\/download\//i.test(normalizedUrl) ||
-      (isDriveHost &&
-        (app.platforms.includes('Android') || !/\.(txt|zip|pdf|json|aab)$/i.test(fileName))));
+      /\/api\/drive\/download\//i.test(normalizedUrl) ||
+      /github\.com\/[^/]+\/[^/]+\/releases\/download\//i.test(normalizedUrl));
   const estimatedBytes =
     app.fileSizeBytes > 0 ? app.fileSizeBytes : hasRealUrl ? 0 : 1280;
 
@@ -266,51 +368,241 @@ export async function runManagedTransfer(options: {
     };
   }
 
+  const isSameOriginProxy = record.downloadUrl.startsWith('/api/drive/download/');
+  const driveFileId = extractGoogleDriveFileId(record.downloadUrl);
+
   // Inside the native Android APK shell, stream HTTPS APKs directly into Android's
   // PackageInstaller.Session (Play-Store-style direct install/update), falling back
   // to DownloadManager if PackageInstaller isn't available.
-  if (record.isApk && /^https:\/\//i.test(record.downloadUrl)) {
-    const streamed = installOrUpdateNativeApk(
-      record.downloadUrl,
-      record.packageName || '',
-      record.appTitle,
-      app.id
-    );
-    if (streamed) {
-      const total = record.totalBytes || 0;
-      onProgress({
-        downloadedBytes: 0,
-        totalBytes: total,
-        progress: 2,
-        etaSeconds: null,
-      });
-      return {
-        mode: 'native_streaming',
-        blob: new Blob([], { type: 'application/vnd.android.package-archive' }),
-        objectUrl: record.downloadUrl,
-        fileName: record.fileName,
-        totalBytes: total,
-        savedToFolder: true,
-      };
+  if (record.isApk) {
+    let nativeTargetUrl = resolveAbsoluteDownloadUrl(record.downloadUrl);
+    if (isSameOriginProxy && driveFileId) {
+      try {
+        const resolved = await resolveDirectDriveInfo(driveFileId, record.fileName, signal);
+        nativeTargetUrl = resolved.directUrl;
+      } catch (err) {
+        if ((err as DOMException)?.name === 'AbortError') throw err;
+      }
     }
 
-    if (downloadNativeFile(record.downloadUrl, record.fileName, record.appTitle)) {
-      const total = record.totalBytes || 0;
-      return {
-        mode: 'native_download_manager',
-        blob: new Blob([], { type: 'application/vnd.android.package-archive' }),
-        objectUrl: record.downloadUrl,
-        fileName: record.fileName,
-        totalBytes: total,
-        savedToFolder: true,
-      };
+    if (/^https?:\/\//i.test(nativeTargetUrl)) {
+      const streamed = installOrUpdateNativeApk(
+        nativeTargetUrl,
+        record.packageName || '',
+        record.appTitle,
+        app.id
+      );
+      if (streamed) {
+        const total = record.totalBytes || 0;
+        onProgress({
+          downloadedBytes: 0,
+          totalBytes: total,
+          progress: 2,
+          etaSeconds: null,
+        });
+        return {
+          mode: 'native_streaming',
+          blob: new Blob([], { type: 'application/vnd.android.package-archive' }),
+          objectUrl: nativeTargetUrl,
+          fileName: record.fileName,
+          totalBytes: total,
+          savedToFolder: true,
+        };
+      }
+
+      if (downloadNativeFile(nativeTargetUrl, record.fileName, record.appTitle)) {
+        const total = record.totalBytes || 0;
+        return {
+          mode: 'native_download_manager',
+          blob: new Blob([], { type: 'application/vnd.android.package-archive' }),
+          objectUrl: nativeTargetUrl,
+          fileName: record.fileName,
+          totalBytes: total,
+          savedToFolder: true,
+        };
+      }
     }
   }
 
+  // For huge files (>350 MB) hosted via Google Drive, resolve the direct CDN stream
+  // and hand off directly to the browser's disk download without buffering gigabytes in RAM.
+  if (isSameOriginProxy && driveFileId && record.totalBytes > LARGE_STREAM_TO_DISK_BYTES) {
+    const resolved = await resolveDirectDriveInfo(driveFileId, record.fileName, signal);
+    const a = document.createElement('a');
+    a.href = resolved.directUrl;
+    a.download = record.fileName;
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    const total = resolved.sizeBytes || record.totalBytes;
+    onProgress({
+      downloadedBytes: total,
+      totalBytes: total,
+      progress: 100,
+      etaSeconds: 0,
+    });
+    return {
+      mode: 'browser_redirect',
+      blob: new Blob([], { type: 'application/octet-stream' }),
+      objectUrl: resolved.directUrl,
+      fileName: record.fileName,
+      totalBytes: total,
+      savedToFolder: true,
+    };
+  }
+
   const startTs = performance.now();
+
+  // Chunked Range download for our proxy (and direct Drive CDN fallback) so no single HTTP
+  // response ever exceeds Cloud Run's 32 MiB HTTP/1.1 response cap.
+  if (isSameOriginProxy) {
+    const downloadChunkedFromUrl = async (targetUrl: string, useCors: boolean) => {
+      const chunks: Uint8Array[] = [];
+      let received = 0;
+      let totalBytes = record.totalBytes || 0;
+
+      while (true) {
+        while (isPaused()) {
+          if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+          await new Promise((r) => setTimeout(r, 150));
+        }
+
+        const endByte =
+          totalBytes > 0
+            ? Math.min(totalBytes - 1, received + PROXY_CHUNK_BYTES - 1)
+            : received + PROXY_CHUNK_BYTES - 1;
+
+        const response = await fetch(targetUrl, {
+          signal,
+          ...(useCors ? { mode: 'cors' as RequestMode } : {}),
+          headers: {
+            Range: `bytes=${received}-${endByte}`,
+          },
+        });
+
+        if (!response.ok) {
+          const contentTypeErr = (response.headers.get('content-type') || '').toLowerCase();
+          if (contentTypeErr.includes('application/json')) {
+            const errBody = (await response.json().catch(() => ({}))) as { error?: string };
+            if (errBody.error) {
+              throw new Error(errBody.error);
+            }
+          }
+          const httpErr = new Error(`Server returned HTTP ${response.status}.`) as Error & {
+            status?: number;
+          };
+          httpErr.status = response.status;
+          throw httpErr;
+        }
+
+        const contentType = (response.headers.get('content-type') || '').toLowerCase();
+        if (record.isApk && contentType.includes('text/html')) {
+          throw new TypeError('Download link returned an HTML page.');
+        }
+
+        if (response.status === 206) {
+          const rangeTotal = parseTotalFromContentRange(response.headers.get('content-range'));
+          if (rangeTotal > 0) {
+            totalBytes = rangeTotal;
+          }
+        } else {
+          const lenHeader = response.headers.get('content-length');
+          const parsedLen = lenHeader ? parseInt(lenHeader, 10) : 0;
+          if (received === 0 && parsedLen > 0) {
+            totalBytes = parsedLen;
+          }
+        }
+
+        const chunkBytes = await readStreamChunks({
+          response,
+          signal,
+          isPaused,
+          chunks,
+          initialReceived: received,
+          expectedTotal: totalBytes,
+          startTs,
+          onProgress,
+        });
+
+        received += chunkBytes;
+
+        if (response.status !== 206 || chunkBytes === 0 || (totalBytes > 0 && received >= totalBytes)) {
+          break;
+        }
+      }
+
+      const blob = new Blob(chunks as BlobPart[], {
+        type: record.isApk ? 'application/vnd.android.package-archive' : 'application/octet-stream',
+      });
+      let savedToFolder = false;
+      if (directoryHandle) {
+        savedToFolder = await writeToDirectoryHandle(directoryHandle, record.fileName, blob);
+      }
+      const objectUrl = URL.createObjectURL(blob);
+      onProgress({
+        downloadedBytes: blob.size,
+        totalBytes: blob.size,
+        progress: 100,
+        etaSeconds: 0,
+      });
+      return {
+        mode: 'browser_file' as TransferMode,
+        blob,
+        objectUrl,
+        fileName: record.fileName,
+        totalBytes: blob.size,
+        savedToFolder,
+      };
+    };
+
+    try {
+      return await downloadChunkedFromUrl(record.downloadUrl, false);
+    } catch (err) {
+      if ((err as DOMException)?.name === 'AbortError') throw err;
+      const status = (err as { status?: number })?.status;
+      if (driveFileId && (status === 404 || status === 500 || status === 502 || err instanceof TypeError)) {
+        try {
+          const resolved = await resolveDirectDriveInfo(driveFileId, record.fileName, signal);
+          return await downloadChunkedFromUrl(resolved.directUrl, true);
+        } catch (fallbackErr) {
+          if ((fallbackErr as DOMException)?.name === 'AbortError') throw fallbackErr;
+          if (fallbackErr instanceof TypeError) {
+            const directUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveFileId)}&export=download&confirm=t`;
+            const a = document.createElement('a');
+            a.href = directUrl;
+            a.download = record.fileName;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            return {
+              mode: 'browser_redirect',
+              blob: new Blob([], { type: 'application/octet-stream' }),
+              objectUrl: directUrl,
+              fileName: record.fileName,
+              totalBytes: record.totalBytes || 0,
+              savedToFolder: false,
+            };
+          }
+          throw fallbackErr;
+        }
+      }
+      throw err;
+    }
+  }
+
   try {
     const response = await fetch(record.downloadUrl, { signal, mode: 'cors' });
     if (!response.ok) {
+      const contentTypeErr = (response.headers.get('content-type') || '').toLowerCase();
+      if (contentTypeErr.includes('application/json')) {
+        const errBody = (await response.json().catch(() => ({}))) as { error?: string };
+        if (errBody.error) {
+          throw new Error(errBody.error);
+        }
+      }
       throw new Error(`Server returned HTTP ${response.status}.`);
     }
     const contentType = (response.headers.get('content-type') || '').toLowerCase();
@@ -321,62 +613,17 @@ export async function runManagedTransfer(options: {
     const totalBytes =
       (contentLengthHeader ? parseInt(contentLengthHeader, 10) : 0) || record.totalBytes || 0;
 
-    if (!response.body) {
-      const blob = await response.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      onProgress({
-        downloadedBytes: blob.size,
-        totalBytes: blob.size,
-        progress: 100,
-        etaSeconds: 0,
-      });
-      return {
-        mode: 'browser_file',
-        blob,
-        objectUrl,
-        fileName: record.fileName,
-        totalBytes: blob.size,
-        savedToFolder: false,
-      };
-    }
-
-    const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
-    let received = 0;
-    let lastEmit = 0;
-
-    while (true) {
-      while (isPaused()) {
-        if (signal.aborted) {
-          await reader.cancel().catch(() => {});
-          throw new DOMException('Cancelled', 'AbortError');
-        }
-        await new Promise((r) => setTimeout(r, 150));
-      }
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        received += value.byteLength;
-        const now = performance.now();
-        if (now - lastEmit >= 120 || received === totalBytes) {
-          lastEmit = now;
-          const elapsedSec = Math.max(0.1, (now - startTs) / 1000);
-          const speedBps = received / elapsedSec;
-          const pct =
-            totalBytes > 0 ? Math.min(99, Math.round((received / totalBytes) * 100)) : 0;
-          const remaining = totalBytes > received ? totalBytes - received : 0;
-          const etaSeconds = speedBps > 0 && remaining > 0 ? remaining / speedBps : null;
-          onProgress({
-            downloadedBytes: received,
-            totalBytes: totalBytes || received,
-            progress: pct,
-            speedBps,
-            etaSeconds,
-          });
-        }
-      }
-    }
+    await readStreamChunks({
+      response,
+      signal,
+      isPaused,
+      chunks,
+      initialReceived: 0,
+      expectedTotal: totalBytes,
+      startTs,
+      onProgress,
+    });
 
     const blob = new Blob(chunks as BlobPart[], {
       type: record.isApk ? 'application/vnd.android.package-archive' : 'application/octet-stream',

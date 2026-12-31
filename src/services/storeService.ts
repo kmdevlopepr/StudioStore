@@ -209,7 +209,10 @@ function sanitizeStoreOffers(raw: unknown): StoreOfferItem[] {
     const eligibleAppIds = Array.isArray(rec.eligibleAppIds)
       ? rec.eligibleAppIds.map((s) => sanitizeString(String(s ?? ''), FIELD_LIMITS.appIdMax)).filter(Boolean).slice(0, 12)
       : [];
-    const rewardDiamonds = Math.max(0, Math.min(5000, Math.floor(Number(rec.rewardDiamonds || 0))));
+    const rawReward = Number(rec.rewardDiamonds ?? 0);
+    const rewardDiamonds = Number.isFinite(rawReward)
+      ? Math.max(0, Math.min(5000, Math.floor(rawReward)))
+      : 0;
     const rawTarget = String(rec.targetSection ?? '');
     const targetSection =
       rawTarget === 'apps' || rawTarget === 'games' || rawTarget === 'tools' || rawTarget === 'updates' || rawTarget === 'downloads'
@@ -826,8 +829,8 @@ export function validateAppForm(input: AppFormInput): string | null {
   if (input.platforms.length < 1 || input.platforms.length > 6) {
     return 'Select at least one supported platform.';
   }
-  if (!FIELD_PATTERNS.httpOrEmpty.test(input.downloadUrl.trim())) {
-    return 'Download URL must start with https:// or http:// (or stay empty for metadata-only draft).';
+  if (!FIELD_PATTERNS.httpOrEmpty.test(normalizeApkDownloadUrl(input.downloadUrl))) {
+    return 'Download URL must start with https://, http://, or /api/drive/download/ (or stay empty for metadata-only draft).';
   }
   if (!FIELD_PATTERNS.githubOrEmpty.test(input.githubRepoUrl.trim())) {
     return 'GitHub Repo URL must start with https://github.com/ (or stay empty).';
@@ -1362,38 +1365,63 @@ export async function syncLocalAppsToCloud(
   user: StoreUser,
   appIds?: string[]
 ): Promise<{ syncedApps: number; syncedConfig: boolean }> {
-  const db = await getSqliteDb();
-  const rows = queryRows<Record<string, SqlValue>>(
-    db,
-    "SELECT * FROM apps WHERE owner_id != 'studio-store-seed' ORDER BY updated_at DESC"
-  );
-  const localApps = rows.map(rowToStoreApp);
-  const filterSet = appIds && appIds.length > 0 ? new Set(appIds) : null;
-  const targets = filterSet ? localApps.filter((a) => filterSet.has(a.id)) : localApps;
-
-  let syncedApps = 0;
-  for (const app of targets) {
-    await upsertCloudApp({ ...app, ownerId: user.uid }, true);
-    const relRows = queryRows<Record<string, SqlValue>>(
+  let stage = 'sqlite-read';
+  try {
+    const db = await getSqliteDb();
+    const rows = queryRows<Record<string, SqlValue>>(
       db,
-      'SELECT * FROM releases WHERE app_id = ?',
-      [app.id]
+      "SELECT * FROM apps WHERE owner_id != 'studio-store-seed' ORDER BY updated_at DESC"
     );
-    for (const relRow of relRows) {
-      await upsertCloudRelease(rowToRelease(relRow));
+    const localApps = rows.map(rowToStoreApp);
+    const filterSet = appIds && appIds.length > 0 ? new Set(appIds) : null;
+    const targets = filterSet ? localApps.filter((a) => filterSet.has(a.id)) : localApps;
+
+    stage = 'check-staff-access';
+    const access = await checkStaffAccess(user);
+
+    let syncedApps = 0;
+    for (const app of targets) {
+      stage = `upsert-app:${app.id}`;
+      await upsertCloudApp({ ...app, ownerId: user.uid }, access.isStaff);
+      const relRows = queryRows<Record<string, SqlValue>>(
+        db,
+        'SELECT * FROM releases WHERE app_id = ?',
+        [app.id]
+      );
+      for (const relRow of relRows) {
+        const rel = rowToRelease(relRow);
+        stage = `upsert-release:${app.id}/${rel.id}`;
+        await upsertCloudRelease({
+          ...rel,
+          ownerId:
+            !rel.ownerId || rel.ownerId.startsWith('usr_') || rel.ownerId === 'studio-store-seed' || rel.ownerId === 'showcase'
+              ? user.uid
+              : rel.ownerId,
+        });
+      }
+      syncedApps += 1;
     }
-    syncedApps += 1;
-  }
 
-  let syncedConfig = false;
-  const cloudCfg = await fetchCloudStoreConfig();
-  if (!cloudCfg) {
-    const localCfg = readStoreConfigRow(db);
-    await saveCloudStoreConfig(localCfg);
-    syncedConfig = true;
-  }
+    let syncedConfig = false;
+    if (access.isOwner || access.isFullAdmin) {
+      stage = 'fetch-store-config';
+      const cloudCfg = await fetchCloudStoreConfig();
+      if (!cloudCfg) {
+        stage = 'save-store-config';
+        const localCfg = readStoreConfigRow(db);
+        await saveCloudStoreConfig(localCfg);
+        syncedConfig = true;
+      }
+    }
 
-  return { syncedApps, syncedConfig };
+    return { syncedApps, syncedConfig };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.startsWith('Store denied write on') || msg.startsWith('Store rejected app fields')) {
+      throw err;
+    }
+    throw new Error(`[stage=${stage}] ${msg}`);
+  }
 }
 
 export async function discardLocalOnlyApps(appIds: string[]): Promise<void> {
@@ -1589,20 +1617,25 @@ export async function saveApp(
 
   // Publish to Cloud Firestore FIRST so failures surface immediately rather than silently saving locally
   await upsertCloudApp(appToSave, isStaffWrite, { preferCreate: !isEditing });
+  let releaseSyncError: Error | null = null;
   if (!isEditing) {
-    await upsertCloudRelease({
-      id: releaseId,
-      appId: id,
-      version: appToSave.currentVersion,
-      releaseDate: appToSave.releaseDate,
-      notes: appToSave.changelog || 'Initial release.',
-      fileName: appToSave.fileName,
-      fileSize: appToSave.fileSize,
-      downloadUrl: appToSave.downloadUrl,
-      sha256: appToSave.sha256,
-      ownerId: user.uid,
-      createdAt: now,
-    });
+    try {
+      await upsertCloudRelease({
+        id: releaseId,
+        appId: id,
+        version: appToSave.currentVersion,
+        releaseDate: appToSave.releaseDate,
+        notes: appToSave.changelog || 'Initial release.',
+        fileName: appToSave.fileName,
+        fileSize: appToSave.fileSize,
+        downloadUrl: appToSave.downloadUrl,
+        sha256: appToSave.sha256,
+        ownerId: user.uid,
+        createdAt: now,
+      });
+    } catch (relErr) {
+      releaseSyncError = relErr instanceof Error ? relErr : new Error(String(relErr));
+    }
   }
 
   db.run('BEGIN TRANSACTION');
@@ -1702,7 +1735,7 @@ export async function saveApp(
         now,
       ]
     );
-    if (!isEditing) {
+    if (!isEditing && !releaseSyncError) {
       db.run(
         `INSERT OR REPLACE INTO releases (
           id, app_id, version, release_date, notes, file_name,
@@ -1729,6 +1762,9 @@ export async function saveApp(
     throw err;
   }
   await persistSqliteDb();
+  if (releaseSyncError) {
+    throw releaseSyncError;
+  }
 }
 
 export async function publishNewRelease(
@@ -1752,8 +1788,8 @@ export async function publishNewRelease(
   if (!FIELD_PATTERNS.date.test(release.releaseDate.trim())) {
     throw new Error('Date must use YYYY-MM-DD format.');
   }
-  if (!FIELD_PATTERNS.httpOrEmpty.test(release.downloadUrl.trim())) {
-    throw new Error('Download URL must start with https:// or http:// (or stay empty).');
+  if (!FIELD_PATTERNS.httpOrEmpty.test(normalizeApkDownloadUrl(release.downloadUrl))) {
+    throw new Error('Download URL must start with https://, http://, or /api/drive/download/ (or stay empty).');
   }
   if (!FIELD_PATTERNS.sha256.test(release.sha256.trim())) {
     throw new Error('SHA-256 must be 64 hex characters (or stay empty).');

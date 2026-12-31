@@ -97,21 +97,21 @@ service cloud.firestore {
       return id is string &&
         id.size() >= 1 &&
         id.size() <= 128 &&
-        id.matches('^[a-zA-Z0-9_\\-]+$');
+        id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function isValidEmailId(emailId) {
       return emailId is string &&
         emailId.size() >= 3 &&
         emailId.size() <= 200 &&
-        emailId.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+        emailId.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
     }
 
     function isValidAppId(id) {
       return id is string &&
         id.size() >= 1 &&
         id.size() <= 80 &&
-        id.matches('^[a-zA-Z0-9_\\-]+$');
+        id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function incoming() {
@@ -125,27 +125,34 @@ service cloud.firestore {
     function isValidHttpOrEmptyUrl(url) {
       return url is string &&
         url.size() <= 500 &&
-        (url == '' || url.matches('^https?://[^\\s]+$') || url.matches('^\\.?/[a-zA-Z0-9_./\\-]+$'));
+        (url == '' || url.matches('^https?://\\S+$') || url.matches('^\\.?/[a-zA-Z0-9_./-]+$'));
+    }
+
+    function isValidDataImageCover(url) {
+      return url is string &&
+        url.size() >= 24 &&
+        url.size() <= 140000 &&
+        url.matches('^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$');
     }
 
     function isValidCoverUrl(url) {
-      return url is string && (
-        (url.size() <= 500 &&
-          (url == '' || url.matches('^https?://[^\\s]+$') || url.matches('^\\.?/[a-zA-Z0-9_./\\-]+$'))) ||
-        (url.size() >= 24 &&
-          url.size() <= 140000 &&
-          (
-            url[0:22] == 'data:image/png;base64,' ||
-            url[0:23] == 'data:image/jpeg;base64,' ||
-            url[0:23] == 'data:image/webp;base64,'
-          ))
-      );
+      return isValidHttpOrEmptyUrl(url) || isValidDataImageCover(url);
     }
 
     function isValidGithubOrEmptyUrl(url) {
       return url is string &&
         url.size() <= 500 &&
-        (url == '' || url.lower().matches('^https://github\\.com/[^\\s]+$'));
+        (url == '' || url.lower().matches('^https://github\\.com/\\S+$'));
+    }
+
+    function isCurrentServerTime(ts) {
+      return ts is timestamp && (
+        ts == request.time ||
+        (
+          ts >= request.time - duration.value(15, 'm') &&
+          ts <= request.time + duration.value(15, 'm')
+        )
+      );
     }
 
     function isValidDateString(d) {
@@ -159,7 +166,7 @@ service cloud.firestore {
       return v is string &&
         v.size() >= 1 &&
         v.size() <= 32 &&
-        v.matches('^[0-9a-zA-Z._+\\-]+$');
+        v.matches('^[0-9a-zA-Z._+-]+$');
     }
 
     function isValidCategory(c) {
@@ -170,10 +177,33 @@ service cloud.firestore {
       return s in ['published', 'draft', 'pending_review', 'unpublished'];
     }
 
+    function isStr(v, max) {
+      return v is string && v.size() <= max;
+    }
+
+    function isReqStr(v, max) {
+      return v is string && v.size() > 0 && v.size() <= max;
+    }
+
+    function isIntMax(v, max) {
+      return v is int && v >= 0 && v <= max;
+    }
+
+    function isOptSha256(v) {
+      return v is string && (v == '' || (v.size() == 64 && v.matches('^[a-fA-F0-9]{64}$')));
+    }
+
+    function isOptPackageName(v) {
+      return v is string && (
+        v == '' ||
+        (v.size() <= 120 && v.matches('^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$'))
+      );
+    }
+
     function isValidTagsList(tags) {
       return tags is list &&
         tags.size() <= 10 &&
-        (tags.size() == 0 || (tags[0] is string && tags[0].size() <= 32));
+        (tags.size() == 0 || isStr(tags[0], 32));
     }
 
     function isValidListingCategory(c) {
@@ -185,10 +215,10 @@ service cloud.firestore {
       ];
     }
 
-    function isValidCountriesList(list) {
-      return list is list &&
-        list.size() <= 60 &&
-        (list.size() == 0 || (list[0] is string && list[0].matches('^[A-Z]{2}$')));
+    function isValidCountriesList(items) {
+      return items is list &&
+        items.size() <= 60 &&
+        (items.size() == 0 || (items[0] is string && items[0].matches('^[A-Z]{2}$')));
     }
 
     function isValidScreenshotsList(shots) {
@@ -249,7 +279,7 @@ service cloud.firestore {
       return item is map &&
         item.keys().hasAll(['id', 'eyebrow', 'title', 'subtitle', 'imageUrl', 'appId', 'ctaLabel', 'enabled']) &&
         item.keys().hasOnly(['id', 'eyebrow', 'title', 'subtitle', 'imageUrl', 'appId', 'ctaLabel', 'enabled']) &&
-        item.id is string && item.id.size() >= 1 && item.id.size() <= 64 && item.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 64 && item.id.matches('^[a-zA-Z0-9_-]+$') &&
         item.eyebrow is string && item.eyebrow.size() <= 40 &&
         item.title is string && item.title.size() >= 1 && item.title.size() <= 100 &&
         item.subtitle is string && item.subtitle.size() <= 220 &&
@@ -277,7 +307,7 @@ service cloud.firestore {
           'howToUse', 'endsAtLabel', 'createdAt', 'appId', 'eligibleAppIds',
           'rewardDiamonds', 'bannerUrl', 'targetSection', 'enabled'
         ]) &&
-        item.id is string && item.id.size() >= 1 && item.id.size() <= 64 && item.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 64 && item.id.matches('^[a-zA-Z0-9_-]+$') &&
         item.kind in ['offer', 'notification'] &&
         item.badgeKind in ['gift', 'diamonds', 'app', 'store', 'cleanup'] &&
         item.title is string && item.title.size() >= 1 && item.title.size() <= 120 &&
@@ -303,48 +333,42 @@ service cloud.firestore {
         (offers.size() == 0 || isValidOfferItem(offers[0]));
     }
 
-    function isValidHiddenDefaultIds(list) {
-      return list is list &&
-        list.size() <= 20 &&
-        (list.size() == 0 || (list[0] is string && list[0].size() <= 80));
+    function isValidHiddenDefaultIds(items) {
+      return items is list &&
+        items.size() <= 20 &&
+        (items.size() == 0 || (items[0] is string && items[0].size() <= 80));
     }
 
     function isValidStoreConfig(data) {
-      return data.keys().hasAll([
+      let k = data.keys();
+      return k.hasAll([
           'announcementEnabled', 'announcementText', 'featuredIds',
           'sectionOrder', 'categories', 'defaultTags', 'updatedAt'
         ]) &&
-        data.keys().hasOnly([
+        k.hasOnly([
           'announcementEnabled', 'announcementText', 'featuredIds',
           'sectionOrder', 'categories', 'defaultTags', 'trendingItems',
           'offers', 'hideDefaultCatalog', 'hiddenDefaultAppIds', 'updatedAt'
         ]) &&
         data.announcementEnabled is bool &&
-        data.announcementText is string && data.announcementText.size() <= 240 &&
+        isStr(data.announcementText, 240) &&
         data.featuredIds is list && data.featuredIds.size() <= 12 &&
-        (data.featuredIds.size() == 0 || (data.featuredIds[0] is string && data.featuredIds[0].size() <= 80)) &&
-        data.sectionOrder is list && data.sectionOrder.size() >= 1 && data.sectionOrder.size() <= 10 &&
+        (data.featuredIds.size() == 0 || isStr(data.featuredIds[0], 80)) &&
+        data.sectionOrder is list && data.sectionOrder.size() > 0 && data.sectionOrder.size() <= 10 &&
         data.sectionOrder.hasOnly(['featured', 'trending', 'suggested', 'apps', 'tools', 'games', 'recent']) &&
-        data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 10 &&
+        data.categories is list && data.categories.size() > 0 && data.categories.size() <= 10 &&
         data.categories.hasOnly(['apps', 'tools', 'games']) &&
         data.defaultTags is list && data.defaultTags.size() <= 24 &&
-        (data.defaultTags.size() == 0 || (data.defaultTags[0] is string && data.defaultTags[0].size() <= 32)) &&
-        (!('trendingItems' in data) || isValidTrendingItems(data.trendingItems)) &&
-        (!('offers' in data) || isValidOffersList(data.offers)) &&
-        (!('hideDefaultCatalog' in data) || data.hideDefaultCatalog is bool) &&
-        (!('hiddenDefaultAppIds' in data) || isValidHiddenDefaultIds(data.hiddenDefaultAppIds)) &&
+        (data.defaultTags.size() == 0 || isStr(data.defaultTags[0], 32)) &&
+        isValidTrendingItems(data.get('trendingItems', [])) &&
+        isValidOffersList(data.get('offers', [])) &&
+        data.get('hideDefaultCatalog', false) is bool &&
+        isValidHiddenDefaultIds(data.get('hiddenDefaultAppIds', [])) &&
         data.updatedAt is timestamp;
     }
 
-    function isValidApp(data) {
-      return data.keys().hasAll([
-          'id', 'title', 'tagline', 'description', 'category', 'authorName',
-          'ownerId', 'currentVersion', 'releaseDate', 'fileName', 'fileSize',
-          'fileSizeBytes', 'license', 'platforms', 'downloadUrl', 'githubRepoUrl',
-          'coverUrl', 'coverPreset', 'sha256', 'featured', 'status',
-          'downloadCount', 'changelog', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+    function isValidAppCore(data) {
+      return data.keys().hasOnly([
           'id', 'title', 'tagline', 'description', 'category', 'listingCategory',
           'releaseAvailability', 'countryMode', 'countries', 'authorName',
           'ownerId', 'currentVersion', 'releaseDate', 'fileName', 'fileSize',
@@ -355,53 +379,108 @@ service cloud.firestore {
           'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
           'reviewNote', 'diamondPrice', 'downloadRewardDiamonds', 'createdAt', 'updatedAt'
         ]) &&
-        isValidAppId(data.id) &&
-        data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
-        data.tagline is string && data.tagline.size() >= 1 && data.tagline.size() <= 140 &&
-        data.description is string && data.description.size() >= 1 && data.description.size() <= 4000 &&
+        isReqStr(data.title, 80) &&
+        isReqStr(data.tagline, 140) &&
+        isReqStr(data.description, 4000) &&
         isValidCategory(data.category) &&
-        (!('listingCategory' in data) || isValidListingCategory(data.listingCategory)) &&
-        (!('releaseAvailability' in data) || data.releaseAvailability in ['available', 'not_published']) &&
-        (!('countryMode' in data) || data.countryMode in ['all', 'allow', 'deny']) &&
-        (!('countries' in data) || isValidCountriesList(data.countries)) &&
-        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
-        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        isValidListingCategory(data.get('listingCategory', 'apps')) &&
+        data.get('releaseAvailability', 'available') in ['available', 'not_published'] &&
+        data.get('countryMode', 'all') in ['all', 'allow', 'deny'] &&
+        isValidCountriesList(data.get('countries', [])) &&
+        isReqStr(data.authorName, 80) &&
         isValidVersion(data.currentVersion) &&
         isValidDateString(data.releaseDate) &&
-        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160 &&
-        data.fileSize is string && data.fileSize.size() >= 1 && data.fileSize.size() <= 32 &&
+        isReqStr(data.fileName, 160) &&
+        isReqStr(data.fileSize, 32) &&
         data.fileSizeBytes is int && data.fileSizeBytes >= 0 &&
-        data.license is string && data.license.size() >= 1 && data.license.size() <= 40 &&
-        data.platforms is list &&
-        data.platforms.size() >= 1 &&
-        data.platforms.size() <= 6 &&
+        isReqStr(data.license, 40) &&
+        data.platforms is list && data.platforms.size() > 0 && data.platforms.size() <= 6 &&
         data.platforms[0] is string &&
         data.platforms.hasOnly(['Windows', 'macOS', 'Linux', 'Android', 'iOS', 'Web']) &&
         isValidHttpOrEmptyUrl(data.downloadUrl) &&
         isValidGithubOrEmptyUrl(data.githubRepoUrl) &&
         isValidCoverUrl(data.coverUrl) &&
-        data.coverPreset is string && data.coverPreset.size() <= 64 &&
-        (!('featuredBgUrl' in data) || isValidCoverUrl(data.featuredBgUrl)) &&
-        (!('featuredGradient' in data) || (data.featuredGradient is string && data.featuredGradient.size() <= 160)) &&
-        (!('featuredOrder' in data) || (data.featuredOrder is int && data.featuredOrder >= 0 && data.featuredOrder <= 999)) &&
-        data.sha256 is string && data.sha256.size() <= 64 &&
-        (data.sha256 == '' || data.sha256.matches('^[a-fA-F0-9]{64}$')) &&
+        isStr(data.coverPreset, 64) &&
+        isValidCoverUrl(data.get('featuredBgUrl', '')) &&
+        isStr(data.get('featuredGradient', ''), 160) &&
+        isIntMax(data.get('featuredOrder', 0), 999) &&
+        isOptSha256(data.sha256) &&
         data.featured is bool &&
         isValidAppStatus(data.status) &&
+        isStr(data.changelog, 2000) &&
+        isOptPackageName(data.get('packageName', '')) &&
+        isStr(data.get('minAndroid', ''), 32) &&
+        isStr(data.get('apkArch', ''), 32) &&
+        isStr(data.get('ageRatingSystem', ''), 24) &&
+        isStr(data.get('ageRatingValue', ''), 24) &&
+        isValidScreenshotsList(data.get('screenshots', [])) &&
+        isValidTagsList(data.get('tags', [])) &&
+        isStr(data.get('reviewNote', ''), 500) &&
+        isIntMax(data.get('diamondPrice', 0), 10000) &&
+        isIntMax(data.get('downloadRewardDiamonds', 0), 50000);
+    }
+
+    function isValidApp(data) {
+      return isValidAppId(data.id) &&
+        isReqStr(data.ownerId, 128) &&
         data.downloadCount is int && data.downloadCount >= 0 &&
-        data.changelog is string && data.changelog.size() <= 2000 &&
-        (!('packageName' in data) || (data.packageName is string && data.packageName.size() <= 120 && (data.packageName == '' || data.packageName.matches('^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$')))) &&
-        (!('minAndroid' in data) || (data.minAndroid is string && data.minAndroid.size() <= 32)) &&
-        (!('apkArch' in data) || (data.apkArch is string && data.apkArch.size() <= 32)) &&
-        (!('ageRatingSystem' in data) || (data.ageRatingSystem is string && data.ageRatingSystem.size() <= 24)) &&
-        (!('ageRatingValue' in data) || (data.ageRatingValue is string && data.ageRatingValue.size() <= 24)) &&
-        (!('screenshots' in data) || isValidScreenshotsList(data.screenshots)) &&
-        (!('tags' in data) || isValidTagsList(data.tags)) &&
-        (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 500)) &&
-        (!('diamondPrice' in data) || (data.diamondPrice is int && data.diamondPrice >= 0 && data.diamondPrice <= 10000)) &&
-        (!('downloadRewardDiamonds' in data) || (data.downloadRewardDiamonds is int && data.downloadRewardDiamonds >= 0 && data.downloadRewardDiamonds <= 50000)) &&
         data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
+        data.updatedAt is timestamp &&
+        isValidAppCore(data);
+    }
+
+    function canCreateApp(appId, data) {
+      return isValidAppId(appId) &&
+        data.id == appId &&
+        data.ownerId == request.auth.uid &&
+        data.downloadCount == 0 &&
+        (
+          isStaff() ||
+          (
+            isApprovedDeveloper() &&
+            data.status in ['draft', 'pending_review', 'published', 'unpublished'] &&
+            data.featured == false &&
+            data.get('diamondPrice', 0) == 0 &&
+            data.get('downloadRewardDiamonds', 0) == 0
+          )
+        ) &&
+        isCurrentServerTime(data.createdAt) &&
+        isCurrentServerTime(data.updatedAt) &&
+        isValidAppCore(data);
+    }
+
+    function canUpdateApp(appId, data, prev) {
+      return isValidAppId(appId) &&
+        data.id == prev.id &&
+        data.ownerId == prev.ownerId &&
+        data.createdAt == prev.createdAt &&
+        isCurrentServerTime(data.updatedAt) &&
+        (
+          (
+            isStaff() &&
+            data.downloadCount == prev.downloadCount &&
+            isValidAppCore(data)
+          ) ||
+          (
+            isApprovedDeveloper() &&
+            prev.ownerId == request.auth.uid &&
+            data.downloadCount == prev.downloadCount &&
+            data.featured == prev.featured &&
+            data.get('featuredGradient', '') == prev.get('featuredGradient', '') &&
+            data.get('featuredOrder', 0) == prev.get('featuredOrder', 0) &&
+            data.get('reviewNote', '') == prev.get('reviewNote', '') &&
+            data.get('diamondPrice', 0) == prev.get('diamondPrice', 0) &&
+            data.get('downloadRewardDiamonds', 0) == prev.get('downloadRewardDiamonds', 0) &&
+            data.status in ['draft', 'pending_review', 'published', 'unpublished'] &&
+            isValidAppCore(data)
+          ) ||
+          (
+            isVerified() &&
+            prev.status == 'published' &&
+            data.diff(prev).affectedKeys().hasOnly(['downloadCount', 'updatedAt']) &&
+            data.downloadCount == prev.downloadCount + 1
+          )
+        );
     }
 
     function isValidRelease(data, appId, releaseId) {
@@ -552,7 +631,7 @@ service cloud.firestore {
         isValidAdminDoc(incoming(), adminId) &&
         isAdmin() &&
         incoming().addedBy == request.auth.uid &&
-        incoming().createdAt == request.time;
+        isCurrentServerTime(incoming().createdAt);
       allow update: if isValidId(adminId) &&
         isValidAdminDoc(incoming(), adminId) &&
         isAdmin() &&
@@ -572,7 +651,7 @@ service cloud.firestore {
         isAdmin() &&
         emailId != 'khaleddzbessnes1@gmail.com' &&
         incoming().addedBy == request.auth.uid &&
-        incoming().createdAt == request.time;
+        isCurrentServerTime(incoming().createdAt);
       allow update: if isValidEmailId(emailId) &&
         isValidAdminEmailDoc(incoming(), emailId) &&
         isAdmin() &&
@@ -597,14 +676,14 @@ service cloud.firestore {
         incoming().status == 'pending' &&
         incoming().adminNote == '' &&
         incoming().reviewedBy == '' &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        isCurrentServerTime(incoming().createdAt) &&
+        isCurrentServerTime(incoming().updatedAt);
       allow update: if isValidId(uid) &&
         isValidDeveloperProfile(incoming(), uid) &&
         incoming().uid == existing().uid &&
         incoming().email == existing().email &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+        isCurrentServerTime(incoming().updatedAt) &&
         (
           (
             isFullAdmin() &&
@@ -647,11 +726,11 @@ service cloud.firestore {
       allow create: if configId == 'main' &&
         isFullAdmin() &&
         isValidStoreConfig(incoming()) &&
-        incoming().updatedAt == request.time;
+        isCurrentServerTime(incoming().updatedAt);
       allow update: if configId == 'main' &&
         isFullAdmin() &&
         isValidStoreConfig(incoming()) &&
-        incoming().updatedAt == request.time &&
+        isCurrentServerTime(incoming().updatedAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'announcementEnabled', 'announcementText', 'featuredIds',
           'sectionOrder', 'categories', 'defaultTags', 'trendingItems',
@@ -676,68 +755,8 @@ service cloud.firestore {
         existing().status == 'published' ||
         (isSignedIn() && existing().ownerId == request.auth.uid);
 
-      allow create: if isValidAppId(appId) &&
-        isValidApp(incoming()) &&
-        incoming().id == appId &&
-        incoming().ownerId == request.auth.uid &&
-        incoming().downloadCount == 0 &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        (
-          isStaff() ||
-          (
-            isApprovedDeveloper() &&
-            incoming().status in ['draft', 'pending_review', 'published', 'unpublished'] &&
-            incoming().featured == false &&
-            (!('diamondPrice' in incoming()) || incoming().diamondPrice == 0) &&
-            (!('downloadRewardDiamonds' in incoming()) || incoming().downloadRewardDiamonds == 0)
-          )
-        );
-
-      allow update: if isValidAppId(appId) &&
-        isValidApp(incoming()) &&
-        incoming().id == existing().id &&
-        incoming().ownerId == existing().ownerId &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        (
-          (
-            isStaff() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'tagline', 'description', 'category', 'listingCategory',
-              'releaseAvailability', 'countryMode', 'countries', 'authorName',
-              'currentVersion', 'releaseDate', 'fileName', 'fileSize',
-              'fileSizeBytes', 'license', 'platforms', 'downloadUrl',
-              'githubRepoUrl', 'coverUrl', 'coverPreset', 'featuredBgUrl',
-              'featuredGradient', 'featuredOrder', 'sha256', 'featured',
-              'status', 'changelog', 'packageName', 'minAndroid', 'apkArch',
-              'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
-              'reviewNote', 'diamondPrice', 'downloadRewardDiamonds', 'updatedAt'
-            ])
-          ) ||
-          (
-            isApprovedDeveloper() &&
-            existing().ownerId == request.auth.uid &&
-            incoming().featured == existing().featured &&
-            incoming().status in ['draft', 'pending_review', 'published', 'unpublished'] &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'tagline', 'description', 'category', 'listingCategory',
-              'releaseAvailability', 'countryMode', 'countries', 'authorName',
-              'currentVersion', 'releaseDate', 'fileName', 'fileSize',
-              'fileSizeBytes', 'license', 'platforms', 'downloadUrl',
-              'githubRepoUrl', 'coverUrl', 'coverPreset', 'featuredBgUrl', 'sha256',
-              'status', 'changelog', 'packageName', 'minAndroid', 'apkArch',
-              'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
-              'updatedAt'
-            ])
-          ) ||
-          (
-            isVerified() &&
-            existing().status == 'published' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['downloadCount', 'updatedAt']) &&
-            incoming().downloadCount == existing().downloadCount + 1
-          )
-        );
+      allow create: if canCreateApp(appId, request.resource.data);
+      allow update: if canUpdateApp(appId, request.resource.data, resource.data);
 
       allow delete: if isValidAppId(appId) && isAdmin();
 
@@ -773,7 +792,7 @@ service cloud.firestore {
           isValidAppId(releaseId) &&
           isValidRelease(incoming(), appId, releaseId) &&
           incoming().ownerId == request.auth.uid &&
-          incoming().createdAt == request.time &&
+          isCurrentServerTime(incoming().createdAt) &&
           existsAfter(/databases/$(database)/documents/apps/$(appId)) &&
           (
             isStaff() ||
@@ -826,8 +845,8 @@ service cloud.firestore {
           isOwner(reviewId) &&
           get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' &&
           isValidReview(incoming(), appId, reviewId) &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          isCurrentServerTime(incoming().createdAt) &&
+          isCurrentServerTime(incoming().updatedAt);
 
         allow update: if isValidAppId(appId) &&
           isValidId(reviewId) &&
@@ -837,7 +856,7 @@ service cloud.firestore {
           incoming().userId == existing().userId &&
           incoming().appId == existing().appId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
+          isCurrentServerTime(incoming().updatedAt) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'rating', 'comment', 'userName', 'userPhoto', 'updatedAt'
           ]);
@@ -870,8 +889,8 @@ service cloud.firestore {
         incoming().status == 'open' &&
         incoming().resolutionNote == '' &&
         incoming().reviewedBy == '' &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        isCurrentServerTime(incoming().createdAt) &&
+        isCurrentServerTime(incoming().updatedAt);
       allow update: if isValidId(reportId) &&
         isStaff() &&
         isValidReport(incoming(), reportId) &&
@@ -884,7 +903,7 @@ service cloud.firestore {
         incoming().reason == existing().reason &&
         incoming().details == existing().details &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+        isCurrentServerTime(incoming().updatedAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'resolutionNote', 'reviewedBy', 'updatedAt'
         ]);
@@ -899,14 +918,14 @@ service cloud.firestore {
       allow create: if isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
         isOwner(userId) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        isCurrentServerTime(incoming().createdAt) &&
+        isCurrentServerTime(incoming().updatedAt);
       allow update: if isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
         isOwner(userId) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+        isCurrentServerTime(incoming().updatedAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'updatedAt']);
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
     }
@@ -918,7 +937,7 @@ service cloud.firestore {
         isValidId(downloadId) &&
         isValidUserDownload(incoming(), userId, downloadId) &&
         isOwner(userId) &&
-        incoming().downloadedAt == request.time &&
+        isCurrentServerTime(incoming().downloadedAt) &&
         (
           get(/databases/$(database)/documents/apps/$(incoming().appId)).data.status == 'published' ||
           isAdmin()
@@ -934,7 +953,7 @@ service cloud.firestore {
         isValidAppId(appId) &&
         isValidUserBookmark(incoming(), userId, appId) &&
         isOwner(userId) &&
-        incoming().createdAt == request.time &&
+        isCurrentServerTime(incoming().createdAt) &&
         (
           get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' ||
           isAdmin()
@@ -948,8 +967,8 @@ service cloud.firestore {
       allow create: if isValidId(userId) &&
         isValidRewardSummary(incoming(), userId) &&
         isOwner(userId) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
+        isCurrentServerTime(incoming().createdAt) &&
+        isCurrentServerTime(incoming().updatedAt) &&
         !exists(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
         existsAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
         incoming().diamonds == getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount &&
@@ -960,7 +979,7 @@ service cloud.firestore {
         isOwner(userId) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+        isCurrentServerTime(incoming().updatedAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['diamonds', 'totalEarned', 'downloadsRewarded', 'lastClaimId', 'updatedAt']) &&
         !exists(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
         existsAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
@@ -977,7 +996,7 @@ service cloud.firestore {
         isValidId(claimId) &&
         isValidDiamondClaim(incoming(), userId, claimId) &&
         isOwner(userId) &&
-        incoming().claimedAt == request.time &&
+        isCurrentServerTime(incoming().claimedAt) &&
         getAfter(/databases/$(database)/documents/users/$(userId)/rewards/summary).data.lastClaimId == claimId;
       allow update: if false;
       allow delete: if false;

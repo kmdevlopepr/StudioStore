@@ -37,6 +37,10 @@ export function loadUserSettings(): UserSettings {
         typeof parsed.autoUpdateCheck === 'boolean'
           ? parsed.autoUpdateCheck
           : DEFAULT_USER_SETTINGS.autoUpdateCheck,
+      autoInstallUpdates:
+        typeof parsed.autoInstallUpdates === 'boolean'
+          ? parsed.autoInstallUpdates
+          : DEFAULT_USER_SETTINGS.autoInstallUpdates,
       saveDownloadHistory:
         typeof parsed.saveDownloadHistory === 'boolean'
           ? parsed.saveDownloadHistory

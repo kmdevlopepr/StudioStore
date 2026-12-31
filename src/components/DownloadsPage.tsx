@@ -14,10 +14,11 @@ import {
   X,
 } from 'lucide-react';
 import type { DownloadRecord, StoreApp, UserSettings } from '../types.ts';
-import { formatBytes } from '../utils/sqlExport.ts';
+import { formatBytes, isSafeDownloadUrl } from '../utils/sqlExport.ts';
 import {
   formatEta,
   groupCompletedDownloads,
+  normalizeApkDownloadUrl,
   type DownloadGroupKey,
 } from '../utils/downloadManager.ts';
 import { supportsDirectoryPicker } from '../utils/settingsStorage.ts';
@@ -332,6 +333,16 @@ export function DownloadsPage({
               <div className="space-y-2.5">
                 {group.items.map((item) => {
                   const isHighlighted = item.id === highlightedId;
+                  const liveApp = apps.find((a) => a.id === item.appId);
+                  const liveUrl = liveApp
+                    ? normalizeApkDownloadUrl(
+                        liveApp.downloadUrl,
+                        liveApp.fileName || `${liveApp.id}-${liveApp.currentVersion}.apk`
+                      )
+                    : '';
+                  const hasUpgradedApk = Boolean(
+                    item.isManifestFallback && liveUrl && isSafeDownloadUrl(liveUrl)
+                  );
                   return (
                     <div
                       key={item.id}
@@ -370,7 +381,7 @@ export function DownloadsPage({
                               )}
                             </div>
                             <p className="truncate font-mono text-xs text-slate-600 dark:text-slate-400">
-                              {item.fileName}
+                              {hasUpgradedApk && liveApp?.fileName ? liveApp.fileName : item.fileName}
                             </p>
                             <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-slate-400">
                               <span>
@@ -390,7 +401,16 @@ export function DownloadsPage({
                         </button>
 
                         <div className="flex shrink-0 flex-wrap items-center gap-2">
-                          {item.isApk ? (
+                          {hasUpgradedApk ? (
+                            <button
+                              type="button"
+                              onClick={() => onRetry(item)}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D91E18] px-4 text-xs font-semibold text-white transition hover:bg-[#B81D18]"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              Download APK
+                            </button>
+                          ) : item.isApk ? (
                             <button
                               type="button"
                               onClick={() => onInstallApk(item)}

@@ -76,6 +76,16 @@ export function getCloudAuthEmail(): string {
   return (auth?.currentUser?.email || '').trim();
 }
 
+function isPermissionDeniedError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code || '';
+  const msg = error instanceof Error ? error.message : String(error);
+  return code === 'permission-denied' || msg.includes('Missing or insufficient permissions');
+}
+
+function writeTimestamp(useClientNow: boolean) {
+  return useClientNow ? Timestamp.now() : serverTimestamp();
+}
+
 function requireCloudWriteSession(actionDesc: string): NonNullable<typeof db> {
   if (!db) {
     throw new Error(`Cloud database is not initialized; cannot ${actionDesc}.`);
@@ -223,14 +233,17 @@ function docToStoreConfig(data: DocumentData): Partial<StoreConfig> {
 }
 
 function isValidUrlForRules(url: string): string {
-  const trimmed = (url || '').trim().slice(0, FIELD_LIMITS.urlMax);
+  const trimmed = (url || '')
+    .trim()
+    .replace(/^https?:\/\//i, (m) => m.toLowerCase())
+    .slice(0, FIELD_LIMITS.urlMax);
   if (!trimmed) return '';
   if (FIELD_PATTERNS.httpOrEmpty.test(trimmed)) return trimmed;
   return '';
 }
 
 function isValidCoverForRules(url: string): string {
-  const trimmed = (url || '').trim();
+  const trimmed = (url || '').trim().replace(/^https?:\/\//i, (m) => m.toLowerCase());
   if (!trimmed) return '';
   if (
     trimmed.length >= 24 &&
@@ -467,7 +480,7 @@ export async function saveCloudStoreConfig(config: StoreConfig): Promise<void> {
             .filter(Boolean)
             .slice(0, 12)
         : [],
-      rewardDiamonds: Math.max(0, Math.min(5000, Math.floor(Number(offer.rewardDiamonds || 0)))),
+      rewardDiamonds: toSafeInt(offer.rewardDiamonds, 0, 5000),
       bannerUrl: isValidCoverForRules(offer.bannerUrl || ''),
       targetSection: validTarget,
       enabled: offer.enabled !== false,
@@ -479,21 +492,61 @@ export async function saveCloudStoreConfig(config: StoreConfig): Promise<void> {
     .filter(Boolean)
     .slice(0, 20);
 
+  const buildStoreConfigPayload = (useClientNow: boolean) => ({
+    announcementEnabled: Boolean(config.announcementEnabled),
+    announcementText: (config.announcementText || '').slice(0, 240),
+    featuredIds,
+    sectionOrder: sectionOrder.length > 0 ? sectionOrder : ['featured', 'apps', 'tools', 'games'],
+    categories: categories.length > 0 ? categories : ['apps', 'tools', 'games'],
+    defaultTags,
+    trendingItems,
+    offers,
+    hideDefaultCatalog: Boolean(config.hideDefaultCatalog),
+    hiddenDefaultAppIds,
+    updatedAt: writeTimestamp(useClientNow),
+  });
+
+  const storeConfigRef = doc(firestore, 'storeConfig', 'main');
+  const samplePayload = buildStoreConfigPayload(false);
+
   try {
-    await setDoc(doc(firestore, 'storeConfig', 'main'), {
-      announcementEnabled: Boolean(config.announcementEnabled),
-      announcementText: (config.announcementText || '').slice(0, 240),
-      featuredIds,
-      sectionOrder: sectionOrder.length > 0 ? sectionOrder : ['featured', 'apps', 'tools', 'games'],
-      categories: categories.length > 0 ? categories : ['apps', 'tools', 'games'],
-      defaultTags,
-      trendingItems,
-      offers,
-      hideDefaultCatalog: Boolean(config.hideDefaultCatalog),
-      hiddenDefaultAppIds,
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(storeConfigRef, samplePayload);
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      const currentUser = auth!.currentUser!;
+      let tokenEmail = '';
+      let tokenVerified: boolean | null = null;
+      let provider = '';
+      try {
+        const tokenRes = await currentUser.getIdTokenResult(true);
+        tokenEmail = typeof tokenRes.claims.email === 'string' ? tokenRes.claims.email : '';
+        tokenVerified = tokenRes.claims.email_verified === true;
+        provider = String(tokenRes.signInProvider || '');
+      } catch {
+        // Continue to retry check
+      }
+
+      if (tokenVerified === false) {
+        throw new Error(
+          `Your login token email (${tokenEmail || currentUser.email || 'unknown'}) is not verified yet on the server. Open the verification link in your inbox, or sign out and back in with Google.`
+        );
+      }
+
+      try {
+        await setDoc(storeConfigRef, buildStoreConfigPayload(false));
+        return;
+      } catch {
+        try {
+          await setDoc(storeConfigRef, buildStoreConfigPayload(true));
+          return;
+        } catch (retryErr) {
+          const retryCode = (retryErr as { code?: string })?.code || 'none';
+          throw new Error(
+            `Store denied write on ${path} (code=${retryCode}, tokenEmail=${tokenEmail || 'none'}, verified=${String(tokenVerified)}, provider=${provider || 'none'}, trends=${trendingItems.length}, offers=${offers.length}, featured=${featuredIds.length}, sections=${samplePayload.sectionOrder.length}). Only the Store Owner or Full Admins can initialize global storefront settings.`
+          );
+        }
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -503,6 +556,242 @@ export async function saveCloudStoreConfig(config: StoreConfig): Promise<void> {
  * Checks if the document already exists in Firestore so edits to local-only items
  * cleanly create them in the cloud without triggering NOT_FOUND or immutable-field errors.
  */
+function toSafeInt(value: unknown, min = 0, max?: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return min;
+  const floored = Math.floor(n);
+  if (floored < min) return min;
+  if (typeof max === 'number' && floored > max) return max;
+  return floored;
+}
+
+function summarizeMediaField(value: unknown): string {
+  if (typeof value !== 'string') return `type:${typeof value}`;
+  if (!value) return 'empty';
+  if (value.startsWith('data:')) {
+    const comma = value.indexOf(',');
+    const header = comma > 0 ? value.slice(0, comma + 1) : value.slice(0, 32);
+    return `${header}(len=${value.length})`;
+  }
+  return `url(len=${value.length})`;
+}
+
+function findAppRuleViolations(
+  appId: string,
+  payload: Record<string, unknown>,
+  uid: string,
+  isCreate: boolean
+): string[] {
+  const issues: string[] = [];
+  if (!appId || appId.length > 80 || !/^[a-zA-Z0-9_-]+$/.test(appId)) {
+    issues.push(`id="${appId}"`);
+  }
+  if (isCreate) {
+    const requiredKeys = [
+      'id', 'title', 'tagline', 'description', 'category', 'authorName',
+      'ownerId', 'currentVersion', 'releaseDate', 'fileName', 'fileSize',
+      'fileSizeBytes', 'license', 'platforms', 'downloadUrl', 'githubRepoUrl',
+      'coverUrl', 'coverPreset', 'sha256', 'featured', 'status',
+      'downloadCount', 'changelog', 'createdAt', 'updatedAt',
+    ];
+    const allowedKeys = new Set([
+      'id', 'title', 'tagline', 'description', 'category', 'listingCategory',
+      'releaseAvailability', 'countryMode', 'countries', 'authorName',
+      'ownerId', 'currentVersion', 'releaseDate', 'fileName', 'fileSize',
+      'fileSizeBytes', 'license', 'platforms', 'downloadUrl', 'githubRepoUrl',
+      'coverUrl', 'coverPreset', 'featuredBgUrl', 'featuredGradient',
+      'featuredOrder', 'sha256', 'featured', 'status',
+      'downloadCount', 'changelog', 'packageName', 'minAndroid', 'apkArch',
+      'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
+      'reviewNote', 'diamondPrice', 'downloadRewardDiamonds', 'createdAt', 'updatedAt',
+    ]);
+    for (const k of requiredKeys) {
+      if (!(k in payload)) issues.push(`missingKey:${k}`);
+    }
+    for (const k of Object.keys(payload)) {
+      if (!allowedKeys.has(k)) issues.push(`extraKey:${k}`);
+    }
+  }
+  const strChecks: [string, number, number][] = [
+    ['title', 1, 80],
+    ['tagline', 1, 140],
+    ['description', 1, 4000],
+    ['authorName', 1, 80],
+    ['fileName', 1, 160],
+    ['fileSize', 1, 32],
+    ['license', 1, 40],
+    ['coverPreset', 0, 64],
+    ['changelog', 0, 2000],
+    ['featuredGradient', 0, 160],
+    ['minAndroid', 0, 32],
+    ['apkArch', 0, 32],
+    ['ageRatingSystem', 0, 24],
+    ['ageRatingValue', 0, 24],
+    ['reviewNote', 0, 500],
+  ];
+  for (const [key, min, max] of strChecks) {
+    if (!isCreate && !(key in payload)) continue;
+    const val = payload[key];
+    if (typeof val !== 'string' || val.length < min || val.length > max) {
+      issues.push(`${key}(len=${typeof val === 'string' ? val.length : typeof val})`);
+    }
+  }
+  const validCover = (v: unknown): boolean => {
+    if (typeof v !== 'string') return false;
+    if (
+      v.length <= 500 &&
+      (v === '' || /^https?:\/\/\S+$/.test(v) || /^\.?\/[a-zA-Z0-9_./-]+$/.test(v))
+    ) {
+      return true;
+    }
+    return (
+      v.length >= 24 &&
+      v.length <= 140000 &&
+      (v.startsWith('data:image/png;base64,') ||
+        v.startsWith('data:image/jpeg;base64,') ||
+        v.startsWith('data:image/webp;base64,'))
+    );
+  };
+  if (!validCover(payload.coverUrl)) issues.push(`coverUrl:${summarizeMediaField(payload.coverUrl)}`);
+  if ('featuredBgUrl' in payload && !validCover(payload.featuredBgUrl)) {
+    issues.push(`featuredBgUrl:${summarizeMediaField(payload.featuredBgUrl)}`);
+  }
+  if (Array.isArray(payload.screenshots)) {
+    if (payload.screenshots.length > 8) issues.push(`screenshots.len=${payload.screenshots.length}`);
+    if (payload.screenshots.length > 0 && !validCover(payload.screenshots[0])) {
+      issues.push(`screenshots[0]:${summarizeMediaField(payload.screenshots[0])}`);
+    }
+  }
+  const dl = payload.downloadUrl;
+  if (
+    typeof dl !== 'string' ||
+    dl.length > 500 ||
+    !(dl === '' || /^https?:\/\/\S+$/.test(dl) || /^\.?\/[a-zA-Z0-9_./-]+$/.test(dl))
+  ) {
+    issues.push(`downloadUrl:${summarizeMediaField(dl)}`);
+  }
+  const gh = payload.githubRepoUrl;
+  if (
+    typeof gh !== 'string' ||
+    gh.length > 500 ||
+    !(gh === '' || /^https:\/\/github\.com\/\S+$/i.test(gh))
+  ) {
+    issues.push(`githubRepoUrl:${summarizeMediaField(gh)}`);
+  }
+  const ver = payload.currentVersion;
+  if (typeof ver !== 'string' || ver.length < 1 || ver.length > 32 || !/^[0-9a-zA-Z._+-]+$/.test(ver)) {
+    issues.push(`currentVersion="${String(ver)}"`);
+  }
+  const rd = payload.releaseDate;
+  if (typeof rd !== 'string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(rd)) {
+    issues.push(`releaseDate="${String(rd)}"`);
+  }
+  const sha = payload.sha256;
+  if (typeof sha !== 'string' || (sha !== '' && !/^[a-fA-F0-9]{64}$/.test(sha))) {
+    issues.push(`sha256(len=${typeof sha === 'string' ? sha.length : typeof sha})`);
+  }
+  const pkg = payload.packageName;
+  if (
+    typeof pkg === 'string' &&
+    pkg !== '' &&
+    (pkg.length > 120 || !/^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(pkg))
+  ) {
+    issues.push(`packageName="${pkg}"`);
+  }
+  if (
+    'listingCategory' in payload &&
+    (typeof payload.listingCategory !== 'string' ||
+      !(LISTING_CATEGORY_IDS as readonly string[]).includes(payload.listingCategory))
+  ) {
+    issues.push(`listingCategory="${String(payload.listingCategory)}"`);
+  }
+  if (
+    'releaseAvailability' in payload &&
+    payload.releaseAvailability !== 'available' &&
+    payload.releaseAvailability !== 'not_published'
+  ) {
+    issues.push(`releaseAvailability="${String(payload.releaseAvailability)}"`);
+  }
+  if (
+    'countryMode' in payload &&
+    payload.countryMode !== 'all' &&
+    payload.countryMode !== 'allow' &&
+    payload.countryMode !== 'deny'
+  ) {
+    issues.push(`countryMode="${String(payload.countryMode)}"`);
+  }
+  if ('countries' in payload) {
+    const c = payload.countries;
+    if (
+      !Array.isArray(c) ||
+      c.length > 60 ||
+      (c.length > 0 && (typeof c[0] !== 'string' || !/^[A-Z]{2}$/.test(c[0])))
+    ) {
+      issues.push(`countries=${JSON.stringify(c)}`);
+    }
+  }
+  if ('tags' in payload) {
+    const t = payload.tags;
+    if (
+      !Array.isArray(t) ||
+      t.length > 10 ||
+      (t.length > 0 && (typeof t[0] !== 'string' || t[0].length > 32))
+    ) {
+      issues.push(`tags=${JSON.stringify(t)}`);
+    }
+  }
+  if ('featured' in payload && typeof payload.featured !== 'boolean') {
+    issues.push(`featured=${String(payload.featured)}`);
+  }
+  const intChecks: [string, number, number | undefined][] = [
+    ['fileSizeBytes', 0, undefined],
+    ['featuredOrder', 0, 999],
+    ['diamondPrice', 0, 10000],
+    ['downloadRewardDiamonds', 0, 50000],
+  ];
+  for (const [key, min, max] of intChecks) {
+    if (key in payload) {
+      const val = payload[key];
+      if (
+        typeof val !== 'number' ||
+        !Number.isInteger(val) ||
+        val < min ||
+        (typeof max === 'number' && val > max)
+      ) {
+        issues.push(`${key}=${String(val)}`);
+      }
+    }
+  }
+  if (isCreate) {
+    if (payload.id !== appId) issues.push(`idMismatch`);
+    if (payload.ownerId !== uid) issues.push(`ownerIdMismatch`);
+    if (payload.downloadCount !== 0) issues.push(`downloadCount=${String(payload.downloadCount)}`);
+  }
+  const allowedPlats = new Set(['Windows', 'macOS', 'Linux', 'Android', 'iOS', 'Web']);
+  if (
+    !Array.isArray(payload.platforms) ||
+    payload.platforms.length < 1 ||
+    payload.platforms.length > 6 ||
+    typeof payload.platforms[0] !== 'string' ||
+    payload.platforms.some((p) => typeof p !== 'string' || !allowedPlats.has(p))
+  ) {
+    issues.push(`platforms=${JSON.stringify(payload.platforms)}`);
+  }
+  if (
+    typeof payload.status !== 'string' ||
+    !['published', 'draft', 'pending_review', 'unpublished'].includes(payload.status)
+  ) {
+    issues.push(`status="${String(payload.status)}"`);
+  }
+  if (
+    typeof payload.category !== 'string' ||
+    !['apps', 'tools', 'games'].includes(payload.category)
+  ) {
+    issues.push(`category="${String(payload.category)}"`);
+  }
+  return issues;
+}
+
 export async function upsertCloudApp(
   app: StoreApp,
   isStaffWrite = true,
@@ -510,8 +799,14 @@ export async function upsertCloudApp(
 ): Promise<void> {
   const firestore = requireCloudWriteSession('publish app to the live store');
   const currentUser = auth!.currentUser!;
-  const path = `apps/${app.id}`;
-  const ref = doc(firestore, 'apps', app.id);
+  const appId = (app.id || '').trim();
+  if (!appId || appId.length > 80 || !/^[a-zA-Z0-9_-]+$/.test(appId)) {
+    throw new Error(
+      `Invalid Store ID "${appId || '(empty)'}". Use 1-80 letters, numbers, hyphens, or underscores.`
+    );
+  }
+  const path = `apps/${appId}`;
+  const ref = doc(firestore, 'apps', appId);
 
   const validSha = FIELD_PATTERNS.sha256.test((app.sha256 || '').trim())
     ? (app.sha256 || '').trim()
@@ -554,97 +849,93 @@ export async function upsertCloudApp(
     ? app.category
     : 'apps';
 
-  const editableFields: Record<string, unknown> = {
-    title: (app.title || 'Untitled').trim().slice(0, 80) || 'Untitled',
-    tagline: (app.tagline || app.title || 'Android app').trim().slice(0, 140) || 'Android app',
-    description:
-      (app.description || app.tagline || app.title || 'Android application.')
-        .trim()
-        .slice(0, 4000) || 'Android application.',
-    category: app.category === 'games' || app.category === 'tools' ? app.category : 'apps',
-    listingCategory: listingCat,
-    releaseAvailability:
-      app.releaseAvailability === 'not_published' ? 'not_published' : 'available',
-    countryMode:
-      app.countryMode === 'allow' || app.countryMode === 'deny' ? app.countryMode : 'all',
-    countries: safeCountries,
-    authorName: (app.authorName || 'Studio Store').trim().slice(0, 80) || 'Studio Store',
-    currentVersion:
-      FIELD_PATTERNS.version.test((app.currentVersion || '').trim())
-        ? app.currentVersion.trim().slice(0, 32)
-        : '1.0.0',
-    releaseDate: /^\d{4}-\d{2}-\d{2}$/.test((app.releaseDate || '').trim())
-      ? app.releaseDate.trim()
-      : new Date().toISOString().slice(0, 10),
-    fileName: (app.fileName || 'app.apk').trim().slice(0, 160) || 'app.apk',
-    fileSize: (app.fileSize || '0 MB').trim().slice(0, 32) || '0 MB',
-    fileSizeBytes: Math.max(0, Math.floor(app.fileSizeBytes || 0)),
-    license: (app.license || 'Free').trim().slice(0, 40) || 'Free',
-    platforms: safePlatforms.length > 0 ? safePlatforms.slice(0, 6) : ['Android'],
-    downloadUrl: isValidUrlForRules(app.downloadUrl || ''),
-    githubRepoUrl: isValidGithubForRules(app.githubRepoUrl || ''),
-    coverUrl: isValidCoverForRules(app.coverUrl || ''),
-    coverPreset: (app.coverPreset || 'minimal-slate').slice(0, 64),
-    featuredBgUrl: isValidCoverForRules(app.featuredBgUrl || ''),
-    sha256: validSha,
-    status: ['published', 'draft', 'pending_review', 'unpublished'].includes(app.status)
-      ? app.status
-      : isStaffWrite
-      ? 'published'
-      : 'draft',
-    changelog: (app.changelog || '').slice(0, 2000),
-    packageName: safePkg,
-    minAndroid: (app.minAndroid || 'Android 8.0+').slice(0, 32),
-    apkArch: (app.apkArch || 'universal').slice(0, 32),
-    ageRatingSystem: (app.ageRatingSystem || 'PEGI').slice(0, 24),
-    ageRatingValue: (app.ageRatingValue || '3').slice(0, 24),
-    screenshots: safeShots,
-    tags: safeTags,
-    updatedAt: serverTimestamp(),
+  const buildAppPayloads = (useClientNow: boolean) => {
+    const editableFields: Record<string, unknown> = {
+      title: (app.title || 'Untitled').trim().slice(0, 80) || 'Untitled',
+      tagline: (app.tagline || app.title || 'Android app').trim().slice(0, 140) || 'Android app',
+      description:
+        (app.description || app.tagline || app.title || 'Android application.')
+          .trim()
+          .slice(0, 4000) || 'Android application.',
+      category: app.category === 'games' || app.category === 'tools' ? app.category : 'apps',
+      listingCategory: listingCat,
+      releaseAvailability:
+        app.releaseAvailability === 'not_published' ? 'not_published' : 'available',
+      countryMode:
+        app.countryMode === 'allow' || app.countryMode === 'deny' ? app.countryMode : 'all',
+      countries: safeCountries,
+      authorName: (app.authorName || 'Studio Store').trim().slice(0, 80) || 'Studio Store',
+      currentVersion:
+        FIELD_PATTERNS.version.test((app.currentVersion || '').trim())
+          ? app.currentVersion.trim().slice(0, 32)
+          : '1.0.0',
+      releaseDate: /^\d{4}-\d{2}-\d{2}$/.test((app.releaseDate || '').trim())
+        ? app.releaseDate.trim()
+        : new Date().toISOString().slice(0, 10),
+      fileName: (app.fileName || 'app.apk').trim().slice(0, 160) || 'app.apk',
+      fileSize: (app.fileSize || '0 MB').trim().slice(0, 32) || '0 MB',
+      fileSizeBytes: toSafeInt(app.fileSizeBytes, 0),
+      license: (app.license || 'Free').trim().slice(0, 40) || 'Free',
+      platforms: safePlatforms.length > 0 ? safePlatforms.slice(0, 6) : ['Android'],
+      downloadUrl: isValidUrlForRules(app.downloadUrl || ''),
+      githubRepoUrl: isValidGithubForRules(app.githubRepoUrl || ''),
+      coverUrl: isValidCoverForRules(app.coverUrl || ''),
+      coverPreset: (app.coverPreset || 'minimal-slate').slice(0, 64),
+      featuredBgUrl: isValidCoverForRules(app.featuredBgUrl || ''),
+      sha256: validSha,
+      status: ['published', 'draft', 'pending_review', 'unpublished'].includes(app.status)
+        ? app.status
+        : isStaffWrite
+        ? 'published'
+        : 'draft',
+      changelog: (app.changelog || '').slice(0, 2000),
+      packageName: safePkg,
+      minAndroid: (app.minAndroid || 'Android 8.0+').slice(0, 32),
+      apkArch: (app.apkArch || 'universal').slice(0, 32),
+      ageRatingSystem: (app.ageRatingSystem || 'PEGI').slice(0, 24),
+      ageRatingValue: (app.ageRatingValue || '3').slice(0, 24),
+      screenshots: safeShots,
+      tags: safeTags,
+      updatedAt: writeTimestamp(useClientNow),
+    };
+
+    if (isStaffWrite) {
+      editableFields.featured = Boolean(app.featured);
+      editableFields.featuredGradient = (app.featuredGradient || '').slice(0, 160);
+      editableFields.featuredOrder = toSafeInt(app.featuredOrder, 0, 999);
+      editableFields.reviewNote = (app.reviewNote || '').slice(0, 500);
+      editableFields.diamondPrice = toSafeInt(app.diamondPrice, 0, 10000);
+      editableFields.downloadRewardDiamonds = toSafeInt(app.downloadRewardDiamonds, 0, 50000);
+    }
+
+    const createPayload: Record<string, unknown> = {
+      id: appId,
+      ...editableFields,
+      featured: isStaffWrite ? Boolean(app.featured) : false,
+      featuredGradient: isStaffWrite ? (app.featuredGradient || '').slice(0, 160) : '',
+      featuredOrder: isStaffWrite ? toSafeInt(app.featuredOrder, 0, 999) : 0,
+      reviewNote: '',
+      diamondPrice: isStaffWrite ? toSafeInt(app.diamondPrice, 0, 10000) : 0,
+      downloadRewardDiamonds: isStaffWrite ? toSafeInt(app.downloadRewardDiamonds, 0, 50000) : 0,
+      ownerId: currentUser.uid,
+      downloadCount: 0,
+      createdAt: writeTimestamp(useClientNow),
+    };
+
+    return { editableFields, createPayload };
   };
 
-  if (isStaffWrite) {
-    editableFields.featured = Boolean(app.featured);
-    editableFields.featuredGradient = (app.featuredGradient || '').slice(0, 160);
-    editableFields.featuredOrder = Math.max(
-      0,
-      Math.min(999, Math.floor(app.featuredOrder || 0))
-    );
-    editableFields.reviewNote = (app.reviewNote || '').slice(0, 500);
-    editableFields.diamondPrice = Math.max(
-      0,
-      Math.min(10000, Math.floor(Number(app.diamondPrice || 0)))
-    );
-    editableFields.downloadRewardDiamonds = Math.max(
-      0,
-      Math.min(50000, Math.floor(Number(app.downloadRewardDiamonds || 0)))
-    );
-  }
+  let attemptedCreate = Boolean(options?.preferCreate);
 
-  const createPayload = {
-    id: app.id,
-    ...editableFields,
-    featured: isStaffWrite ? Boolean(app.featured) : false,
-    featuredGradient: isStaffWrite ? (app.featuredGradient || '').slice(0, 160) : '',
-    featuredOrder: isStaffWrite
-      ? Math.max(0, Math.min(999, Math.floor(app.featuredOrder || 0)))
-      : 0,
-    reviewNote: '',
-    diamondPrice: isStaffWrite
-      ? Math.max(0, Math.min(10000, Math.floor(Number(app.diamondPrice || 0))))
-      : 0,
-    downloadRewardDiamonds: isStaffWrite
-      ? Math.max(0, Math.min(50000, Math.floor(Number(app.downloadRewardDiamonds || 0))))
-      : 0,
-    ownerId: currentUser.uid,
-    downloadCount: 0,
-    createdAt: serverTimestamp(),
-  };
-
-  const performWrite = async (): Promise<void> => {
+  const performWrite = async (useClientNow = false): Promise<{
+    editableFields: Record<string, unknown>;
+    createPayload: Record<string, unknown>;
+  }> => {
+    const { editableFields, createPayload } = buildAppPayloads(useClientNow);
     if (options?.preferCreate) {
+      attemptedCreate = true;
       await setDoc(ref, createPayload);
-      return;
+      return { editableFields, createPayload };
     }
     let exists = false;
     try {
@@ -655,43 +946,145 @@ export async function upsertCloudApp(
       exists = false;
     }
     if (!exists) {
+      attemptedCreate = true;
       await setDoc(ref, createPayload);
     } else {
+      attemptedCreate = false;
       await updateDoc(ref, editableFields);
     }
+    return { editableFields, createPayload };
   };
 
   try {
-    await performWrite();
+    await performWrite(false);
   } catch (error) {
-    const code = (error as { code?: string })?.code || '';
-    const msg = error instanceof Error ? error.message : String(error);
-    if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+    if (isPermissionDeniedError(error)) {
+      let tokenEmail = '';
+      let tokenVerified: boolean | null = null;
+      let provider = '';
       try {
-        // Refresh cached ID token once in case email verification or role changed recently.
-        await currentUser.getIdToken(true);
-        if (options?.preferCreate) {
-          let alreadyExists = false;
-          try {
-            const snap = await getDoc(ref);
-            alreadyExists = snap.exists();
-          } catch {
-            alreadyExists = false;
-          }
-          if (alreadyExists) {
-            throw new Error(
-              `An app with Store ID "${app.id}" already exists in the live store. Choose a different Store ID or edit the existing app.`
-            );
-          }
-        }
-        await performWrite();
+        const tokenRes = await currentUser.getIdTokenResult(true);
+        tokenEmail = typeof tokenRes.claims.email === 'string' ? tokenRes.claims.email : '';
+        tokenVerified = tokenRes.claims.email_verified === true;
+        provider = String(tokenRes.signInProvider || '');
+      } catch {
+        // Continue to retry check
+      }
+
+      if (tokenVerified === false) {
+        throw new Error(
+          `Your login token email (${tokenEmail || currentUser.email || 'unknown'}) is not verified yet on the server. Open the verification link in your inbox, or sign out and back in with Google.`
+        );
+      }
+
+      let getStatus = 'unchecked';
+      let alreadyExists = false;
+      try {
+        const snap = await getDoc(ref);
+        alreadyExists = snap.exists();
+        getStatus = alreadyExists ? 'exists' : 'missing';
+      } catch (readErr) {
+        const readCode = (readErr as { code?: string })?.code || 'err';
+        getStatus = `denied:${readCode}`;
+      }
+
+      if (options?.preferCreate && alreadyExists) {
+        throw new Error(
+          `An app with Store ID "${appId}" already exists in the live store. Choose a different Store ID or edit the existing app.`
+        );
+      }
+
+      try {
+        await performWrite(false);
         return;
-      } catch (retryError) {
-        const retryMsg = retryError instanceof Error ? retryError.message : String(retryError);
-        if (retryMsg.includes('already exists in the live store')) {
-          throw retryError;
+      } catch (serverTsErr) {
+        const { editableFields, createPayload } = buildAppPayloads(false);
+        const checkedPayload = attemptedCreate ? createPayload : editableFields;
+        const issues = findAppRuleViolations(
+          appId,
+          checkedPayload,
+          currentUser.uid,
+          attemptedCreate
+        );
+        if (issues.length > 0) {
+          throw new Error(
+            `Store rejected app fields for ${path}: ${issues.join(', ')}. Fix those fields and try again.`
+          );
         }
-        handleFirestoreError(retryError, OperationType.WRITE, path);
+
+        // If serverTimestamp() fails rule evaluation on Firestore Enterprise, fall back to Timestamp.now()
+        try {
+          await performWrite(true);
+          return;
+        } catch (retryErr) {
+          const retryCode = (retryErr as { code?: string })?.code || 'none';
+          const serverTsCode = (serverTsErr as { code?: string })?.code || 'none';
+
+          let cfgStatus = 'unchecked';
+          try {
+            const cfgSnap = await getDoc(doc(firestore, 'storeConfig', 'main'));
+            cfgStatus = cfgSnap.exists() ? 'exists' : 'missing';
+          } catch (cfgErr) {
+            cfgStatus = `denied:${(cfgErr as { code?: string })?.code || 'err'}`;
+          }
+
+          let admRead = 'unchecked';
+          const emailId = (tokenEmail || currentUser.email || '').trim().toLowerCase();
+          if (emailId) {
+            try {
+              const admSnap = await getDoc(doc(firestore, 'adminEmails', emailId));
+              admRead = admSnap.exists() ? `exists:${String(admSnap.data()?.role || '')}` : 'missing';
+            } catch (admErr) {
+              admRead = `denied:${(admErr as { code?: string })?.code || 'err'}`;
+            }
+          }
+
+          let admUidRead = 'unchecked';
+          try {
+            const uidAdmSnap = await getDoc(doc(firestore, 'admins', currentUser.uid));
+            admUidRead = uidAdmSnap.exists() ? `exists:${String(uidAdmSnap.data()?.role || 'admin')}` : 'missing';
+          } catch (uidErr) {
+            admUidRead = `denied:${(uidErr as { code?: string })?.code || 'err'}`;
+          }
+
+          let devRead = 'unchecked';
+          try {
+            const devSnap = await getDoc(doc(firestore, 'developerProfiles', currentUser.uid));
+            devRead = devSnap.exists()
+              ? `exists:${String(devSnap.data()?.status || '')}`
+              : 'missing';
+          } catch (devErr) {
+            devRead = `denied:${(devErr as { code?: string })?.code || 'err'}`;
+          }
+
+          const coverInfo = summarizeMediaField(createPayload.coverUrl);
+          const coverRaw = typeof createPayload.coverUrl === 'string' ? createPayload.coverUrl : '';
+          const coverSample =
+            coverRaw && !coverRaw.startsWith('data:') && coverRaw.length <= 120
+              ? coverRaw
+              : coverInfo;
+          const bgInfo = summarizeMediaField(createPayload.featuredBgUrl);
+          const shotsLen = Array.isArray(createPayload.screenshots)
+            ? createPayload.screenshots.length
+            : 0;
+          const shots0Info =
+            shotsLen > 0
+              ? summarizeMediaField((createPayload.screenshots as unknown[])[0])
+              : 'none';
+          const tagsList = Array.isArray(createPayload.tags) ? (createPayload.tags as string[]) : [];
+          const platsList = Array.isArray(createPayload.platforms)
+            ? (createPayload.platforms as string[])
+            : [];
+          const countriesList = Array.isArray(createPayload.countries)
+            ? (createPayload.countries as string[])
+            : [];
+          const fileNameStr = String(createPayload.fileName || '');
+          const nonAsciiFile = [...fileNameStr].filter((ch) => ch.charCodeAt(0) > 127).length;
+
+          throw new Error(
+            `Store denied write on ${path} (code=${retryCode}, srvTs=${serverTsCode}, tokenEmail=${tokenEmail || 'none'}, verified=${String(tokenVerified)}, provider=${provider || 'none'}, admRead=${admRead}, admUid=${admUidRead}, devRead=${devRead}, mode=${attemptedCreate ? 'create' : 'update'}, doc=${getStatus}, cfg=${cfgStatus}, staff=${isStaffWrite}, uidOk=${String(createPayload.ownerId === currentUser.uid)}, idOk=${String(createPayload.id === appId)}, dlCount=${String(createPayload.downloadCount)}, status=${String(createPayload.status)}, featured=${String(createPayload.featured)}, cat=${String(createPayload.category)}/${String(createPayload.listingCategory)}, avail=${String(createPayload.releaseAvailability)}, cMode=${String(createPayload.countryMode)}:${countriesList.length}, ver=${String(createPayload.currentVersion)}, date=${String(createPayload.releaseDate)}, fSize=${String(createPayload.fileSize)}, bytes=${String(createPayload.fileSizeBytes)}, lic=${String(createPayload.license)}, preset=${String(createPayload.coverPreset)}, gradLen=${String(createPayload.featuredGradient || '').length}, fOrder=${String(createPayload.featuredOrder)}, dPrice=${String(createPayload.diamondPrice)}, dReward=${String(createPayload.downloadRewardDiamonds)}, shaLen=${String(createPayload.sha256 || '').length}, chgLen=${String(createPayload.changelog || '').length}, revLen=${String(createPayload.reviewNote || '').length}, minAnd=${String(createPayload.minAndroid)}, arch=${String(createPayload.apkArch)}, age=${String(createPayload.ageRatingSystem)}/${String(createPayload.ageRatingValue)}, pkg=${String(createPayload.packageName || 'empty')}, titleLen=${String(createPayload.title).length}, tagLen=${String(createPayload.tagline).length}, descLen=${String(createPayload.description).length}, authLen=${String(createPayload.authorName).length}, fileLen=${fileNameStr.length}, nonAsciiFile=${nonAsciiFile}, plats=${platsList.join('|')}, tags=${tagsList.length}, dl=${summarizeMediaField(createPayload.downloadUrl)}, gh=${summarizeMediaField(createPayload.githubRepoUrl)}, cover=${coverSample}, bg=${bgInfo}, shots=${shotsLen}:${shots0Info}, tsClient=${new Date().toISOString()}, keys=${Object.keys(checkedPayload).length}).`
+          );
+        }
       }
     }
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -706,17 +1099,29 @@ export async function updateCloudAppFeatured(
 ): Promise<void> {
   const firestore = requireCloudWriteSession('update featured placement');
   const path = `apps/${appId}`;
-  const patch: Record<string, unknown> = {
-    featured: Boolean(featured),
-    featuredOrder: Math.max(0, Math.min(999, Math.floor(featuredOrder || 0))),
-    updatedAt: serverTimestamp(),
+  const buildPatch = (useClientNow: boolean) => {
+    const patch: Record<string, unknown> = {
+      featured: Boolean(featured),
+      featuredOrder: Math.max(0, Math.min(999, Math.floor(featuredOrder || 0))),
+      updatedAt: writeTimestamp(useClientNow),
+    };
+    if (typeof featuredGradient === 'string') {
+      patch.featuredGradient = featuredGradient.slice(0, 160);
+    }
+    return patch;
   };
-  if (typeof featuredGradient === 'string') {
-    patch.featuredGradient = featuredGradient.slice(0, 160);
-  }
   try {
-    await updateDoc(doc(firestore, 'apps', appId), patch);
+    await updateDoc(doc(firestore, 'apps', appId), buildPatch(false));
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        await auth?.currentUser?.getIdTokenResult(true).catch(() => null);
+        await updateDoc(doc(firestore, 'apps', appId), buildPatch(true));
+        return;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.UPDATE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -728,13 +1133,25 @@ export async function updateCloudAppStatus(
 ): Promise<void> {
   const firestore = requireCloudWriteSession('update app visibility');
   const path = `apps/${appId}`;
-  try {
-    const patch: Record<string, unknown> = { status, updatedAt: serverTimestamp() };
+  const buildPatch = (useClientNow: boolean) => {
+    const patch: Record<string, unknown> = { status, updatedAt: writeTimestamp(useClientNow) };
     if (typeof reviewNote === 'string') {
       patch.reviewNote = reviewNote.slice(0, 500);
     }
-    await updateDoc(doc(firestore, 'apps', appId), patch);
+    return patch;
+  };
+  try {
+    await updateDoc(doc(firestore, 'apps', appId), buildPatch(false));
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        await auth?.currentUser?.getIdTokenResult(true).catch(() => null);
+        await updateDoc(doc(firestore, 'apps', appId), buildPatch(true));
+        return;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.UPDATE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -765,13 +1182,25 @@ export async function deleteCloudApp(appId: string): Promise<void> {
 
 export async function incrementCloudDownloadCount(appId: string): Promise<void> {
   if (!isOnlineWithDb() || !db || !auth?.currentUser?.emailVerified) return;
+  const firestore = db;
+  const ref = doc(firestore, 'apps', appId);
   try {
-    await updateDoc(doc(db, 'apps', appId), {
+    await updateDoc(ref, {
       downloadCount: increment(1),
-      updatedAt: serverTimestamp(),
+      updatedAt: writeTimestamp(false),
     });
-  } catch {
-    // Non-critical online telemetry increment
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        await auth.currentUser.getIdTokenResult(true).catch(() => null);
+        await updateDoc(ref, {
+          downloadCount: increment(1),
+          updatedAt: writeTimestamp(true),
+        });
+      } catch {
+        // Non-critical online telemetry increment
+      }
+    }
   }
 }
 
@@ -789,8 +1218,18 @@ export async function fetchCloudReleases(appId: string): Promise<Release[] | nul
 export async function upsertCloudRelease(release: Release): Promise<void> {
   const firestore = requireCloudWriteSession('publish release');
   const currentUser = auth!.currentUser!;
-  const path = `apps/${release.appId}/releases/${release.id}`;
-  const ref = doc(firestore, 'apps', release.appId, 'releases', release.id);
+  const safeAppId = (release.appId || '').trim();
+  if (!safeAppId || safeAppId.length > 80 || !/^[a-zA-Z0-9_-]+$/.test(safeAppId)) {
+    throw new Error(`Invalid app ID "${safeAppId || '(empty)'}" for release upload.`);
+  }
+  const safeReleaseId =
+    (release.id || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 80) || `v-${Date.now()}`;
+  const path = `apps/${safeAppId}/releases/${safeReleaseId}`;
+  const ref = doc(firestore, 'apps', safeAppId, 'releases', safeReleaseId);
   const validSha = FIELD_PATTERNS.sha256.test((release.sha256 || '').trim())
     ? (release.sha256 || '').trim()
     : '';
@@ -808,7 +1247,8 @@ export async function upsertCloudRelease(release: Release): Promise<void> {
     downloadUrl: isValidUrlForRules(release.downloadUrl || ''),
     sha256: validSha,
   };
-  const performWrite = async (): Promise<void> => {
+  let attemptedCreate = false;
+  const performWrite = async (useClientNow = false): Promise<void> => {
     let exists = false;
     try {
       const snap = await getDoc(ref);
@@ -817,29 +1257,61 @@ export async function upsertCloudRelease(release: Release): Promise<void> {
       exists = false;
     }
     if (exists) {
+      attemptedCreate = false;
       await updateDoc(ref, editableReleaseFields);
     } else {
+      attemptedCreate = true;
       await setDoc(ref, {
-        id: release.id,
-        appId: release.appId,
+        id: safeReleaseId,
+        appId: safeAppId,
         ...editableReleaseFields,
         ownerId: currentUser.uid,
-        createdAt: serverTimestamp(),
+        createdAt: writeTimestamp(useClientNow),
       });
     }
   };
   try {
-    await performWrite();
+    await performWrite(false);
   } catch (error) {
-    const code = (error as { code?: string })?.code || '';
-    const msg = error instanceof Error ? error.message : String(error);
-    if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+    if (isPermissionDeniedError(error)) {
+      let tokenEmail = '';
+      let tokenVerified: boolean | null = null;
+      let provider = '';
       try {
-        await currentUser.getIdToken(true);
-        await performWrite();
+        const tokenRes = await currentUser.getIdTokenResult(true);
+        tokenEmail = typeof tokenRes.claims.email === 'string' ? tokenRes.claims.email : '';
+        tokenVerified = tokenRes.claims.email_verified === true;
+        provider = String(tokenRes.signInProvider || '');
+      } catch {
+        // Continue to retry
+      }
+
+      if (tokenVerified === false) {
+        throw new Error(
+          `Your login token email (${tokenEmail || currentUser.email || 'unknown'}) is not verified yet on the server. Open the verification link in your inbox, or sign out and back in with Google.`
+        );
+      }
+
+      try {
+        await performWrite(false);
         return;
-      } catch (retryError) {
-        handleFirestoreError(retryError, OperationType.WRITE, path);
+      } catch {
+        try {
+          await performWrite(true);
+          return;
+        } catch (retryError) {
+          const retryCode = (retryError as { code?: string })?.code || 'none';
+          let parentStatus = 'unchecked';
+          try {
+            const parentSnap = await getDoc(doc(firestore, 'apps', safeAppId));
+            parentStatus = parentSnap.exists() ? 'exists' : 'missing';
+          } catch (parentErr) {
+            parentStatus = `denied:${(parentErr as { code?: string })?.code || 'err'}`;
+          }
+          throw new Error(
+            `Store denied write on ${path} (code=${retryCode}, tokenEmail=${tokenEmail || 'none'}, verified=${String(tokenVerified)}, provider=${provider || 'none'}, mode=${attemptedCreate ? 'create' : 'update'}, parent=${parentStatus}, ver=${editableReleaseFields.version}, dl=${summarizeMediaField(editableReleaseFields.downloadUrl)}).`
+          );
+        }
       }
     }
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -869,9 +1341,10 @@ export async function upsertCloudReview(
   userPhoto: string
 ): Promise<void> {
   if (!isOnlineWithDb() || !db || !auth?.currentUser?.emailVerified) return;
-  const uid = auth.currentUser.uid;
+  const currentUser = auth.currentUser;
+  const uid = currentUser.uid;
   const ref = doc(db, 'apps', appId, 'reviews', uid);
-  try {
+  const writeReview = async (useClientNow: boolean) => {
     const existing = await getDoc(ref);
     if (existing.exists()) {
       await updateDoc(ref, {
@@ -879,7 +1352,7 @@ export async function upsertCloudReview(
         userPhoto: isValidUrlForRules(userPhoto),
         rating: Math.max(1, Math.min(5, Math.round(rating))),
         comment: (comment || '').slice(0, 1200),
-        updatedAt: serverTimestamp(),
+        updatedAt: writeTimestamp(useClientNow),
       });
     } else {
       await setDoc(ref, {
@@ -890,11 +1363,24 @@ export async function upsertCloudReview(
         userPhoto: isValidUrlForRules(userPhoto),
         rating: Math.max(1, Math.min(5, Math.round(rating))),
         comment: (comment || '').slice(0, 1200),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        createdAt: writeTimestamp(useClientNow),
+        updatedAt: writeTimestamp(useClientNow),
       });
     }
+  };
+  try {
+    await writeReview(false);
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        await currentUser.getIdTokenResult(true).catch(() => null);
+        await writeReview(true);
+        return;
+      } catch (retryError) {
+        console.warn(`Cloud review sync skipped for apps/${appId}/reviews/${uid}:`, retryError);
+        return;
+      }
+    }
     console.warn(`Cloud review sync skipped for apps/${appId}/reviews/${uid}:`, error);
   }
 }
@@ -937,8 +1423,9 @@ export async function syncCloudBookmark(
   remove: boolean
 ): Promise<void> {
   if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== uid) return;
+  const currentUser = auth.currentUser;
   const ref = doc(db, 'users', uid, 'bookmarks', app.id);
-  try {
+  const writeBookmark = async (useClientNow: boolean) => {
     if (remove) {
       await deleteDoc(ref);
     } else {
@@ -948,10 +1435,23 @@ export async function syncCloudBookmark(
         category: app.category === 'games' || app.category === 'tools' ? app.category : 'apps',
         version: (app.currentVersion || '1.0.0').slice(0, 32),
         userId: uid,
-        createdAt: serverTimestamp(),
+        createdAt: writeTimestamp(useClientNow),
       });
     }
+  };
+  try {
+    await writeBookmark(false);
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        await currentUser.getIdTokenResult(true).catch(() => null);
+        await writeBookmark(true);
+        return;
+      } catch (retryError) {
+        console.warn('Cloud bookmark sync skipped:', retryError);
+        return;
+      }
+    }
     console.warn('Cloud bookmark sync skipped:', error);
   }
 }
@@ -990,7 +1490,7 @@ export async function syncCloudStaffEmail(
   const cleanEmail = email.trim().toLowerCase();
   const path = `adminEmails/${cleanEmail}`;
   const ref = doc(firestore, 'adminEmails', cleanEmail);
-  try {
+  const writeStaffDoc = async (useClientNow: boolean) => {
     const snap = await getDoc(ref);
     if (snap.exists()) {
       await updateDoc(ref, { role });
@@ -1000,10 +1500,22 @@ export async function syncCloudStaffEmail(
         role,
         addedBy: currentUser.uid,
         addedByEmail: (addedByEmail || currentUser.email || '').slice(0, 200),
-        createdAt: serverTimestamp(),
+        createdAt: writeTimestamp(useClientNow),
       });
     }
+  };
+  try {
+    await writeStaffDoc(false);
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        await currentUser.getIdTokenResult(true).catch(() => null);
+        await writeStaffDoc(true);
+        return;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.WRITE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -1099,7 +1611,7 @@ export async function syncCloudDeveloperProfile(input: {
   const currentUser = auth!.currentUser!;
   const ref = doc(firestore, 'developerProfiles', currentUser.uid);
   const path = `developerProfiles/${currentUser.uid}`;
-  try {
+  const writeProfile = async (useClientNow: boolean) => {
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       await setDoc(ref, {
@@ -1113,8 +1625,8 @@ export async function syncCloudDeveloperProfile(input: {
         status: 'pending',
         adminNote: '',
         reviewedBy: '',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        createdAt: writeTimestamp(useClientNow),
+        updatedAt: writeTimestamp(useClientNow),
       });
     } else {
       const existingStatus = String(snap.data()?.status || 'pending');
@@ -1124,14 +1636,26 @@ export async function syncCloudDeveloperProfile(input: {
         contactEmail: input.contactEmail.trim().slice(0, 200),
         website: isValidUrlForRules(input.website),
         bio: input.bio.trim().slice(0, 800),
-        updatedAt: serverTimestamp(),
+        updatedAt: writeTimestamp(useClientNow),
       };
       if (existingStatus === 'rejected') {
         patch.status = 'pending';
       }
       await updateDoc(ref, patch);
     }
+  };
+  try {
+    await writeProfile(false);
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        await currentUser.getIdTokenResult(true).catch(() => null);
+        await writeProfile(true);
+        return;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.WRITE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -1144,14 +1668,25 @@ export async function reviewCloudDeveloperProfile(
   const firestore = requireCloudWriteSession('review developer profile');
   const currentUser = auth!.currentUser!;
   const path = `developerProfiles/${uid}`;
-  try {
-    await updateDoc(doc(firestore, 'developerProfiles', uid), {
+  const writeReview = (useClientNow: boolean) =>
+    updateDoc(doc(firestore, 'developerProfiles', uid), {
       status,
       adminNote: adminNote.trim().slice(0, 500),
       reviewedBy: currentUser.uid,
-      updatedAt: serverTimestamp(),
+      updatedAt: writeTimestamp(useClientNow),
     });
+  try {
+    await writeReview(false);
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        await currentUser.getIdTokenResult(true).catch(() => null);
+        await writeReview(true);
+        return;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.UPDATE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -1164,9 +1699,9 @@ export async function submitCloudReport(
 ): Promise<void> {
   if (!isOnlineWithDb() || !db || !auth?.currentUser?.emailVerified) return;
   const currentUser = auth.currentUser;
-  const path = `reports/${reportId}`;
-  try {
-    await setDoc(doc(db, 'reports', reportId), {
+  const ref = doc(db, 'reports', reportId);
+  const writeReport = (useClientNow: boolean) =>
+    setDoc(ref, {
       id: reportId,
       appId: app.id,
       appTitle: (app.title || app.id).slice(0, 80),
@@ -1178,10 +1713,22 @@ export async function submitCloudReport(
       status: 'open',
       resolutionNote: '',
       reviewedBy: '',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      createdAt: writeTimestamp(useClientNow),
+      updatedAt: writeTimestamp(useClientNow),
     });
+  try {
+    await writeReport(false);
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        await currentUser.getIdTokenResult(true).catch(() => null);
+        await writeReport(true);
+        return;
+      } catch (retryError) {
+        console.warn('Cloud report submission skipped:', retryError);
+        return;
+      }
+    }
     console.warn('Cloud report submission skipped:', error);
   }
 }
@@ -1221,14 +1768,25 @@ export async function resolveCloudReport(
   const firestore = requireCloudWriteSession('resolve moderation report');
   const currentUser = auth!.currentUser!;
   const path = `reports/${reportId}`;
-  try {
-    await updateDoc(doc(firestore, 'reports', reportId), {
+  const writeResolution = (useClientNow: boolean) =>
+    updateDoc(doc(firestore, 'reports', reportId), {
       status,
       resolutionNote: resolutionNote.trim().slice(0, 500),
       reviewedBy: currentUser.uid,
-      updatedAt: serverTimestamp(),
+      updatedAt: writeTimestamp(useClientNow),
     });
+  try {
+    await writeResolution(false);
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        await currentUser.getIdTokenResult(true).catch(() => null);
+        await writeResolution(true);
+        return;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.UPDATE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }

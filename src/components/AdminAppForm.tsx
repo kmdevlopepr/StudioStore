@@ -1,11 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   CloudUpload,
   Copy,
   ExternalLink,
-  FolderGit2,
   HardDrive,
   ImagePlus,
   Loader2,
@@ -56,19 +55,46 @@ import { AppIconTile } from './AppIconTile.tsx';
 import { FileDropzoneButton, FilePickerButton } from './FilePickerButton.tsx';
 import { CategoryIconBadge } from './StoreIcons.tsx';
 import { resolveImageUrl } from '../utils/imageUrl.ts';
-import { connectGoogleDrive, hasDriveAccessToken } from '../firebase.ts';
 import {
+  connectGoogleDrive,
+  hasDriveAccessToken,
+  subscribeDriveConnection,
+} from '../firebase.ts';
+import {
+  authorizeDriveFileForAllUsers,
+  buildAppDirectDownloadUrl,
+  DEFAULT_MAX_DRIVE_UPLOAD_BYTES,
   extractGoogleDriveFileId,
-  isGoogleDriveFolderUrl,
+  fetchGoogleDriveStorageStatus,
+  formatDriveSize,
+  isGoogleDriveUrl,
+  isHostedStoreUrl,
   uploadApkToGoogleDrive,
-} from '../utils/googleDriveHost.ts';
+  type DriveStorageStatus,
+} from '../utils/googleDriveStorage.ts';
+
+export interface AppSaveStorageMeta {
+  uploadedToDrive: boolean;
+  driveFileId?: string;
+  driveConnected: boolean;
+  storageState: 'uploaded' | 'drive_url' | 'external_url' | 'missing';
+  storageWarning?: string;
+}
 
 interface AdminAppFormProps {
   initialApp: StoreApp | null;
-  onSubmit: (input: AppFormInput, isEditing: boolean) => Promise<void>;
+  onSubmit: (
+    input: AppFormInput,
+    isEditing: boolean,
+    storageMeta?: AppSaveStorageMeta
+  ) => Promise<void>;
   onCancel: () => void;
   defaultAuthor: string;
   mode?: 'staff' | 'developer';
+}
+
+function getApkFileKey(file: File): string {
+  return `${file.name}:${file.size}:${file.lastModified}`;
 }
 
 function todayIso(): string {
@@ -150,11 +176,75 @@ export function AdminAppForm({
   const [selectedApkFile, setSelectedApkFile] = useState<File | null>(null);
   const [hashing, setHashing] = useState(false);
   const [scanReport, setScanReport] = useState<ApkScanReport | null>(null);
+  const [driveStatus, setDriveStatus] = useState<DriveStorageStatus | null>(null);
   const [driveConnected, setDriveConnected] = useState(() => hasDriveAccessToken());
+  const [checkingDrive, setCheckingDrive] = useState(false);
+  const [connectingDrive, setConnectingDrive] = useState(false);
   const [uploadingApkToDrive, setUploadingApkToDrive] = useState(false);
   const [driveUploadProgress, setDriveUploadProgress] = useState(0);
   const [driveUploadInfo, setDriveUploadInfo] = useState<string | null>(null);
   const [driveUploadError, setDriveUploadError] = useState('');
+  const [uploadedFileKey, setUploadedFileKey] = useState<string | null>(null);
+  const [uploadedDriveFileId, setUploadedDriveFileId] = useState<string | null>(() =>
+    initialApp?.downloadUrl ? extractGoogleDriveFileId(initialApp.downloadUrl) : null
+  );
+  const [driveLinkAuthorized, setDriveLinkAuthorized] = useState<boolean>(false);
+  const [copiedUploadedUrl, setCopiedUploadedUrl] = useState(false);
+  const [pendingDriveBlock, setPendingDriveBlock] = useState<string | null>(null);
+  const [submitStage, setSubmitStage] = useState<'idle' | 'uploading' | 'saving'>('idle');
+
+  useEffect(() => {
+    return subscribeDriveConnection((connected) => {
+      setDriveConnected(connected);
+    });
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setCheckingDrive(true);
+    fetchGoogleDriveStorageStatus({ interactive: false })
+      .then((s) => {
+        if (active) setDriveStatus(s);
+      })
+      .catch(() => {
+        if (active) setDriveStatus(null);
+      })
+      .finally(() => {
+        if (active) setCheckingDrive(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [driveConnected]);
+
+  useEffect(() => {
+    const currentDriveId = extractGoogleDriveFileId(downloadUrl);
+    if (!currentDriveId) {
+      setDriveLinkAuthorized(false);
+      return;
+    }
+    if (uploadedDriveFileId === currentDriveId && driveLinkAuthorized) {
+      return;
+    }
+    let active = true;
+    fetch(`/api/drive/resolve/${encodeURIComponent(currentDriveId)}`)
+      .then((res) => res.json().catch(() => null))
+      .then((data: { ok?: boolean; directUrl?: string } | null) => {
+        if (!active) return;
+        if (data?.ok && data.directUrl) {
+          setUploadedDriveFileId(currentDriveId);
+          setDriveLinkAuthorized(true);
+        } else {
+          setDriveLinkAuthorized(false);
+        }
+      })
+      .catch(() => {
+        // Leave current authorization button state unchanged on transient network failure
+      });
+    return () => {
+      active = false;
+    };
+  }, [downloadUrl, uploadedDriveFileId, driveLinkAuthorized]);
   const [uploadingIcon, setUploadingIcon] = useState(false);
   const [uploadedIconInfo, setUploadedIconInfo] = useState<string | null>(null);
   const [iconError, setIconError] = useState('');
@@ -192,6 +282,9 @@ export function AdminAppForm({
     setError('');
     setDriveUploadError('');
     setDriveUploadInfo(null);
+    setPendingDriveBlock(null);
+    setUploadedFileKey(null);
+    setUploadedDriveFileId(null);
     setScanReport(null);
     setSelectedApkFile(file);
     setFileName(file.name.slice(0, FIELD_LIMITS.fileNameMax));
@@ -223,46 +316,96 @@ export function AdminAppForm({
     await inspectAndPrepareApk(file);
   };
 
-  const handleConnectDriveOnly = async () => {
+  const handleConnectGoogleDrive = async () => {
     setDriveUploadError('');
+    setConnectingDrive(true);
     try {
       await connectGoogleDrive();
-      setDriveConnected(true);
+      const s = await fetchGoogleDriveStorageStatus({ interactive: false });
+      setDriveStatus(s);
     } catch (err) {
       setDriveUploadError(
-        getReadableErrorMessage(err, 'Could not connect Google Drive. Try again or paste a Drive link.')
+        getReadableErrorMessage(err, 'Could not connect Google Drive.')
       );
+    } finally {
+      setConnectingDrive(false);
     }
   };
 
-  const handleUploadSelectedApkToDrive = async (explicitFile?: File) => {
+  const handleRefreshDriveStatus = async () => {
+    setDriveUploadError('');
+    setCheckingDrive(true);
+    try {
+      const s = await fetchGoogleDriveStorageStatus({ interactive: !driveConnected });
+      setDriveStatus(s);
+    } catch (err) {
+      setDriveUploadError(
+        getReadableErrorMessage(err, 'Could not check Google Drive storage status.')
+      );
+    } finally {
+      setCheckingDrive(false);
+    }
+  };
+
+  const handleAuthorizeCurrentDriveLink = async () => {
+    const fileId = extractGoogleDriveFileId(downloadUrl);
+    if (!fileId) return;
+    setDriveUploadError('');
+    setDriveUploadInfo(null);
+    setCheckingDrive(true);
+    try {
+      const res = await authorizeDriveFileForAllUsers(fileId, { interactiveAuth: true });
+      setDownloadUrl(res.downloadUrl);
+      setUploadedDriveFileId(res.fileId);
+      setDriveLinkAuthorized(true);
+      setDriveUploadInfo(
+        'Authorized for all users. Visitors will download the APK directly from the app without seeing Google Drive.'
+      );
+    } catch (err) {
+      setDriveUploadError(
+        getReadableErrorMessage(err, 'Could not authorize this Google Drive file for all users.')
+      );
+    } finally {
+      setCheckingDrive(false);
+    }
+  };
+
+  const handleUploadSelectedApkToDrive = async (
+    explicitFile?: File,
+    interactiveAuth = true
+  ): Promise<{ downloadUrl: string; fileName: string; sizeBytes: number; fileId: string } | null> => {
     const targetFile = explicitFile || selectedApkFile;
     if (!targetFile) {
       setDriveUploadError('Select an .apk file first, then click Upload to Google Drive.');
-      return;
+      return null;
     }
     setDriveUploadError('');
     setDriveUploadInfo(null);
+    setPendingDriveBlock(null);
     setUploadingApkToDrive(true);
-    setDriveUploadProgress(0);
+    setDriveUploadProgress(2);
     try {
       const uploaded = await uploadApkToGoogleDrive(targetFile, {
         appId: id.trim() || slugifyAppId(title) || undefined,
+        interactiveAuth,
         onProgress: (pct) => setDriveUploadProgress(pct),
       });
-      setDriveConnected(true);
       setDownloadUrl(uploaded.downloadUrl);
       setFileName(uploaded.fileName.slice(0, FIELD_LIMITS.fileNameMax));
       setFileSize(formatBytes(uploaded.sizeBytes));
       setFileSizeBytes(Math.floor(uploaded.sizeBytes));
+      setUploadedFileKey(getApkFileKey(targetFile));
+      setUploadedDriveFileId(uploaded.fileId);
+      setDriveLinkAuthorized(true);
       setDriveUploadInfo(
-        `Hosted on Google Drive (${formatBytes(uploaded.sizeBytes)}) · Public download enabled for all visitors and signed-in users.`
+        `Saved in Google Drive (${formatBytes(uploaded.sizeBytes)}) and authorized automatically for direct in-app downloads.`
       );
+      return uploaded;
     } catch (err) {
-      setDriveConnected(hasDriveAccessToken());
       setDriveUploadError(
         getReadableErrorMessage(err, 'Could not upload APK to Google Drive.')
       );
+      return null;
     } finally {
       setUploadingApkToDrive(false);
     }
@@ -313,11 +456,69 @@ export function AdminAppForm({
     if (found) setCoverUrl(found.url);
   };
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const performSave = async (options?: { skipAutoUpload?: boolean }) => {
     setError('');
+    setPendingDriveBlock(null);
     setSubmitting(true);
+
+    let effectiveDownloadUrl = normalizeApkDownloadUrl(downloadUrl);
+    let effectiveFileName = fileName;
+    let effectiveFileSize = fileSize;
+    let effectiveFileSizeBytes = fileSizeBytes;
+    let effectiveDriveId = uploadedDriveFileId || undefined;
+    let uploadedNow = false;
+
+    const currentFileKey = selectedApkFile ? getApkFileKey(selectedApkFile) : null;
+    const hasUnuploadedLocalApk = Boolean(selectedApkFile && uploadedFileKey !== currentFileKey);
+
     try {
+      if (hasUnuploadedLocalApk && selectedApkFile && !options?.skipAutoUpload) {
+        setSubmitStage('uploading');
+        const uploaded = await handleUploadSelectedApkToDrive(selectedApkFile, true);
+        if (!uploaded) {
+          setPendingDriveBlock(
+            'The selected APK could not be uploaded to Google Drive yet. Connect Google Drive above or choose "Save listing anyway (without upload)".'
+          );
+          setSubmitStage('idle');
+          setSubmitting(false);
+          return;
+        }
+        effectiveDownloadUrl = normalizeApkDownloadUrl(uploaded.downloadUrl);
+        effectiveFileName = uploaded.fileName.slice(0, FIELD_LIMITS.fileNameMax);
+        effectiveFileSize = formatBytes(uploaded.sizeBytes);
+        effectiveFileSizeBytes = Math.floor(uploaded.sizeBytes);
+        effectiveDriveId = uploaded.fileId;
+        uploadedNow = true;
+      } else {
+        const existingDriveId = extractGoogleDriveFileId(effectiveDownloadUrl);
+        if (existingDriveId && driveConnected) {
+          await authorizeDriveFileForAllUsers(existingDriveId, { interactiveAuth: false }).catch(() => {});
+          effectiveDriveId = existingDriveId;
+        }
+      }
+
+      const isDriveLink = isGoogleDriveUrl(effectiveDownloadUrl);
+      const hasUrl = Boolean(effectiveDownloadUrl && effectiveDownloadUrl.trim().length > 0);
+      const storageMeta: AppSaveStorageMeta = {
+        uploadedToDrive: uploadedNow || Boolean(uploadedDriveFileId && uploadedFileKey === currentFileKey),
+        driveFileId: effectiveDriveId,
+        driveConnected,
+        storageState:
+          uploadedNow || Boolean(uploadedDriveFileId && uploadedFileKey === currentFileKey)
+            ? 'uploaded'
+            : isDriveLink
+            ? 'drive_url'
+            : hasUrl
+            ? 'external_url'
+            : 'missing',
+        storageWarning: hasUnuploadedLocalApk
+          ? 'APK was NOT uploaded to Google Drive.'
+          : !hasUrl
+          ? 'No APK uploaded to Google Drive or download URL set yet.'
+          : undefined,
+      };
+
+      setSubmitStage('saving');
       await onSubmit(
         {
           id,
@@ -332,12 +533,12 @@ export function AdminAppForm({
           authorName,
           currentVersion,
           releaseDate,
-          fileName,
-          fileSize,
-          fileSizeBytes,
+          fileName: effectiveFileName,
+          fileSize: effectiveFileSize,
+          fileSizeBytes: effectiveFileSizeBytes,
           license,
           platforms,
-          downloadUrl: normalizeApkDownloadUrl(downloadUrl),
+          downloadUrl: effectiveDownloadUrl,
           githubRepoUrl,
           coverUrl,
           coverPreset,
@@ -358,13 +559,20 @@ export function AdminAppForm({
           diamondPrice,
           downloadRewardDiamonds: isDeveloperMode ? 0 : downloadRewardDiamonds,
         },
-        isEditing
+        isEditing,
+        storageMeta
       );
     } catch (err) {
       setError(getReadableErrorMessage(err, 'Could not save APK listing.'));
     } finally {
+      setSubmitStage('idle');
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    await performSave();
   };
 
   const previewApp: StoreApp = {
@@ -427,7 +635,7 @@ export function AdminAppForm({
               {isEditing ? `Edit ${initialApp?.title}` : 'Upload Android APK'}
             </h2>
             <p className="mt-1 text-sm text-slate-600 dark:text-zinc-400">
-              Publish an APK listing with Android package details and temporary Google Drive or HTTPS APK hosting.
+              Publish an APK listing with Android package details and free Google Drive APK hosting.
             </p>
           </div>
           <button
@@ -536,33 +744,64 @@ export function AdminAppForm({
           )}
 
           {selectedApkFile && (
-            <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/20 p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-emerald-950 dark:text-emerald-200 truncate">
-                  Selected: {selectedApkFile.name} ({formatBytes(selectedApkFile.size)})
-                </p>
-                <p className="text-[11px] text-emerald-800/85 dark:text-emerald-300/85 mt-0.5">
-                  Upload this APK to Google Drive so every anonymous visitor and signed-in user can download &amp; install it.
-                </p>
+            <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/20 p-4 space-y-3 animate-stagger-in">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-emerald-950 dark:text-emerald-200 truncate flex items-center gap-1.5">
+                    {uploadedFileKey === getApkFileKey(selectedApkFile) ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-play-check-pop shrink-0" />
+                    ) : (
+                      <CloudUpload className="w-4 h-4 text-[#D91E18] shrink-0" />
+                    )}
+                    <span>
+                      Selected: {selectedApkFile.name} ({formatBytes(selectedApkFile.size)})
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-emerald-800/85 dark:text-emerald-300/85 mt-0.5">
+                    {uploadedFileKey === getApkFileKey(selectedApkFile)
+                      ? `Uploaded to Google Drive (StudioStore APKs). Click Save to publish.`
+                      : `Uploads directly to your free Google Drive storage (15 GB free). Clicking Save uploads automatically.`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={uploadingApkToDrive || hashing}
+                  onClick={() => handleUploadSelectedApkToDrive()}
+                  className="min-h-[38px] px-4 rounded-full bg-[#D91E18] hover:bg-[#B81D18] text-white text-xs font-semibold inline-flex items-center gap-2 transition-all active:scale-[0.98] disabled:opacity-60 shrink-0"
+                >
+                  {uploadingApkToDrive ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Uploading… {driveUploadProgress}%
+                    </>
+                  ) : uploadedFileKey === getApkFileKey(selectedApkFile) ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 animate-play-check-pop" />
+                      Re-upload to Google Drive
+                    </>
+                  ) : (
+                    <>
+                      <CloudUpload className="w-3.5 h-3.5" />
+                      Upload to Google Drive
+                    </>
+                  )}
+                </button>
               </div>
-              <button
-                type="button"
-                disabled={uploadingApkToDrive || hashing}
-                onClick={() => handleUploadSelectedApkToDrive()}
-                className="min-h-[38px] px-4 rounded-full bg-[#D91E18] hover:bg-[#B81D18] text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-60 shrink-0"
-              >
-                {uploadingApkToDrive ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    Uploading to Drive… {driveUploadProgress}%
-                  </>
-                ) : (
-                  <>
-                    <CloudUpload className="w-3.5 h-3.5" />
-                    Upload to Google Drive
-                  </>
-                )}
-              </button>
+              {uploadingApkToDrive && (
+                <div className="space-y-1">
+                  <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-emerald-200/80 dark:bg-emerald-950">
+                    <div
+                      className="h-full rounded-full bg-[#D91E18] transition-all duration-200 relative overflow-hidden"
+                      style={{ width: `${Math.max(6, driveUploadProgress)}%` }}
+                    >
+                      <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/40 to-transparent animate-play-shimmer" />
+                    </div>
+                  </div>
+                  <p className="text-[11px] font-mono text-emerald-900 dark:text-emerald-300">
+                    Uploading APK to Google Drive… {driveUploadProgress}%
+                  </p>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -603,6 +842,11 @@ export function AdminAppForm({
               placeholder="e.g. quick-scanner"
               className={`${inputClass} font-mono disabled:opacity-60`}
             />
+            {!isEditing && !id && title.trim() && (
+              <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                Enter a Latin slug using letters, numbers, or hyphens (e.g. my-app-1).
+              </p>
+            )}
           </div>
         </div>
 
@@ -791,22 +1035,26 @@ export function AdminAppForm({
               />
             </div>
 
-            <div>
-              <label htmlFor="app-diamond-price" className={labelClass}>
-                Diamond price (0 = Free)
-              </label>
-              <input
-                id="app-diamond-price"
-                type="number"
-                min={0}
-                max={10000}
-                value={diamondPrice}
-                onChange={(e) =>
-                  setDiamondPrice(Math.max(0, Math.min(10000, Math.floor(Number(e.target.value) || 0))))
-                }
-                className={inputClass}
-              />
-            </div>
+            {!isDeveloperMode && (
+              <div>
+                <label htmlFor="app-diamond-price" className={labelClass}>
+                  Diamond price (0 = Free)
+                </label>
+                <input
+                  id="app-diamond-price"
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={diamondPrice}
+                  onChange={(e) =>
+                    setDiamondPrice(
+                      Math.max(0, Math.min(10000, Math.floor(Number(e.target.value) || 0)))
+                    )
+                  }
+                  className={inputClass}
+                />
+              </div>
+            )}
 
             {!isDeveloperMode && (
               <div className="sm:col-span-2">
@@ -1089,20 +1337,12 @@ export function AdminAppForm({
           </div>
         </div>
 
-        {/* Temporary Google Drive APK Hosting + Fallback HTTPS / GitHub */}
+        {/* Google Drive Free APK Hosting */}
         {(() => {
-          const safeAppFolder = (id.trim() || slugifyAppId(title) || 'my-app').replace(/[^a-zA-Z0-9._-]/g, '-');
-          const safeApkFile = (fileName.trim() || 'app-release.apk').replace(/[^a-zA-Z0-9._-]/g, '-');
-          const repoMatch = (githubRepoUrl.trim() || 'https://github.com/kmdevlopepr/StudioStore').match(
-            /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git|\/)?$/i
-          );
-          const owner = repoMatch ? repoMatch[1] : 'kmdevlopepr';
-          const repo = repoMatch ? repoMatch[2] : 'StudioStore';
-          const folderPath = `apks/${safeAppFolder}/${safeApkFile}`;
-          const rawHttpsUrl = `https://raw.githubusercontent.com/${owner}/${repo}/main/${folderPath}`;
-          const uploadFolderUrl = `https://github.com/${owner}/${repo}/upload/main/apks`;
-          const driveFileId = extractGoogleDriveFileId(downloadUrl);
-          const isDriveFolder = isGoogleDriveFolderUrl(downloadUrl);
+          const isHostedUrl = isHostedStoreUrl(downloadUrl);
+          const maxBytes = driveStatus?.maxFileBytes || DEFAULT_MAX_DRIVE_UPLOAD_BYTES;
+          const maxLabel = formatDriveSize(maxBytes);
+          const selectedExceedsLimit = Boolean(selectedApkFile && selectedApkFile.size > maxBytes);
 
           return (
             <div className="space-y-4">
@@ -1110,31 +1350,54 @@ export function AdminAppForm({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-semibold text-[#111318] dark:text-white">
                     <HardDrive className="w-4 h-4 text-[#D91E18]" />
-                    <span>Google Drive APK Hosting (Temporary)</span>
+                    <span>Google Drive Storage (15 GB Free)</span>
                   </div>
                   <span
                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${
                       driveConnected
                         ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
-                        : 'bg-slate-200/80 text-slate-700 dark:bg-white/10 dark:text-zinc-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
                     }`}
                   >
-                    {driveConnected ? 'Drive Connected' : 'Connect Google Drive to upload'}
+                    {checkingDrive
+                      ? 'Checking Drive…'
+                      : driveConnected
+                      ? driveStatus?.userEmail
+                        ? `Connected (${driveStatus.userEmail})`
+                        : 'Google Drive connected'
+                      : 'Connect Google Drive'}
                   </span>
                 </div>
                 <p className="text-[11px] leading-relaxed text-slate-600 dark:text-zinc-400">
-                  Upload your <code className="font-mono font-semibold">.apk</code> directly to Google Drive. KM Studio Store automatically sets public read access so anonymous visitors and signed-in users can download and install it without logging in.
+                  Stores APKs directly in your Google Drive <code className="font-mono font-semibold text-slate-900 dark:text-zinc-200">StudioStore APKs</code> folder with public download sharing (up to <strong>{maxLabel}</strong> per APK).
+                  {driveConnected && driveStatus
+                    ? ` Used ${formatDriveSize(driveStatus.quotaUsageBytes)} of ${formatDriveSize(
+                        driveStatus.quotaLimitBytes
+                      )} (${formatDriveSize(driveStatus.quotaFreeBytes)} free).`
+                    : ''}
                 </p>
+
+                {selectedExceedsLimit && selectedApkFile && (
+                  <p className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/80 dark:bg-amber-950/30 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+                    Selected APK is <strong>{formatBytes(selectedApkFile.size)}</strong>, which exceeds available {maxLabel} storage.
+                  </p>
+                )}
 
                 <div className="flex flex-wrap items-center gap-2">
                   {!driveConnected && (
                     <button
                       type="button"
-                      disabled={uploadingApkToDrive}
-                      onClick={handleConnectDriveOnly}
-                      className="min-h-[36px] px-4 rounded-full bg-white dark:bg-[#1E232D] border border-slate-300 dark:border-zinc-700 text-xs font-semibold text-slate-800 dark:text-zinc-100 inline-flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+                      disabled={connectingDrive || uploadingApkToDrive}
+                      onClick={handleConnectGoogleDrive}
+                      className="min-h-[36px] px-4 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#1E232D] hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-900 dark:text-zinc-100 inline-flex items-center gap-2 transition-colors disabled:opacity-60"
                     >
-                      Connect Google Drive
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                        <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                        <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                        <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
+                        <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
+                      </svg>
+                      <span>{connectingDrive ? 'Connecting…' : 'Connect Google Drive'}</span>
                     </button>
                   )}
 
@@ -1143,7 +1406,7 @@ export function AdminAppForm({
                       type="button"
                       disabled={uploadingApkToDrive || hashing}
                       onClick={() => handleUploadSelectedApkToDrive()}
-                      className="min-h-[36px] px-4 rounded-full bg-[#D91E18] hover:bg-[#B81D18] text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-60"
+                      className="min-h-[36px] px-4 rounded-full bg-[#D91E18] hover:bg-[#B81D18] text-white text-xs font-semibold inline-flex items-center gap-2 transition-all active:scale-[0.98] disabled:opacity-60"
                     >
                       {uploadingApkToDrive ? (
                         <>
@@ -1153,7 +1416,7 @@ export function AdminAppForm({
                       ) : (
                         <>
                           <CloudUpload className="w-3.5 h-3.5" />
-                          Upload {selectedApkFile.name} to Drive
+                          Upload {selectedApkFile.name} to Google Drive
                         </>
                       )}
                     </button>
@@ -1163,56 +1426,138 @@ export function AdminAppForm({
                     accept={getApkFileAccept()}
                     disabled={uploadingApkToDrive || hashing}
                     onFileSelect={async (file) => {
-                      if (!hasDriveAccessToken()) {
-                        // Start Drive auth/upload immediately before async SHA-256 scan so popup blockers allow it.
-                        await Promise.all([
-                          handleUploadSelectedApkToDrive(file),
-                          inspectAndPrepareApk(file),
-                        ]);
-                      } else {
-                        await inspectAndPrepareApk(file);
-                        await handleUploadSelectedApkToDrive(file);
-                      }
+                      await inspectAndPrepareApk(file);
+                      await handleUploadSelectedApkToDrive(file, true);
                     }}
                     className="min-h-[36px] px-4 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#1E232D] text-xs font-semibold text-slate-800 dark:text-zinc-100 inline-flex items-center gap-2 cursor-pointer hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     <Upload className="w-3.5 h-3.5 shrink-0" />
-                    <span>{selectedApkFile ? 'Pick another APK & upload' : 'Select APK & upload to Drive'}</span>
+                    <span>
+                      {selectedApkFile ? 'Pick another APK & upload' : 'Select APK & upload to Google Drive'}
+                    </span>
                   </FilePickerButton>
+
+                  <button
+                    type="button"
+                    disabled={checkingDrive || uploadingApkToDrive}
+                    onClick={handleRefreshDriveStatus}
+                    className="min-h-[36px] px-3.5 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#1E232D] text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-60"
+                  >
+                    {checkingDrive ? 'Checking…' : 'Check storage'}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200/80 dark:border-zinc-800/80">
+                  {(() => {
+                    const currentDriveId = extractGoogleDriveFileId(downloadUrl);
+                    if (!currentDriveId) return null;
+                    if (driveLinkAuthorized && uploadedDriveFileId === currentDriveId) {
+                      return (
+                        <span className="min-h-[32px] px-3 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Public download enabled
+                        </span>
+                      );
+                    }
+                    return (
+                      <button
+                        type="button"
+                        disabled={checkingDrive || uploadingApkToDrive}
+                        onClick={handleAuthorizeCurrentDriveLink}
+                        className="min-h-[32px] px-3 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {checkingDrive ? 'Authorizing…' : 'Authorize public download'}
+                      </button>
+                    );
+                  })()}
+                  {downloadUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const fileId = extractGoogleDriveFileId(downloadUrl);
+                        const copyTarget = fileId
+                          ? buildAppDirectDownloadUrl(fileId, fileName)
+                          : downloadUrl;
+                        navigator.clipboard?.writeText(copyTarget).then(() => {
+                          setCopiedGithubPath(true);
+                          window.setTimeout(() => setCopiedGithubPath(false), 1800);
+                        }).catch(() => {});
+                      }}
+                      className="min-h-[32px] px-3 rounded-full border border-slate-300 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      {copiedGithubPath ? 'Copied URL' : 'Copy direct download URL'}
+                    </button>
+                  )}
+                  <a
+                    href="https://drive.google.com/drive/my-drive"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#D91E18] dark:text-[#FF8A85] hover:underline px-1.5"
+                  >
+                    Open Google Drive
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
                 </div>
 
                 {uploadingApkToDrive && (
-                  <div className="space-y-1 pt-1">
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800">
+                  <div className="space-y-1.5 pt-1 animate-stagger-in">
+                    <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800">
                       <div
-                        className="h-full rounded-full bg-[#D91E18] transition-all duration-200"
-                        style={{ width: `${driveUploadProgress}%` }}
-                      />
+                        className="h-full rounded-full bg-[#D91E18] transition-all duration-200 relative overflow-hidden"
+                        style={{ width: `${Math.max(6, driveUploadProgress)}%` }}
+                      >
+                        <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/40 to-transparent animate-play-shimmer" />
+                      </div>
                     </div>
-                    <p className="text-[11px] font-mono text-slate-500 dark:text-zinc-400">
-                      Uploading APK to Google Drive and enabling public visitor downloads… {driveUploadProgress}%
+                    <p className="text-[11px] font-mono text-slate-600 dark:text-zinc-300 flex items-center gap-1.5">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D91E18] shrink-0" />
+                      Uploading APK to Google Drive… {driveUploadProgress}%
                     </p>
                   </div>
                 )}
 
                 {driveUploadInfo && (
-                  <p className="text-[11.5px] font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    {driveUploadInfo}
-                  </p>
+                  <div className="rounded-xl border border-emerald-300/80 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 animate-stagger-in">
+                    <p className="text-[11.5px] font-medium text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5 break-all">
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400 animate-play-check-pop" />
+                      <span>{driveUploadInfo}</span>
+                    </p>
+                    {downloadUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const fileId = extractGoogleDriveFileId(downloadUrl);
+                          const copyTarget = fileId
+                            ? buildAppDirectDownloadUrl(fileId, fileName)
+                            : downloadUrl;
+                          navigator.clipboard?.writeText(copyTarget).then(() => {
+                            setCopiedUploadedUrl(true);
+                            window.setTimeout(() => setCopiedUploadedUrl(false), 1800);
+                          }).catch(() => {});
+                        }}
+                        className="shrink-0 px-2.5 py-1 rounded-full bg-white dark:bg-[#15181F] border border-emerald-300 dark:border-emerald-800 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 inline-flex items-center gap-1"
+                      >
+                        <Copy className="w-3 h-3" />
+                        {copiedUploadedUrl ? 'Copied URL' : 'Copy URL'}
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 {driveUploadError && (
-                  <p role="alert" className="text-[11.5px] font-medium text-red-600 dark:text-red-400">
-                    {driveUploadError}
-                  </p>
+                  <div role="alert" className="rounded-xl border border-red-300/80 dark:border-red-900/60 bg-red-50 dark:bg-red-950/35 px-3.5 py-2.5 text-[11.5px] font-medium text-red-700 dark:text-red-300 flex items-start gap-2 animate-stagger-in">
+                    <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{driveUploadError}</span>
+                  </div>
                 )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label htmlFor="app-download-url" className={labelClass}>
-                    APK Download URL (Google Drive / HTTPS)
+                    Direct APK Download URL (App Stream / HTTPS)
                   </label>
                   <input
                     id="app-download-url"
@@ -1221,17 +1566,14 @@ export function AdminAppForm({
                     maxLength={FIELD_LIMITS.urlMax}
                     value={downloadUrl}
                     onChange={(e) => setDownloadUrl(e.target.value)}
-                    placeholder="https://drive.google.com/file/d/.../view or uploaded Drive link"
+                    placeholder="/api/drive/download/... or https://..."
                     className={`${inputClass} font-mono text-xs`}
                   />
-                  {isDriveFolder && (
-                    <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
-                      That is a Google Drive folder link. Share or upload the individual .apk file instead.
-                    </p>
-                  )}
-                  {driveFileId && !isDriveFolder && (
+                  {isHostedUrl && (
                     <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400">
-                      Google Drive APK file ready — public direct download link enabled.
+                      {isGoogleDriveUrl(downloadUrl)
+                        ? 'Direct in-app download stream ready (no Google Drive screen shown to users).'
+                        : 'Direct hosted APK URL ready.'}
                     </p>
                   )}
                 </div>
@@ -1247,57 +1589,11 @@ export function AdminAppForm({
                     maxLength={FIELD_LIMITS.urlMax}
                     value={githubRepoUrl}
                     onChange={(e) => setGithubRepoUrl(e.target.value)}
-                    placeholder="https://github.com/owner/repo (optional)"
+                    placeholder="https://github.com/your-org/your-repo"
                     className={`${inputClass} font-mono text-xs`}
                   />
                 </div>
               </div>
-
-              <details className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-[#F7F8FA]/60 dark:bg-[#15181F]/60 p-3.5 text-xs">
-                <summary className="cursor-pointer font-semibold text-slate-700 dark:text-zinc-300 flex items-center gap-2 list-none">
-                  <FolderGit2 className="w-4 h-4 text-slate-500" />
-                  <span>Alternative: Host APK on GitHub</span>
-                </summary>
-                <div className="mt-3 space-y-2.5">
-                  <p className="text-[11px] leading-relaxed text-slate-600 dark:text-zinc-400">
-                    Or place your APK inside <code className="font-mono font-semibold text-slate-900 dark:text-zinc-200">{folderPath}</code> on the <code className="font-mono">main</code> branch.
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setGithubRepoUrl(`https://github.com/${owner}/${repo}`);
-                        setDownloadUrl(rawHttpsUrl);
-                      }}
-                      className="min-h-[32px] px-3 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold transition-colors"
-                    >
-                      Use GitHub folder URL
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(folderPath).then(() => {
-                          setCopiedGithubPath(true);
-                          window.setTimeout(() => setCopiedGithubPath(false), 1800);
-                        }).catch(() => {});
-                      }}
-                      className="min-h-[32px] px-3 rounded-full border border-slate-300 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      {copiedGithubPath ? 'Copied path' : 'Copy folder path'}
-                    </button>
-                    <a
-                      href={uploadFolderUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#D91E18] dark:text-[#FF8A85] hover:underline"
-                    >
-                      Open GitHub
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                  </div>
-                </div>
-              </details>
             </div>
           );
         })()}
@@ -1761,6 +2057,110 @@ export function AdminAppForm({
             </div>
           </div>
 
+          {(() => {
+            const hasLocalApk = Boolean(selectedApkFile);
+            const currentKey = selectedApkFile ? getApkFileKey(selectedApkFile) : null;
+            const localApkUploaded = Boolean(hasLocalApk && uploadedFileKey === currentKey);
+            const normalizedUrl = downloadUrl.trim();
+            const isDriveOrHosted = isHostedStoreUrl(normalizedUrl);
+
+            if (uploadingApkToDrive || submitStage === 'uploading') {
+              return (
+                <div className="w-full rounded-xl border border-[#D91E18]/30 bg-[#FDECEC]/60 dark:bg-[#D91E18]/15 px-3.5 py-2.5 space-y-1.5 animate-stagger-in">
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#B81D18] dark:text-[#FF8A85]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Uploading APK to Google Drive…
+                    </span>
+                    <span className="font-mono tabular-nums">{driveUploadProgress}%</span>
+                  </div>
+                  <div className="relative h-2 w-full overflow-hidden rounded-full bg-white/70 dark:bg-black/30">
+                    <div
+                      className="h-full rounded-full bg-[#D91E18] transition-all duration-200 relative overflow-hidden"
+                      style={{ width: `${Math.max(6, driveUploadProgress)}%` }}
+                    >
+                      <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/40 to-transparent animate-play-shimmer" />
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+
+            if (localApkUploaded) {
+              return (
+                <div className="w-full rounded-xl border border-emerald-300/80 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/30 px-3.5 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-300 inline-flex items-center gap-2 animate-stagger-in">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-play-check-pop shrink-0" />
+                  <span>
+                    APK saved to Google Drive · ready to publish.
+                  </span>
+                </div>
+              );
+            }
+
+            if (hasLocalApk) {
+              return (
+                <div className="w-full rounded-xl border border-sky-300/80 dark:border-sky-800/70 bg-sky-50 dark:bg-sky-950/30 px-3.5 py-2 text-xs font-medium text-sky-900 dark:text-sky-200 inline-flex items-center gap-2">
+                  <CloudUpload className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span>
+                    APK ready — clicking Save will automatically upload it to Google Drive first.
+                  </span>
+                </div>
+              );
+            }
+
+            if (isDriveOrHosted) {
+              return (
+                <div className="w-full rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/20 px-3.5 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-300 inline-flex items-center gap-2">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>
+                    {isGoogleDriveUrl(normalizedUrl) ? 'Google Drive' : 'Hosted'} APK URL ready ({normalizedUrl}).
+                  </span>
+                </div>
+              );
+            }
+
+            if (!normalizedUrl) {
+              return (
+                <div className="w-full rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 px-3.5 py-2 text-xs font-medium text-amber-900 dark:text-amber-200 inline-flex items-center gap-2">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>
+                    No APK uploaded to Google Drive or download URL set yet.
+                  </span>
+                </div>
+              );
+            }
+            return null;
+          })()}
+
+          {pendingDriveBlock && (
+            <div
+              role="alert"
+              className="w-full rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 space-y-2.5 animate-stagger-in"
+            >
+              <p className="text-xs font-medium text-amber-950 dark:text-amber-100 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <span>{pendingDriveBlock}</span>
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void performSave({ skipAutoUpload: true })}
+                  className="px-3.5 py-1.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors disabled:opacity-60"
+                >
+                  Save listing anyway (without upload)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingDriveBlock(null)}
+                  className="px-3 py-1.5 rounded-full border border-amber-400/70 text-xs font-medium text-amber-900 dark:text-amber-200"
+                >
+                  Keep editing
+                </button>
+              </div>
+            </div>
+          )}
+
           {error && (
             <div
               role="alert"
@@ -1788,19 +2188,31 @@ export function AdminAppForm({
                 uploadingBg ||
                 uploadingShot
               }
-              className="px-6 py-2.5 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-sm font-semibold transition-colors disabled:opacity-60"
+              className="px-6 py-2.5 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-sm font-semibold transition-all active:scale-[0.98] disabled:opacity-60 inline-flex items-center gap-2"
             >
-              {submitting
-                ? 'Saving...'
-                : status === 'published'
-                ? isPersistedEdit
-                  ? 'Update published APK'
-                  : 'Publish APK'
-                : status === 'pending_review'
-                ? 'Submit for approval'
-                : isPersistedEdit
-                ? 'Save APK listing'
-                : 'Save draft'}
+              {submitStage === 'uploading' ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Uploading to Google Drive… {driveUploadProgress}%
+                </>
+              ) : submitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Saving listing…
+                </>
+              ) : status === 'published' ? (
+                isPersistedEdit ? (
+                  'Update published APK'
+                ) : (
+                  'Publish APK'
+                )
+              ) : status === 'pending_review' ? (
+                'Submit for approval'
+              ) : isPersistedEdit ? (
+                'Save APK listing'
+              ) : (
+                'Save draft'
+              )}
             </button>
           </div>
         </div>

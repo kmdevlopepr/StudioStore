@@ -1,3 +1,5 @@
+import { auth } from '../firebase.ts';
+
 export function getReadableErrorMessage(
   error: unknown,
   fallback = 'Something went wrong. Please try again.'
@@ -86,15 +88,29 @@ export function getReadableErrorMessage(
     return 'This sign-in method is currently disabled in Firebase Console.';
   }
   if (
+    effectiveMessage.startsWith('Store denied write on ') ||
+    effectiveMessage.startsWith('Store rejected app fields ')
+  ) {
+    return effectiveMessage;
+  }
+  if (
     effectiveMessage.includes('Missing or insufficient permissions') ||
     effectiveMessage.includes('permission-denied')
   ) {
     if (emailVerified === false) {
       return `Your email address${authEmail ? ` (${authEmail})` : ''} is not verified yet. Open the verification link in your inbox, then click Refresh status (or sign out and back in) before publishing.`;
     }
+    const resolvedEmail = authEmail || auth?.currentUser?.email || '';
+    const errCode =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
     const pathHint = targetPath ? ` (${targetPath})` : '';
-    const accountHint = authEmail ? ` Signed in as ${authEmail}.` : '';
-    return `Permission denied by the store server${pathHint}.${accountHint} Make sure your account has Owner, Admin, or Approved Developer access and try Refresh status or sign out and back in.`;
+    const accountHint = resolvedEmail ? ` Signed in as ${resolvedEmail}.` : '';
+    const detailHint = !targetPath
+      ? ` [err=${effectiveMessage.slice(0, 140)}${errCode ? `, code=${errCode}` : ''}]`
+      : '';
+    return `Permission denied by the store server${pathHint}.${accountHint}${detailHint} Make sure your account has Owner, Admin, or Approved Developer access and try Refresh status or sign out and back in.`;
   }
   if (
     effectiveMessage.includes('offline') ||

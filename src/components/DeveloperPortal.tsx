@@ -23,14 +23,18 @@ import {
   type AppFormInput,
   type AppReport,
   type DeveloperProfile,
+  type StaffAccess,
   type StoreApp,
   type StoreUser,
 } from '../types.ts';
 import {
   auth,
+  connectGoogleDrive,
+  ensureSilentDriveToken,
   hasDriveAccessToken,
   reloadFirebaseUser,
   sendAccountVerificationEmail,
+  subscribeDriveConnection,
 } from '../firebase.ts';
 import {
   fetchDeveloperApps,
@@ -42,17 +46,18 @@ import {
 } from '../services/storeService.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
 import { normalizeApkDownloadUrl } from '../utils/downloadManager.ts';
-import { uploadApkToGoogleDrive } from '../utils/googleDriveHost.ts';
+import { uploadApkToGoogleDrive } from '../utils/googleDriveStorage.ts';
 import { validateAndScanApkFile } from '../utils/apkValidator.ts';
 import { getApkFileAccept } from '../utils/mobileFilePicker.ts';
 import { formatBytes } from '../utils/sqlExport.ts';
-import { AdminAppForm } from './AdminAppForm.tsx';
+import { AdminAppForm, type AppSaveStorageMeta } from './AdminAppForm.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
 import { FilePickerButton } from './FilePickerButton.tsx';
 
 interface DeveloperPortalProps {
   user: StoreUser;
   profile: DeveloperProfile | null;
+  staffAccess?: StaffAccess;
   onRefreshProfile: () => Promise<void>;
   onRefreshAuth?: () => Promise<void>;
   onRefreshStore: () => Promise<void>;
@@ -63,6 +68,7 @@ interface DeveloperPortalProps {
 export function DeveloperPortal({
   user,
   profile,
+  staffAccess,
   onRefreshProfile,
   onRefreshAuth,
   onRefreshStore,
@@ -97,16 +103,29 @@ export function DeveloperPortal({
   const [relFileSize, setRelFileSize] = useState('');
   const [relFileSizeBytes, setRelFileSizeBytes] = useState(0);
   const [relSha256, setRelSha256] = useState('');
-  const [relUploadingDrive, setRelUploadingDrive] = useState(false);
-  const [relDriveProgress, setRelDriveProgress] = useState(0);
+  const [relUploadingHost, setRelUploadingHost] = useState(false);
+  const [relHostProgress, setRelHostProgress] = useState(0);
   const [relSaving, setRelSaving] = useState(false);
   const [relError, setRelError] = useState('');
+  const [driveConnected, setDriveConnected] = useState(() => hasDriveAccessToken());
+  const [connectingDrive, setConnectingDrive] = useState(false);
 
   const isOwner = user.isOwner || (user.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
-  const isApproved = profile?.status === 'approved' || isOwner;
+  const isStaffMember = Boolean(isOwner || staffAccess?.isStaff);
+  const isApproved =
+    profile?.status === 'approved' || Boolean(staffAccess?.isDeveloper) || isStaffMember;
   const cloudConnected = hasCloudAuthSession();
   const [sendingVerification, setSendingVerification] = useState(false);
   const [reloadingUser, setReloadingUser] = useState(false);
+
+  useEffect(() => {
+    if (!hasDriveAccessToken()) {
+      void ensureSilentDriveToken().catch(() => {});
+    }
+    return subscribeDriveConnection((connected) => {
+      setDriveConnected(connected);
+    });
+  }, []);
 
   const handleSendVerification = async () => {
     setSendingVerification(true);
@@ -193,21 +212,30 @@ export function DeveloperPortal({
     }
   };
 
-  const handleSaveDevApp = async (input: AppFormInput, isEditing: boolean) => {
-    await saveApp(input, user, isEditing, { isStaffWrite: isOwner });
+  const handleSaveDevApp = async (
+    input: AppFormInput,
+    isEditing: boolean,
+    storageMeta?: AppSaveStorageMeta
+  ) => {
+    await saveApp(input, user, isEditing, { isStaffWrite: isStaffMember });
     await loadWorkspace();
     await onRefreshStore();
     setCreatingNew(false);
     setEditingApp(null);
+    const storageSuffix = storageMeta?.uploadedToDrive
+      ? ' (uploaded to Google Drive)'
+      : storageMeta?.storageState === 'missing'
+      ? ' — no APK uploaded yet'
+      : '';
     onNotify(
-      input.status === 'published'
-        ? `${input.title} published live to the store!`
+      (input.status === 'published'
+        ? `${input.title} published live to the store`
         : input.status === 'pending_review'
-        ? `${input.title} submitted for admin approval.`
+        ? `${input.title} submitted for admin approval`
         : input.status === 'unpublished'
-        ? `${input.title} unpublished from the store.`
-        : `${input.title} saved as draft.`,
-      'success'
+        ? `${input.title} unpublished from the store`
+        : `${input.title} saved as draft`) + storageSuffix + '.',
+      storageMeta?.storageState === 'missing' ? 'info' : 'success'
     );
   };
 
@@ -230,7 +258,7 @@ export function DeveloperPortal({
           sha256: relSha256 || releaseApp.sha256,
         },
         user,
-        { isStaffWrite: isOwner }
+        { isStaffWrite: isStaffMember }
       );
       setReleaseApp(null);
       await loadWorkspace();
@@ -588,7 +616,7 @@ export function DeveloperPortal({
                       setRelFileSize(app.fileSize);
                       setRelFileSizeBytes(app.fileSizeBytes);
                       setRelSha256('');
-                      setRelDriveProgress(0);
+                      setRelHostProgress(0);
                       setRelError('');
                     }}
                     className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:bg-white/10 dark:text-white"
@@ -676,69 +704,72 @@ export function DeveloperPortal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
-                Upload APK to Google Drive (optional)
-              </label>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400">
+                  Upload APK to Google Drive (15 GB free)
+                </label>
+                {!driveConnected && (
+                  <button
+                    type="button"
+                    disabled={connectingDrive || relUploadingHost}
+                    onClick={async () => {
+                      setRelError('');
+                      setConnectingDrive(true);
+                      try {
+                        await connectGoogleDrive();
+                      } catch (err) {
+                        setRelError(
+                          getReadableErrorMessage(err, 'Could not connect Google Drive.')
+                        );
+                      } finally {
+                        setConnectingDrive(false);
+                      }
+                    }}
+                    className="text-[11px] font-semibold text-[#D91E18] hover:underline disabled:opacity-50"
+                  >
+                    {connectingDrive ? 'Connecting…' : 'Connect Google Drive'}
+                  </button>
+                )}
+              </div>
               <FilePickerButton
                 accept={getApkFileAccept()}
-                disabled={relUploadingDrive}
+                disabled={relUploadingHost}
                 onFileSelect={async (file) => {
                   if (!releaseApp) return;
                   setRelError('');
-                  setRelUploadingDrive(true);
-                  setRelDriveProgress(0);
+                  setRelUploadingHost(true);
+                  setRelHostProgress(0);
                   try {
-                    const needsAuth = !hasDriveAccessToken();
-                    if (needsAuth) {
-                      // Start Drive upload first so OAuth popup is not delayed behind SHA-256 hashing.
-                      const [uploaded, scan] = await Promise.all([
-                        uploadApkToGoogleDrive(file, {
-                          appId: releaseApp.id,
-                          onProgress: (pct) => setRelDriveProgress(pct),
-                        }),
-                        validateAndScanApkFile(file, {
-                          expectedPackageName: releaseApp.packageName,
-                          previousSha256: releaseApp.sha256,
-                          previousVersion: releaseApp.currentVersion,
-                        }).catch(() => null),
-                      ]);
-                      setRelUrl(uploaded.downloadUrl);
-                      setRelFileName(uploaded.fileName);
-                      setRelFileSize(formatBytes(uploaded.sizeBytes));
-                      setRelFileSizeBytes(Math.floor(uploaded.sizeBytes));
-                      if (scan?.sha256) setRelSha256(scan.sha256);
-                      onNotify(`Uploaded ${uploaded.fileName} to Google Drive.`, 'success');
-                    } else {
-                      const scan = await validateAndScanApkFile(file, {
-                        expectedPackageName: releaseApp.packageName,
-                        previousSha256: releaseApp.sha256,
-                        previousVersion: releaseApp.currentVersion,
-                      });
-                      const uploaded = await uploadApkToGoogleDrive(file, {
-                        appId: releaseApp.id,
-                        onProgress: (pct) => setRelDriveProgress(pct),
-                      });
-                      setRelUrl(uploaded.downloadUrl);
-                      setRelFileName(uploaded.fileName);
-                      setRelFileSize(formatBytes(uploaded.sizeBytes));
-                      setRelFileSizeBytes(Math.floor(uploaded.sizeBytes));
-                      setRelSha256(scan.sha256);
-                      onNotify(`Uploaded ${uploaded.fileName} to Google Drive.`, 'success');
-                    }
+                    const scan = await validateAndScanApkFile(file, {
+                      expectedPackageName: releaseApp.packageName,
+                      previousSha256: releaseApp.sha256,
+                      previousVersion: releaseApp.currentVersion,
+                    }).catch(() => null);
+                    const uploaded = await uploadApkToGoogleDrive(file, {
+                      appId: releaseApp.id,
+                      interactiveAuth: true,
+                      onProgress: (pct) => setRelHostProgress(pct),
+                    });
+                    setRelUrl(uploaded.downloadUrl);
+                    setRelFileName(uploaded.fileName);
+                    setRelFileSize(formatBytes(uploaded.sizeBytes));
+                    setRelFileSizeBytes(Math.floor(uploaded.sizeBytes));
+                    if (scan?.sha256) setRelSha256(scan.sha256);
+                    onNotify(`Uploaded ${uploaded.fileName} to Google Drive.`, 'success');
                   } catch (err) {
                     setRelError(
                       getReadableErrorMessage(err, 'Could not upload APK to Google Drive.')
                     );
                   } finally {
-                    setRelUploadingDrive(false);
+                    setRelUploadingHost(false);
                   }
                 }}
                 className="w-full flex items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 dark:border-white/20 px-3 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer hover:border-[#D91E18] disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {relUploadingDrive ? (
+                {relUploadingHost ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin text-[#D91E18]" />
-                    <span>Uploading APK to Google Drive… {relDriveProgress}%</span>
+                    <span>Uploading APK… {relHostProgress}%</span>
                   </>
                 ) : (
                   <>
@@ -747,15 +778,30 @@ export function DeveloperPortal({
                   </>
                 )}
               </FilePickerButton>
+              {relUploadingHost && (
+                <div className="mt-2 space-y-1 animate-stagger-in">
+                  <div className="relative h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800">
+                    <div
+                      className="h-full rounded-full bg-[#D91E18] transition-all duration-200 relative overflow-hidden"
+                      style={{ width: `${Math.max(6, relHostProgress)}%` }}
+                    >
+                      <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/40 to-transparent animate-play-shimmer" />
+                    </div>
+                  </div>
+                  <p className="text-[11px] font-mono text-slate-500 dark:text-zinc-400">
+                    Uploading APK to Google Drive… {relHostProgress}%
+                  </p>
+                </div>
+              )}
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
-                Download URL (Google Drive / HTTPS)
+                Direct Download URL (App Stream / HTTPS)
               </label>
               <input
                 value={relUrl}
                 onChange={(e) => setRelUrl(e.target.value)}
-                placeholder="https://drive.google.com/file/d/.../view or https://..."
+                placeholder="/api/drive/download/... or https://..."
                 className="h-10 w-full rounded-xl border border-slate-300 bg-transparent px-3 font-mono text-xs text-slate-900 dark:border-white/20 dark:text-white"
               />
             </div>
@@ -780,7 +826,7 @@ export function DeveloperPortal({
               </button>
               <button
                 type="submit"
-                disabled={relSaving || relUploadingDrive}
+                disabled={relSaving || relUploadingHost}
                 className="h-10 rounded-full bg-[#D91E18] px-5 text-sm font-semibold text-white hover:bg-[#B81D18] disabled:opacity-60"
               >
                 {relSaving ? 'Saving…' : 'Push release'}

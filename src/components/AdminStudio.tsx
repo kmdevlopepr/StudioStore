@@ -6,11 +6,14 @@ import {
   CheckCircle2,
   CloudUpload,
   Code2,
+  Copy,
   Database,
   Eye,
   EyeOff,
+  ExternalLink,
   Flag,
   FolderPlus,
+  HardDrive,
   LayoutGrid,
   Loader2,
   Lock,
@@ -29,8 +32,11 @@ import {
 } from 'lucide-react';
 import {
   auth,
+  connectGoogleDrive,
+  hasDriveAccessToken,
   reloadFirebaseUser,
   sendAccountVerificationEmail,
+  subscribeDriveConnection,
 } from '../firebase.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
 import {
@@ -69,10 +75,25 @@ import {
 } from '../services/storeService.ts';
 import { formatBytes } from '../utils/sqlExport.ts';
 import { normalizeApkDownloadUrl } from '../utils/downloadManager.ts';
-import { extractGoogleDriveFileId, uploadApkToGoogleDrive } from '../utils/googleDriveHost.ts';
+import {
+  authorizeAllDriveApkFiles,
+  authorizeDriveFileForAllUsers,
+  buildAppDirectDownloadUrl,
+  deleteDriveApkFile,
+  extractGoogleDriveFileId,
+  fetchGoogleDriveStorageStatus,
+  findMatchingDriveFile,
+  formatDriveSize,
+  isGoogleDriveUrl,
+  isHostedStoreUrl,
+  listDriveApkFiles,
+  uploadApkToGoogleDrive,
+  type DriveApkFile,
+  type DriveStorageStatus,
+} from '../utils/googleDriveStorage.ts';
 import { validateAndScanApkFile, type ApkScanReport } from '../utils/apkValidator.ts';
 import { getApkFileAccept } from '../utils/mobileFilePicker.ts';
-import { AdminAppForm } from './AdminAppForm.tsx';
+import { AdminAppForm, type AppSaveStorageMeta } from './AdminAppForm.tsx';
 import { AdminAnalyticsPanel } from './AdminAnalyticsPanel.tsx';
 import { GitHubSqlExportPanel } from './GitHubSqlExportPanel.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
@@ -134,17 +155,141 @@ export function AdminStudio({
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState<'all' | 'apps' | 'tools' | 'games'>('all');
   const [deleteTargetApp, setDeleteTargetApp] = useState<StoreApp | null>(null);
+  const [deleteLinkedDriveFile, setDeleteLinkedDriveFile] = useState(false);
   const [deletingApp, setDeletingApp] = useState(false);
   const [deletingDrafts, setDeletingDrafts] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [unsyncedLocalApps, setUnsyncedLocalApps] = useState<StoreApp[]>([]);
   const [syncingLocal, setSyncingLocal] = useState(false);
+  const [syncError, setSyncError] = useState('');
+  const [driveConnected, setDriveConnected] = useState(() => hasDriveAccessToken());
+  const [connectingDrive, setConnectingDrive] = useState(false);
+  const [driveStatus, setDriveStatus] = useState<DriveStorageStatus | null>(null);
+  const [driveFiles, setDriveFiles] = useState<DriveApkFile[] | null>(null);
+  const [showDriveFiles, setShowDriveFiles] = useState(false);
+  const [checkingDrive, setCheckingDrive] = useState(false);
+  const [driveCheckError, setDriveCheckError] = useState('');
+  const [deleteDriveTarget, setDeleteDriveTarget] = useState<DriveApkFile | null>(null);
+  const [deletingDriveFile, setDeletingDriveFile] = useState(false);
+  const [authorizingDriveId, setAuthorizingDriveId] = useState<string | null>(null);
+  const [authorizingAllDrive, setAuthorizingAllDrive] = useState(false);
+  const [lastSaveBanner, setLastSaveBanner] = useState<{
+    title: string;
+    message: string;
+    tone: 'success' | 'warning' | 'info';
+  } | null>(null);
 
   const cloudConnected = hasCloudAuthSession();
   const cloudEmail = getCloudAuthEmail();
   const unverifiedFirebaseEmail = Boolean(auth?.currentUser && !auth.currentUser.emailVerified);
   const [sendingVerification, setSendingVerification] = useState(false);
   const [reloadingAuth, setReloadingAuth] = useState(false);
+
+  useEffect(() => {
+    return subscribeDriveConnection((connected) => {
+      setDriveConnected(connected);
+    });
+  }, []);
+
+  const handleConnectDrive = async () => {
+    setDriveCheckError('');
+    setConnectingDrive(true);
+    try {
+      await connectGoogleDrive();
+      const [status, files] = await Promise.all([
+        fetchGoogleDriveStorageStatus({ interactive: false }),
+        listDriveApkFiles({ interactive: false }),
+      ]);
+      setDriveStatus(status);
+      setDriveFiles(files);
+      setShowDriveFiles(true);
+      onNotify(
+        `Google Drive connected (${files.length} APK ${files.length === 1 ? 'file' : 'files'} in StudioStore APKs).`
+      );
+    } catch (err) {
+      setDriveCheckError(getReadableErrorMessage(err, 'Could not connect Google Drive.'));
+    } finally {
+      setConnectingDrive(false);
+    }
+  };
+
+  const handleVerifyDriveFiles = async () => {
+    setCheckingDrive(true);
+    setDriveCheckError('');
+    try {
+      const [status, files] = await Promise.all([
+        fetchGoogleDriveStorageStatus({ interactive: !driveConnected }),
+        listDriveApkFiles({ interactive: false }),
+      ]);
+      setDriveStatus(status);
+      setDriveFiles(files);
+      setShowDriveFiles(true);
+      onNotify(
+        `Google Drive synced: ${files.length} APK ${files.length === 1 ? 'file' : 'files'} · ${formatDriveSize(
+          status.quotaFreeBytes
+        )} free.`
+      );
+    } catch (err) {
+      setDriveCheckError(getReadableErrorMessage(err, 'Could not sync Google Drive storage.'));
+    } finally {
+      setCheckingDrive(false);
+    }
+  };
+
+  const handleAuthorizeSingleDriveFile = async (file: DriveApkFile) => {
+    setDriveCheckError('');
+    setAuthorizingDriveId(file.id);
+    try {
+      await authorizeDriveFileForAllUsers(file.id, { interactiveAuth: true });
+      setDriveFiles((prev) =>
+        prev ? prev.map((f) => (f.id === file.id ? { ...f, isPublic: true } : f)) : prev
+      );
+      onNotify(`Authorized ${file.name} for direct download by all users.`);
+    } catch (err) {
+      setDriveCheckError(
+        getReadableErrorMessage(err, `Could not authorize ${file.name} for public download.`)
+      );
+    } finally {
+      setAuthorizingDriveId(null);
+    }
+  };
+
+  const handleAuthorizeAllDriveFiles = async () => {
+    setDriveCheckError('');
+    setAuthorizingAllDrive(true);
+    try {
+      const res = await authorizeAllDriveApkFiles();
+      const refreshed = await listDriveApkFiles({ interactive: false });
+      setDriveFiles(refreshed);
+      onNotify(
+        res.authorizedCount > 0
+          ? `Authorized ${res.authorizedCount} APK file(s) for direct download by all users.`
+          : `All ${res.total} APK file(s) are already authorized for public download.`
+      );
+    } catch (err) {
+      setDriveCheckError(
+        getReadableErrorMessage(err, 'Could not authorize Google Drive files for public download.')
+      );
+    } finally {
+      setAuthorizingAllDrive(false);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    fetchGoogleDriveStorageStatus({ interactive: false })
+      .then((status) => {
+        if (!active) return;
+        setDriveStatus(status.connected ? status : null);
+        if (!status.connected) setDriveFiles(null);
+      })
+      .catch(() => {
+        if (active) setDriveStatus(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [driveConnected]);
 
   const handleResendVerification = async () => {
     setSendingVerification(true);
@@ -207,9 +352,9 @@ export function AdminStudio({
   const [relScanning, setRelScanning] = useState(false);
   const [relScanReport, setRelScanReport] = useState<ApkScanReport | null>(null);
   const [relFile, setRelFile] = useState<File | null>(null);
-  const [relUploadingDrive, setRelUploadingDrive] = useState(false);
-  const [relDriveProgress, setRelDriveProgress] = useState(0);
-  const [relDriveInfo, setRelDriveInfo] = useState('');
+  const [relUploadingHost, setRelUploadingHost] = useState(false);
+  const [relHostProgress, setRelHostProgress] = useState(0);
+  const [relHostInfo, setRelHostInfo] = useState('');
 
   useEffect(() => {
     if (initialEditApp) {
@@ -281,25 +426,58 @@ export function AdminStudio({
     setRelError('');
     setRelScanReport(null);
     setRelFile(null);
-    setRelUploadingDrive(false);
-    setRelDriveProgress(0);
-    setRelDriveInfo('');
+    setRelUploadingHost(false);
+    setRelHostProgress(0);
+    setRelHostInfo('');
   };
 
   if (!staffAccess.isStaff) {
     return null;
   }
 
-  const handleSaveApp = async (input: AppFormInput, isEditing: boolean) => {
+  const handleSaveApp = async (
+    input: AppFormInput,
+    isEditing: boolean,
+    storageMeta?: AppSaveStorageMeta
+  ) => {
     await saveApp(input, user, isEditing);
     await onRefresh();
     setEditingApp(null);
     setTab('catalog');
-    onNotify(
-      isEditing
-        ? `Saved changes to ${input.title}.`
-        : `Published ${input.title} v${input.currentVersion}.`
-    );
+
+    const actionWord = isEditing
+      ? `Saved ${input.title} to the catalog`
+      : `Published ${input.title} v${input.currentVersion} to the catalog`;
+
+    if (storageMeta?.uploadedToDrive) {
+      setLastSaveBanner({
+        title: `${actionWord} & saved to Google Drive`,
+        message: `APK uploaded to your StudioStore APKs folder in Google Drive (${input.downloadUrl || 'drive.google.com'}).`,
+        tone: 'success',
+      });
+      onNotify(`${actionWord} & uploaded to Google Drive.`);
+    } else if (storageMeta?.storageState === 'drive_url') {
+      setLastSaveBanner({
+        title: `${actionWord} (Google Drive link set)`,
+        message: `Google Drive download link is saved and ready for users.`,
+        tone: 'info',
+      });
+      onNotify(`${actionWord} with Google Drive APK link.`);
+    } else if (storageMeta?.storageState === 'external_url') {
+      setLastSaveBanner({
+        title: `${actionWord} (external HTTPS URL)`,
+        message: `Listing saved with an external download URL.`,
+        tone: 'info',
+      });
+      onNotify(`${actionWord} (using external HTTPS URL).`);
+    } else {
+      setLastSaveBanner({
+        title: `${actionWord} — no APK uploaded yet`,
+        message: 'Edit the app and pick an .apk to upload it to your free 15 GB Google Drive storage.',
+        tone: 'warning',
+      });
+      onNotify(`${actionWord} — no APK uploaded yet.`);
+    }
   };
 
   const handleDeleteDrafts = async () => {
@@ -326,6 +504,7 @@ export function AdminStudio({
       return;
     }
     setSyncingLocal(true);
+    setSyncError('');
     try {
       const targetIds = unsyncedLocalApps.map((a) => a.id);
       const res = await syncLocalAppsToCloud(user, targetIds);
@@ -334,7 +513,9 @@ export function AdminStudio({
         `Synced ${res.syncedApps} app(s)${res.syncedConfig ? ' and storefront settings' : ''} to the live store.`
       );
     } catch (err) {
-      onNotify(getReadableErrorMessage(err, 'Could not sync local apps to the live store.'));
+      const readable = getReadableErrorMessage(err, 'Could not sync local apps to the live store.');
+      setSyncError(readable);
+      onNotify(readable);
     } finally {
       setSyncingLocal(false);
     }
@@ -343,6 +524,7 @@ export function AdminStudio({
   const handleDiscardLocalApps = async () => {
     if (unsyncedLocalApps.length === 0) return;
     setSyncingLocal(true);
+    setSyncError('');
     try {
       await discardLocalOnlyApps(unsyncedLocalApps.map((a) => a.id));
       await onRefresh();
@@ -373,10 +555,22 @@ export function AdminStudio({
     setDeletingApp(true);
     setDeleteError('');
     try {
+      const linkedDriveId = deleteLinkedDriveFile
+        ? extractGoogleDriveFileId(app.downloadUrl || '')
+        : null;
+      if (linkedDriveId) {
+        await deleteDriveApkFile(linkedDriveId);
+        setDriveFiles((prev) => (prev ? prev.filter((f) => f.id !== linkedDriveId) : prev));
+      }
       await deleteStoreApp(app.id);
       setDeleteTargetApp(null);
+      setDeleteLinkedDriveFile(false);
       await onRefresh();
-      onNotify(`Deleted ${app.title} and all release records.`);
+      onNotify(
+        linkedDriveId
+          ? `Deleted ${app.title} and removed its APK from Google Drive.`
+          : `Deleted ${app.title} and all release records.`
+      );
     } catch (err) {
       setDeleteError(getReadableErrorMessage(err, 'Could not delete app.'));
     } finally {
@@ -384,9 +578,26 @@ export function AdminStudio({
     }
   };
 
+  const handleConfirmDeleteDriveFile = async (file: DriveApkFile) => {
+    setDeletingDriveFile(true);
+    setDriveCheckError('');
+    try {
+      await deleteDriveApkFile(file.id);
+      setDriveFiles((prev) => (prev ? prev.filter((f) => f.id !== file.id) : prev));
+      setDeleteDriveTarget(null);
+      onNotify(`Deleted ${file.name} from Google Drive.`);
+    } catch (err) {
+      setDriveCheckError(
+        getReadableErrorMessage(err, 'Could not delete APK file from Google Drive.')
+      );
+    } finally {
+      setDeletingDriveFile(false);
+    }
+  };
+
   const handleReleaseFile = async (file: File) => {
     setRelError('');
-    setRelDriveInfo('');
+    setRelHostInfo('');
     setRelScanReport(null);
     setRelFile(file);
     setRelFileName(file.name);
@@ -408,26 +619,29 @@ export function AdminStudio({
     }
   };
 
-  const handleUploadReleaseToDrive = async () => {
+  const handleUploadReleaseToHost = async () => {
     if (!relFile || !releaseApp) return;
     setRelError('');
-    setRelDriveInfo('');
-    setRelUploadingDrive(true);
-    setRelDriveProgress(0);
+    setRelHostInfo('');
+    setRelUploadingHost(true);
+    setRelHostProgress(0);
     try {
       const uploaded = await uploadApkToGoogleDrive(relFile, {
         appId: releaseApp.id,
-        onProgress: (pct) => setRelDriveProgress(pct),
+        interactiveAuth: true,
+        onProgress: (pct) => setRelHostProgress(pct),
       });
       setRelDownloadUrl(uploaded.downloadUrl);
       setRelFileName(uploaded.fileName);
       setRelFileSize(formatBytes(uploaded.sizeBytes));
       setRelFileSizeBytes(Math.floor(uploaded.sizeBytes));
-      setRelDriveInfo('Uploaded to Google Drive — public download ready for all users.');
+      setRelHostInfo(
+        `Uploaded to Google Drive (${uploaded.downloadUrl}) and authorized automatically for direct downloads.`
+      );
     } catch (err) {
       setRelError(getReadableErrorMessage(err, 'Could not upload release APK to Google Drive.'));
     } finally {
-      setRelUploadingDrive(false);
+      setRelUploadingHost(false);
     }
   };
 
@@ -634,13 +848,13 @@ export function AdminStudio({
                     }
                     setTab(item.id);
                   }}
-                  className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-full text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-full text-sm font-medium whitespace-nowrap shrink-0 transition-all active:scale-[0.98] ${
                     active
-                      ? 'bg-[#D91E18] text-white'
+                      ? 'bg-[#D91E18] text-white shadow-sm animate-nav-pill'
                       : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
+                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'animate-icon-pop' : ''}`} />
                   {item.label}
                 </button>
               );
@@ -673,7 +887,7 @@ export function AdminStudio({
         {/* Main Content Viewport */}
         <div className="lg:col-span-9 xl:col-span-10 min-w-0">
           {tab === 'catalog' && (
-            <div className="space-y-6">
+            <div key="admin-catalog" className="space-y-6 animate-page-enter">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h2 className="font-display text-2xl font-bold text-[#111318] dark:text-white">
@@ -770,33 +984,40 @@ export function AdminStudio({
                   </div>
                 )
               ) : unsyncedLocalApps.length > 0 ? (
-                <div className="rounded-2xl border border-emerald-300/80 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-emerald-950 dark:text-emerald-100">
-                      {unsyncedLocalApps.length} local-only app{unsyncedLocalApps.length === 1 ? '' : 's'} ready to publish live
-                    </p>
-                    <p className="text-xs text-emerald-900/80 dark:text-emerald-200/80 mt-0.5 truncate">
-                      {unsyncedLocalApps.map((a) => a.title).join(', ')}
-                    </p>
+                <div className="space-y-2.5">
+                  <div className="rounded-2xl border border-emerald-300/80 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-emerald-950 dark:text-emerald-100">
+                        {unsyncedLocalApps.length} local-only app{unsyncedLocalApps.length === 1 ? '' : 's'} ready to publish live
+                      </p>
+                      <p className="text-xs text-emerald-900/80 dark:text-emerald-200/80 mt-0.5 truncate">
+                        {unsyncedLocalApps.map((a) => a.title).join(', ')}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={syncingLocal}
+                        onClick={handleSyncLocalToCloud}
+                        className="px-4 py-2 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-xs font-semibold transition-colors disabled:opacity-60"
+                      >
+                        {syncingLocal ? 'Syncing…' : 'Sync to Live Store'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={syncingLocal}
+                        onClick={handleDiscardLocalApps}
+                        className="px-3.5 py-2 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#191D25] text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors disabled:opacity-60"
+                      >
+                        Discard local copies
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={syncingLocal}
-                      onClick={handleSyncLocalToCloud}
-                      className="px-4 py-2 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-xs font-semibold transition-colors disabled:opacity-60"
-                    >
-                      {syncingLocal ? 'Syncing…' : 'Sync to Live Store'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={syncingLocal}
-                      onClick={handleDiscardLocalApps}
-                      className="px-3.5 py-2 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#191D25] text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors disabled:opacity-60"
-                    >
-                      Discard local copies
-                    </button>
-                  </div>
+                  {syncError && (
+                    <div className="rounded-2xl border border-red-300/80 dark:border-red-900/70 bg-red-50 dark:bg-red-950/35 px-4 py-3 text-xs text-red-700 dark:text-red-300 break-words select-text">
+                      {syncError}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/20 px-4 py-2.5 flex items-center gap-2 text-xs font-medium text-emerald-800 dark:text-emerald-300">
@@ -806,6 +1027,208 @@ export function AdminStudio({
                   </span>
                 </div>
               )}
+
+              {lastSaveBanner && (
+                <div
+                  role="status"
+                  className={`rounded-2xl border px-4 py-3 flex items-start justify-between gap-3 animate-stagger-in ${
+                    lastSaveBanner.tone === 'success'
+                      ? 'border-emerald-300/80 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/35 text-emerald-950 dark:text-emerald-100'
+                      : lastSaveBanner.tone === 'warning'
+                      ? 'border-amber-300/80 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/35 text-amber-950 dark:text-amber-100'
+                      : 'border-sky-300/80 dark:border-sky-800/70 bg-sky-50 dark:bg-sky-950/35 text-sky-950 dark:text-sky-100'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {lastSaveBanner.tone === 'success' ? (
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5 animate-play-check-pop" />
+                    ) : lastSaveBanner.tone === 'warning' ? (
+                      <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <CloudUpload className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold">{lastSaveBanner.title}</p>
+                      <p className="text-xs opacity-90 mt-0.5">{lastSaveBanner.message}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLastSaveBanner(null)}
+                    aria-label="Dismiss save status"
+                    className="p-1 rounded-full hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-[#F7F8FA] dark:bg-[#15181F] px-4 py-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <HardDrive className="w-4 h-4 shrink-0 mt-0.5 text-[#D91E18]" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                        Google Drive Storage (15 GB Free){' '}
+                        <span
+                          className={`ml-1.5 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            driveConnected
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {driveConnected ? 'Connected' : 'Not connected'}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-slate-600 dark:text-zinc-400 mt-0.5">
+                        {driveConnected && driveStatus
+                          ? `${driveStatus.userEmail || 'Google Drive'} · ${formatDriveSize(
+                              driveStatus.quotaUsageBytes
+                            )} used of ${formatDriveSize(driveStatus.quotaLimitBytes)} (${formatDriveSize(
+                              driveStatus.quotaFreeBytes
+                            )} free)${
+                              driveFiles ? ` · ${driveFiles.length} APK(s) in StudioStore APKs` : ''
+                            }`
+                          : 'Connect Google Drive to upload APKs directly to your free 15 GB Google Drive folder (StudioStore APKs).'}
+                      </p>
+                      {driveCheckError && (
+                        <p className="text-[11px] font-medium text-red-600 dark:text-red-400 mt-1">
+                          {driveCheckError}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {!driveConnected ? (
+                      <button
+                        type="button"
+                        disabled={connectingDrive}
+                        onClick={handleConnectDrive}
+                        className="min-h-[34px] px-3.5 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#1E232D] text-xs font-semibold text-slate-900 dark:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors inline-flex items-center gap-2 disabled:opacity-60"
+                      >
+                        <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                          <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                          <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                          <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
+                          <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
+                        </svg>
+                        {connectingDrive ? 'Connecting…' : 'Connect Google Drive'}
+                      </button>
+                    ) : (
+                      <>
+                        {driveFiles && driveFiles.some((f) => !f.isPublic) && (
+                          <button
+                            type="button"
+                            disabled={authorizingAllDrive}
+                            onClick={handleAuthorizeAllDriveFiles}
+                            className="min-h-[34px] px-3.5 rounded-full bg-[#D91E18] hover:bg-[#B81D18] text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5 disabled:opacity-60"
+                          >
+                            {authorizingAllDrive ? 'Authorizing…' : 'Authorize all for users'}
+                          </button>
+                        )}
+                        {driveFiles && (
+                          <button
+                            type="button"
+                            onClick={() => setShowDriveFiles((v) => !v)}
+                            className="min-h-[34px] px-3 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#1E232D] text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+                          >
+                            {showDriveFiles ? 'Hide Drive files' : `View Drive files (${driveFiles.length})`}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={checkingDrive}
+                          onClick={handleVerifyDriveFiles}
+                          className="min-h-[34px] px-3.5 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#1E232D] text-xs font-semibold text-slate-800 dark:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors inline-flex items-center gap-1.5 disabled:opacity-60"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${checkingDrive ? 'animate-spin' : ''}`} />
+                          {checkingDrive ? 'Syncing…' : 'Sync Drive files'}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {showDriveFiles && driveFiles && (
+                  <div className="pt-2 border-t border-slate-200/80 dark:border-zinc-800 space-y-1.5">
+                    {driveFiles.length === 0 ? (
+                      <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                        No APK files uploaded to StudioStore APKs yet.
+                      </p>
+                    ) : (
+                      driveFiles.map((file) => (
+                        <div
+                          key={file.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white dark:bg-[#191D25] border border-slate-200/70 dark:border-zinc-800 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="font-mono font-medium text-slate-900 dark:text-zinc-100 truncate">
+                                {file.name}
+                              </p>
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                  file.isPublic
+                                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                }`}
+                              >
+                                {file.isPublic ? 'Direct · All users' : 'Private · Needs authorization'}
+                              </span>
+                            </div>
+                            <p className="text-[10.5px] text-slate-500 dark:text-zinc-400">
+                              {formatDriveSize(file.sizeBytes)}
+                              {file.appId ? ` · app: ${file.appId}` : ''}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {!file.isPublic && (
+                              <button
+                                type="button"
+                                disabled={authorizingDriveId === file.id || authorizingAllDrive}
+                                onClick={() => handleAuthorizeSingleDriveFile(file)}
+                                className="px-2.5 py-1 rounded-full bg-[#D91E18] hover:bg-[#B81D18] text-white text-[10.5px] font-semibold disabled:opacity-60"
+                              >
+                                {authorizingDriveId === file.id ? 'Authorizing…' : 'Authorize for all users'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const directUrl = buildAppDirectDownloadUrl(file.id, file.name);
+                                navigator.clipboard?.writeText(directUrl).then(() => {
+                                  onNotify(`Copied direct app download URL for ${file.name}.`);
+                                }).catch(() => {});
+                              }}
+                              title="Copy direct app download URL"
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                            <a
+                              href={file.viewUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title="Open in Google Drive"
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteDriveTarget(file)}
+                              title={`Delete ${file.name} from Google Drive`}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-[#D91E18] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/15"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
 
               <div className="flex flex-wrap items-center gap-3">
                 <input
@@ -842,6 +1265,7 @@ export function AdminStudio({
                         <th className="py-3 px-4">Category</th>
                         <th className="py-3 px-4">Version</th>
                         <th className="py-3 px-4">Size</th>
+                        <th className="py-3 px-4">Hosting</th>
                         <th className="py-3 px-4">Status</th>
                         <th className="py-3 px-4 text-right">Downloads</th>
                         <th className="py-3 px-4 text-right">Actions</th>
@@ -850,15 +1274,22 @@ export function AdminStudio({
                     <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
                       {filteredApps.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="py-12 px-4 text-center text-sm text-slate-500 dark:text-zinc-400">
+                          <td colSpan={8} className="py-12 px-4 text-center text-sm text-slate-500 dark:text-zinc-400">
                             No items match your search.
                           </td>
                         </tr>
                       ) : (
-                        filteredApps.map((app) => (
+                        filteredApps.map((app, rowIdx) => {
+                          const matchedDrive = driveFiles
+                            ? findMatchingDriveFile(app, driveFiles)
+                            : null;
+                          const urlTrimmed = (app.downloadUrl || '').trim();
+                          const isDriveLink = isGoogleDriveUrl(urlTrimmed);
+                          return (
                           <tr
                             key={app.id}
-                            className="hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors"
+                            className="hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors animate-stagger-in"
+                            style={{ animationDelay: `${Math.min(rowIdx, 10) * 28}ms` }}
                           >
                             <td className="py-3 px-4 font-medium text-slate-900 dark:text-zinc-100 whitespace-nowrap">
                               <div className="flex items-center gap-3">
@@ -894,6 +1325,49 @@ export function AdminStudio({
                             </td>
                             <td className="py-3 px-4 font-mono tabular-nums text-slate-600 dark:text-zinc-400 whitespace-nowrap">
                               {app.fileSize}
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              {matchedDrive ? (
+                                <span
+                                  title={`Verified in Google Drive: ${matchedDrive.name}`}
+                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                                >
+                                  <CheckCircle2 className="w-3 h-3 animate-play-check-pop" />
+                                  Google Drive
+                                </span>
+                              ) : isDriveLink ? (
+                                <span
+                                  title={urlTrimmed}
+                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                                >
+                                  <CheckCircle2 className="w-3 h-3 animate-play-check-pop" />
+                                  Google Drive
+                                </span>
+                              ) : isHostedStoreUrl(urlTrimmed) ? (
+                                <span
+                                  title={urlTrimmed}
+                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                >
+                                  <CloudUpload className="w-3 h-3" />
+                                  Hosted URL
+                                </span>
+                              ) : urlTrimmed ? (
+                                <span
+                                  title={urlTrimmed}
+                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-200/80 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  External URL
+                                </span>
+                              ) : (
+                                <span
+                                  title="No APK uploaded or download URL set"
+                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                                >
+                                  <AlertTriangle className="w-3 h-3" />
+                                  No APK
+                                </span>
+                              )}
                             </td>
                             <td className="py-3 px-4 whitespace-nowrap">
                               <span
@@ -966,7 +1440,8 @@ export function AdminStudio({
                               </div>
                             </td>
                           </tr>
-                        ))
+                        );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -976,7 +1451,7 @@ export function AdminStudio({
           )}
 
           {tab === 'upload' && (
-            <div className="space-y-4">
+            <div key="admin-upload" className="space-y-4 animate-page-enter">
               {!cloudConnected && (
                 unverifiedFirebaseEmail ? (
                   <div className="rounded-2xl border border-blue-300/80 dark:border-blue-800/70 bg-blue-50 dark:bg-blue-950/35 p-4 flex flex-wrap items-center justify-between gap-3">
@@ -1236,41 +1711,62 @@ export function AdminStudio({
                   </div>
                 ) : (
                   <>
-                    {emailMembers.map((member) => (
-                      <div key={member.email} className="p-4 flex flex-wrap items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-slate-900 dark:text-zinc-100 truncate">
-                            {member.email}
-                          </p>
-                          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                            {member.role === 'admin'
-                              ? 'Administrator — Full access'
-                              : 'Moderator — Upload & edit access'}
-                          </p>
+                    {emailMembers.map((member) => {
+                      const nextRole: StaffRole =
+                        member.role === 'admin'
+                          ? 'moderator'
+                          : member.role === 'moderator'
+                          ? 'developer'
+                          : 'admin';
+                      return (
+                        <div key={member.email} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-slate-900 dark:text-zinc-100 truncate">
+                              {member.email}
+                            </p>
+                            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                              {member.role === 'admin'
+                                ? 'Administrator — Full access'
+                                : member.role === 'developer'
+                                ? 'Developer — Publish own apps'
+                                : 'Moderator — Upload & edit access'}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleEmailRole(member)}
+                              className="px-3 py-1.5 rounded-full border border-slate-200 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
+                            >
+                              Make {nextRole}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveEmailMember(member.email)}
+                              className="p-2 rounded-full text-slate-500 hover:text-[#D91E18] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/15 transition-colors"
+                              aria-label={`Remove ${member.email}`}
+                              title="Remove member"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleEmailRole(member)}
-                            className="px-3 py-1.5 rounded-full border border-slate-200 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
-                          >
-                            Make {member.role === 'admin' ? 'moderator' : 'admin'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveEmailMember(member.email)}
-                            className="p-2 rounded-full text-slate-500 hover:text-[#D91E18] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/15 transition-colors"
-                            aria-label={`Remove ${member.email}`}
-                            title="Remove member"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
 
                     {uidMembers.map((member) => {
-                      const role: StaffRole = member.role === 'moderator' ? 'moderator' : 'admin';
+                      const role: StaffRole =
+                        member.role === 'moderator'
+                          ? 'moderator'
+                          : member.role === 'developer'
+                          ? 'developer'
+                          : 'admin';
+                      const nextRole: StaffRole =
+                        role === 'admin'
+                          ? 'moderator'
+                          : role === 'moderator'
+                          ? 'developer'
+                          : 'admin';
                       return (
                         <div key={member.uid} className="p-4 flex flex-wrap items-center justify-between gap-3">
                           <div className="min-w-0">
@@ -1281,6 +1777,8 @@ export function AdminStudio({
                               UID: {member.uid} ·{' '}
                               {role === 'admin'
                                 ? 'Administrator — Full access'
+                                : role === 'developer'
+                                ? 'Developer — Publish own apps'
                                 : 'Moderator — Upload & edit access'}
                             </p>
                           </div>
@@ -1290,7 +1788,7 @@ export function AdminStudio({
                               onClick={() => handleToggleUidRole(member)}
                               className="px-3 py-1.5 rounded-full border border-slate-200 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
                             >
-                              Make {role === 'admin' ? 'moderator' : 'admin'}
+                              Make {nextRole}
                             </button>
                             <button
                               type="button"
@@ -1353,7 +1851,7 @@ export function AdminStudio({
 
             <FilePickerButton
               accept={getApkFileAccept()}
-              disabled={relScanning || relUploadingDrive}
+              disabled={relScanning || relUploadingHost}
               onFileSelect={handleReleaseFile}
               className="w-full text-left block rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 px-3.5 py-3 text-xs text-slate-600 dark:text-zinc-400 cursor-pointer hover:border-[#D91E18] disabled:opacity-60 disabled:cursor-not-allowed"
             >
@@ -1365,34 +1863,47 @@ export function AdminStudio({
             </FilePickerButton>
 
             {relFile && (
-              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/20 p-3 flex flex-wrap items-center justify-between gap-2.5">
-                <span className="text-xs font-medium text-emerald-950 dark:text-emerald-200 truncate">
-                  {relFile.name} ({formatBytes(relFile.size)})
-                </span>
-                <button
-                  type="button"
-                  disabled={relUploadingDrive || relScanning}
-                  onClick={handleUploadReleaseToDrive}
-                  className="px-3.5 py-1.5 rounded-full bg-[#D91E18] hover:bg-[#B81D18] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
-                >
-                  {relUploadingDrive ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      Uploading… {relDriveProgress}%
-                    </>
-                  ) : (
-                    <>
-                      <CloudUpload className="w-3.5 h-3.5" />
-                      Upload to Google Drive
-                    </>
-                  )}
-                </button>
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/20 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <span className="text-xs font-medium text-emerald-950 dark:text-emerald-200 truncate">
+                    {relFile.name} ({formatBytes(relFile.size)})
+                  </span>
+                  <button
+                    type="button"
+                    disabled={relUploadingHost || relScanning}
+                    onClick={handleUploadReleaseToHost}
+                    className="px-3.5 py-1.5 rounded-full bg-[#D91E18] hover:bg-[#B81D18] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 transition-all active:scale-[0.98]"
+                  >
+                    {relUploadingHost ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Uploading… {relHostProgress}%
+                      </>
+                    ) : (
+                      <>
+                        <CloudUpload className="w-3.5 h-3.5" />
+                        Upload to Google Drive
+                      </>
+                    )}
+                  </button>
+                </div>
+                {relUploadingHost && (
+                  <div className="relative h-2 w-full overflow-hidden rounded-full bg-emerald-200/80 dark:bg-emerald-950">
+                    <div
+                      className="h-full rounded-full bg-[#D91E18] transition-all duration-200 relative overflow-hidden"
+                      style={{ width: `${Math.max(6, relHostProgress)}%` }}
+                    >
+                      <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/40 to-transparent animate-play-shimmer" />
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
-            {relDriveInfo && (
-              <p className="text-[11.5px] font-medium text-emerald-700 dark:text-emerald-400">
-                {relDriveInfo}
+            {relHostInfo && (
+              <p className="text-[11.5px] font-medium text-emerald-700 dark:text-emerald-400 break-all inline-flex items-center gap-1.5 animate-stagger-in">
+                <CheckCircle2 className="w-4 h-4 shrink-0 animate-play-check-pop" />
+                <span>{relHostInfo}</span>
               </p>
             )}
 
@@ -1494,12 +2005,14 @@ export function AdminStudio({
                 inputMode="url"
                 value={relDownloadUrl}
                 onChange={(e) => setRelDownloadUrl(e.target.value)}
-                placeholder="https://drive.google.com/file/d/.../view or uploaded Drive link"
+                placeholder="https://drive.google.com/uc?export=download&id=..."
                 className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#0F1115] text-slate-900 dark:text-zinc-100"
               />
-              {extractGoogleDriveFileId(relDownloadUrl) && (
+              {isHostedStoreUrl(relDownloadUrl) && (
                 <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400">
-                  Google Drive APK link ready for all visitors and users.
+                  {isGoogleDriveUrl(relDownloadUrl)
+                    ? 'Google Drive download link ready.'
+                    : 'Hosted APK URL ready.'}
                 </p>
               )}
             </div>
@@ -1539,7 +2052,7 @@ export function AdminStudio({
               </button>
               <button
                 type="submit"
-                disabled={relSaving || relScanning || relUploadingDrive}
+                disabled={relSaving || relScanning || relUploadingHost}
                 className="px-5 py-2 text-sm font-semibold rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white disabled:opacity-60"
               >
                 {relSaving ? 'Publishing...' : 'Publish version'}
@@ -1555,7 +2068,12 @@ export function AdminStudio({
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
-          onClick={() => !deletingApp && setDeleteTargetApp(null)}
+          onClick={() => {
+            if (!deletingApp) {
+              setDeleteTargetApp(null);
+              setDeleteLinkedDriveFile(false);
+            }
+          }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1575,6 +2093,20 @@ export function AdminStudio({
               </div>
             </div>
 
+            {extractGoogleDriveFileId(deleteTargetApp.downloadUrl || '') && (
+              <label className="flex items-start gap-2.5 rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 p-3 text-xs text-amber-950 dark:text-amber-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deleteLinkedDriveFile}
+                  onChange={(e) => setDeleteLinkedDriveFile(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-amber-400 text-[#D91E18] focus:ring-[#D91E18]"
+                />
+                <span>
+                  Also permanently delete the linked APK file (<strong>{deleteTargetApp.fileName}</strong>) from Google Drive
+                </span>
+              </label>
+            )}
+
             {deleteError && (
               <p role="alert" className="text-xs text-[#D91E18] dark:text-[#FF8A85]">
                 {deleteError}
@@ -1585,7 +2117,10 @@ export function AdminStudio({
               <button
                 type="button"
                 disabled={deletingApp}
-                onClick={() => setDeleteTargetApp(null)}
+                onClick={() => {
+                  setDeleteTargetApp(null);
+                  setDeleteLinkedDriveFile(false);
+                }}
                 className="px-4 py-2 text-sm font-medium rounded-full border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300"
               >
                 Cancel
@@ -1597,6 +2132,54 @@ export function AdminStudio({
                 className="px-5 py-2 text-sm font-semibold rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white disabled:opacity-60"
               >
                 {deletingApp ? 'Deleting...' : 'Delete permanently'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Google Drive File Confirmation Modal */}
+      {deleteDriveTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !deletingDriveFile && setDeleteDriveTarget(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-[#191D25] border border-slate-200 dark:border-zinc-800 shadow-2xl p-6 space-y-4 animate-modal-reveal"
+          >
+            <div className="flex items-start gap-3">
+              <span className="w-10 h-10 rounded-2xl bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[#D91E18] dark:text-[#FF8A85] flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <h3 className="font-display text-lg font-bold text-[#111318] dark:text-white">
+                  Delete from Google Drive?
+                </h3>
+                <p className="mt-1 text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+                  Are you sure you want to delete <strong className="font-mono">{deleteDriveTarget.name}</strong> ({formatDriveSize(deleteDriveTarget.sizeBytes)}) from your Google Drive <code className="font-mono">StudioStore APKs</code> folder? Any app listing pointing to this file will stop downloading.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={deletingDriveFile}
+                onClick={() => setDeleteDriveTarget(null)}
+                className="px-4 py-2 text-sm font-medium rounded-full border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingDriveFile}
+                onClick={() => handleConfirmDeleteDriveFile(deleteDriveTarget)}
+                className="px-5 py-2 text-sm font-semibold rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white disabled:opacity-60"
+              >
+                {deletingDriveFile ? 'Deleting…' : 'Delete from Drive'}
               </button>
             </div>
           </div>

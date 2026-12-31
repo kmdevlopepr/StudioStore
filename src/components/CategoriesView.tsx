@@ -70,7 +70,10 @@ export function CategoriesView({
     const subtitle = lang === 'ar' ? visual.subtitleAr : visual.subtitle;
 
     return (
-      <div className="max-w-4xl px-4 sm:px-6 lg:px-8 pt-6 pb-5 space-y-5">
+      <div
+        key={`cat-${selectedCategory}`}
+        className="max-w-4xl px-4 sm:px-6 lg:px-8 pt-6 pb-5 space-y-5 animate-page-enter"
+      >
         <button
           type="button"
           onClick={() => setSelectedCategory(null)}
@@ -129,7 +132,7 @@ export function CategoriesView({
   }
 
   return (
-    <div className="max-w-3xl px-4 sm:px-6 lg:px-8 pt-6 pb-5 space-y-6">
+    <div key="cat-index" className="max-w-3xl px-4 sm:px-6 lg:px-8 pt-6 pb-5 space-y-6 animate-page-enter">
       {/* ACTIVE CATEGORIES */}
       {activeCategories.length > 0 && (
         <section className="space-y-2.5">
@@ -139,7 +142,7 @@ export function CategoriesView({
             </h2>
           </div>
           <div className="space-y-2.5">
-            {activeCategories.slice(0, 3).map(({ id, items }) => {
+            {activeCategories.slice(0, 3).map(({ id, items }, idx) => {
               const visual = LISTING_CATEGORY_VISUALS[id];
               const title = lang === 'ar' ? visual.labelAr : visual.label;
               return (
@@ -147,9 +150,12 @@ export function CategoriesView({
                   key={id}
                   type="button"
                   onClick={() => setSelectedCategory(id)}
-                  className="w-full flex items-center gap-3.5 px-4 py-3.5 rounded-[22px] bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] border border-[var(--md-outline-variant)]/25 text-start transition-colors"
+                  style={{ animationDelay: `${Math.min(idx, 6) * 40}ms` }}
+                  className="group hover-lift animate-stagger-in w-full flex items-center gap-3.5 px-4 py-3.5 rounded-[22px] bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] border border-[var(--md-outline-variant)]/25 text-start transition-colors"
                 >
-                  <CategoryIconBadge category={id} size="md" />
+                  <span className="transition-transform duration-200 group-hover:scale-105">
+                    <CategoryIconBadge category={id} size="md" />
+                  </span>
                   <div className="min-w-0 flex-1">
                     <p className="font-display text-[15px] font-bold text-[var(--md-on-surface)] truncate">
                       {title}
@@ -189,7 +195,7 @@ export function CategoriesView({
         </div>
 
         <div className="rounded-[24px] bg-[var(--md-surface-container)] border border-[var(--md-outline-variant)]/25 divide-y divide-[var(--md-outline-variant)]/25 overflow-hidden">
-          {LISTING_CATEGORY_IDS.map((catId) => {
+          {LISTING_CATEGORY_IDS.map((catId, idx) => {
             const visual = LISTING_CATEGORY_VISUALS[catId];
             const count = grouped[catId].length;
             const title = lang === 'ar' ? visual.labelAr : visual.label;
@@ -201,9 +207,12 @@ export function CategoriesView({
                 key={catId}
                 type="button"
                 onClick={() => setSelectedCategory(catId)}
-                className="group w-full flex items-center gap-3.5 px-4 py-3.5 hover:bg-[var(--md-surface-container-high)] text-start transition-colors"
+                style={{ animationDelay: `${Math.min(idx, 10) * 28}ms` }}
+                className="group animate-stagger-in w-full flex items-center gap-3.5 px-4 py-3.5 hover:bg-[var(--md-surface-container-high)] text-start transition-colors"
               >
-                <CategoryIconBadge category={catId} size="md" />
+                <span className="transition-transform duration-200 group-hover:scale-105">
+                  <CategoryIconBadge category={catId} size="md" />
+                </span>
                 <div className="min-w-0 flex-1">
                   <p className="font-display text-[15px] font-bold text-[var(--md-on-surface)] truncate leading-snug">
                     {title}

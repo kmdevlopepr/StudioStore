@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUp,
+  Bell,
+  Bookmark,
   Clock,
   Code2,
   Feather,
@@ -9,6 +12,7 @@ import {
   Grid2x2,
   History,
   Megaphone,
+  PackageSearch,
   Shapes,
   Sparkles,
   TrendingUp,
@@ -66,6 +70,8 @@ import {
   toggleBookmark,
 } from './services/storeService.ts';
 import {
+  ensureSilentDriveToken,
+  hasDriveAccessToken,
   isCapacitorAndroidShell,
   onFirebaseAuthChanged,
   reloadFirebaseUser,
@@ -182,6 +188,7 @@ function StudioStoreApp() {
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [showScrollTop, setShowScrollTop] = useState(false);
 
   const [cloudApps, setCloudApps] = useState<StoreApp[]>(() => readCachedPublicApps());
   const [cloudCatalogSynced, setCloudCatalogSynced] = useState(false);
@@ -208,7 +215,10 @@ function StudioStoreApp() {
   const [toast, setToast] = useState<string | null>(null);
   const authGenRef = useRef(0);
   const appliedUidRef = useRef<string | null>(null);
+  const appliedVerifiedRef = useRef<boolean | null>(null);
+  const cloudAuthAppliedRef = useRef(false);
   const authReadyRef = useRef(false);
+  const [cloudAuthReady, setCloudAuthReady] = useState(false);
   const [lastScanTime, setLastScanTime] = useState<string | null>(() => loadLastScanTime());
   const [nativeAvailable, setNativeAvailable] = useState<boolean>(() => hasNativeAppDetector());
   const [nativeInstalledMap, setNativeInstalledMap] = useState<InstalledAppsMap>({});
@@ -250,6 +260,11 @@ function StudioStoreApp() {
   const autoCheckedRef = useRef(false);
   const offerPopupAutoShownRef = useRef(false);
   const lastScanRunRef = useRef(0);
+  const installStatesRef = useRef<Record<string, PlayInstallState>>({});
+  installStatesRef.current = installStates;
+  const managedDownloadsRef = useRef<DownloadRecord[]>([]);
+  managedDownloadsRef.current = managedDownloads;
+  const startManagedDownloadRef = useRef<(app: StoreApp) => Promise<void>>(async () => {});
 
   const [detectedCountry, setDetectedCountry] = useState<string>(() =>
     detectCountrySync(loadUserSettings().preferredCountry)
@@ -303,7 +318,8 @@ function StudioStoreApp() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3400);
+    const duration = toast.length > 90 ? 12000 : 3400;
+    const timer = window.setTimeout(() => setToast(null), duration);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
@@ -314,7 +330,14 @@ function StudioStoreApp() {
       console.error('Studio Store runtime error:', event.error || event.message);
     };
     const onUnhandledRejection = (event: PromiseRejectionEvent) => {
-      console.error('Studio Store unhandled promise rejection:', event.reason);
+      const reason = event.reason;
+      const msg = reason instanceof Error ? reason.message : String(reason || '');
+      const stack = reason instanceof Error ? reason.stack || '' : '';
+      if (msg.includes('WebSocket closed without opened') && stack.includes('/@vite/client')) {
+        event.preventDefault();
+        return;
+      }
+      console.error('Studio Store unhandled promise rejection:', reason);
     };
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
@@ -342,71 +365,85 @@ function StudioStoreApp() {
     }
   }, [user?.uid]);
 
-  const applyAuthenticatedUser = useCallback(async (currentUser: StoreUser | null) => {
-    const gen = ++authGenRef.current;
-    appliedUidRef.current = currentUser?.uid ?? null;
-    setUser(currentUser);
-    if (currentUser) {
-      let access: StaffAccess = NO_STAFF_ACCESS;
-      try {
-        access = await checkStaffAccess(currentUser);
-      } catch {
-        access = NO_STAFF_ACCESS;
+  const applyAuthenticatedUser = useCallback(
+    async (currentUser: StoreUser | null, options?: { fromFirebase?: boolean }) => {
+      const gen = ++authGenRef.current;
+      appliedUidRef.current = currentUser?.uid ?? null;
+      appliedVerifiedRef.current = currentUser ? currentUser.emailVerified : null;
+      if (options?.fromFirebase) {
+        cloudAuthAppliedRef.current = Boolean(currentUser);
+      } else if (!currentUser) {
+        cloudAuthAppliedRef.current = false;
       }
-      if (gen !== authGenRef.current) return;
-      setStaffAccess(access);
-      if (!access.isStaff) {
+      setUser(currentUser);
+      if (currentUser) {
+        let access: StaffAccess = NO_STAFF_ACCESS;
+        try {
+          access = await checkStaffAccess(currentUser);
+        } catch {
+          access = NO_STAFF_ACCESS;
+        }
+        if (gen !== authGenRef.current) return;
+        setStaffAccess(access);
+        if (!access.isStaff) {
+          setActiveSection((prev) => (prev === 'admin' ? 'apps' : prev));
+        }
+        syncUserProfile(currentUser).catch((err) => console.warn('Profile sync skipped:', err));
+        fetchMyDeveloperProfile(currentUser.uid)
+          .then((prof) => {
+            if (gen === authGenRef.current) setDeveloperProfile(prof);
+          })
+          .catch(() => {});
+        fetchUserLibrary(currentUser.uid)
+          .then((lib) => {
+            if (gen !== authGenRef.current) return;
+            setBookmarks(lib.bookmarks);
+            setDownloads(lib.downloads);
+          })
+          .catch((err) => console.warn('Library fetch skipped:', err));
+        fetchUserDiamonds(currentUser.uid)
+          .then((rewards) => {
+            if (gen !== authGenRef.current) return;
+            setDiamonds(rewards.summary?.diamonds ?? 0);
+            setTotalEarned(rewards.summary?.totalEarned ?? 0);
+            setDownloadsRewarded(rewards.summary?.downloadsRewarded ?? 0);
+            setDiamondClaims(rewards.claims);
+          })
+          .catch((err) => console.warn('Diamonds fetch skipped:', err));
+      } else {
+        setStaffAccess(NO_STAFF_ACCESS);
+        setDeveloperProfile(null);
         setActiveSection((prev) => (prev === 'admin' ? 'apps' : prev));
+        setBookmarks([]);
+        setDownloads([]);
+        const guest = loadGuestDiamonds();
+        setDiamonds(guest.diamonds);
+        setTotalEarned(guest.totalEarned);
+        setDownloadsRewarded(guest.downloadsRewarded);
+        setDiamondClaims(guest.claims);
       }
-      syncUserProfile(currentUser).catch((err) => console.warn('Profile sync skipped:', err));
-      fetchMyDeveloperProfile(currentUser.uid)
-        .then((prof) => {
-          if (gen === authGenRef.current) setDeveloperProfile(prof);
+      fetchUserOfferStates(currentUser?.uid ?? null)
+        .then((states) => {
+          if (gen === authGenRef.current) setOfferStates(states);
         })
         .catch(() => {});
-      fetchUserLibrary(currentUser.uid)
-        .then((lib) => {
-          if (gen !== authGenRef.current) return;
-          setBookmarks(lib.bookmarks);
-          setDownloads(lib.downloads);
+      fetchUnlockedAppIds(currentUser?.uid ?? null)
+        .then((unlocked) => {
+          if (gen === authGenRef.current) setUnlockedAppIds(unlocked);
         })
-        .catch((err) => console.warn('Library fetch skipped:', err));
-      fetchUserDiamonds(currentUser.uid)
-        .then((rewards) => {
-          if (gen !== authGenRef.current) return;
-          setDiamonds(rewards.summary?.diamonds ?? 0);
-          setTotalEarned(rewards.summary?.totalEarned ?? 0);
-          setDownloadsRewarded(rewards.summary?.downloadsRewarded ?? 0);
-          setDiamondClaims(rewards.claims);
-        })
-        .catch((err) => console.warn('Diamonds fetch skipped:', err));
-    } else {
-      setStaffAccess(NO_STAFF_ACCESS);
-      setDeveloperProfile(null);
-      setActiveSection((prev) => (prev === 'admin' ? 'apps' : prev));
-      setBookmarks([]);
-      setDownloads([]);
-      const guest = loadGuestDiamonds();
-      setDiamonds(guest.diamonds);
-      setTotalEarned(guest.totalEarned);
-      setDownloadsRewarded(guest.downloadsRewarded);
-      setDiamondClaims(guest.claims);
-    }
-    fetchUserOfferStates(currentUser?.uid ?? null)
-      .then((states) => {
-        if (gen === authGenRef.current) setOfferStates(states);
-      })
-      .catch(() => {});
-    fetchUnlockedAppIds(currentUser?.uid ?? null)
-      .then((unlocked) => {
-        if (gen === authGenRef.current) setUnlockedAppIds(unlocked);
-      })
-      .catch(() => {});
-    if (gen === authGenRef.current) {
-      authReadyRef.current = true;
-      setAuthReady(true);
-    }
-  }, []);
+        .catch(() => {});
+      if (gen === authGenRef.current) {
+        authReadyRef.current = true;
+        setAuthReady(true);
+        if (options?.fromFirebase) {
+          setCloudAuthReady(Boolean(currentUser));
+        } else if (!currentUser) {
+          setCloudAuthReady(false);
+        }
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     let active = true;
@@ -449,8 +486,13 @@ function StudioStoreApp() {
           const isGoogle = fbUser.providerData.some((p) => p.providerId === 'google.com');
           const synced = await syncGoogleUserToSqlite(fbUser, isGoogle ? 'google' : 'email');
           if (!active) return;
-          if (!authReadyRef.current || appliedUidRef.current !== synced.uid) {
-            await applyAuthenticatedUser(synced);
+          if (
+            !authReadyRef.current ||
+            !cloudAuthAppliedRef.current ||
+            appliedUidRef.current !== synced.uid ||
+            appliedVerifiedRef.current !== synced.emailVerified
+          ) {
+            await applyAuthenticatedUser(synced, { fromFirebase: true });
           }
           return;
         }
@@ -458,8 +500,8 @@ function StudioStoreApp() {
         if (currentProvider === 'google' || currentProvider === 'email') {
           await signOutLocalAccount();
           if (!active) return;
-          if (!authReadyRef.current || appliedUidRef.current !== null) {
-            await applyAuthenticatedUser(null);
+          if (!authReadyRef.current || appliedUidRef.current !== null || cloudAuthAppliedRef.current) {
+            await applyAuthenticatedUser(null, { fromFirebase: true });
           }
           return;
         }
@@ -546,7 +588,7 @@ function StudioStoreApp() {
       unsubConfig();
       unsubCatalog();
     };
-  }, [authReady, isOnline, staffAccess.isStaff, user?.uid, user?.emailVerified, refreshApps]);
+  }, [authReady, cloudAuthReady, isOnline, staffAccess.isStaff, user?.uid, user?.emailVerified, refreshApps]);
 
   const hasCloudApps = cloudApps.length > 0;
   const displayApps = cloudApps;
@@ -624,8 +666,14 @@ function StudioStoreApp() {
     const list: InstalledDeviceApp[] = [];
     for (const app of publicApps) {
       const pkg = getAppPackageName(app);
-      if (nativeInstalledMap[pkg]) {
-        const version = nativeVersionsMap[pkg] || app.currentVersion;
+      const realPkg = realPkgByAppId[app.id];
+      const detectedPkg = nativeInstalledMap[pkg]
+        ? pkg
+        : realPkg && nativeInstalledMap[realPkg]
+        ? realPkg
+        : '';
+      if (detectedPkg) {
+        const version = nativeVersionsMap[detectedPkg] || app.currentVersion;
         list.push({
           packageName: pkg,
           version,
@@ -636,7 +684,7 @@ function StudioStoreApp() {
       }
     }
     return list;
-  }, [nativeAvailable, publicApps, nativeInstalledMap, nativeVersionsMap, lastScanTime]);
+  }, [nativeAvailable, publicApps, nativeInstalledMap, nativeVersionsMap, realPkgByAppId, lastScanTime]);
 
   const deviceEvaluation = useMemo(
     () => evaluateDeviceUpdates(publicApps, installedApps),
@@ -736,6 +784,104 @@ function StudioStoreApp() {
     settings.autoUpdateCheck,
     settings.updateNotifications,
     deviceEvaluation.updatesAvailable,
+    showToast,
+  ]);
+
+  // Silently restore Google Drive session token for authorized staff so uploads never re-prompt
+  useEffect(() => {
+    if (!authReady || !staffAccess.isStaff || hasDriveAccessToken()) return;
+    void ensureSilentDriveToken().catch(() => {});
+  }, [authReady, staffAccess.isStaff]);
+
+  // Automatically download & install updates inside Android shell when autoInstallUpdates is enabled
+  useEffect(() => {
+    if (!authReady || loadingApps || !isOnline || !nativeAvailable) return;
+    if (!settings.autoUpdateCheck || !settings.autoInstallUpdates) return;
+    if (settings.requireFingerprintBeforeDownload && hasNativeBiometric()) return;
+    if (deviceEvaluation.updatesAvailable.length === 0) return;
+
+    const AUTO_UPDATED_KEY = 'studiostore-auto-updated-v1';
+    let attemptedMap: Record<string, string> = {};
+    try {
+      const raw = localStorage.getItem(AUTO_UPDATED_KEY);
+      if (raw) attemptedMap = JSON.parse(raw) as Record<string, string>;
+    } catch {
+      attemptedMap = {};
+    }
+
+    const toUpdate: StoreApp[] = [];
+    let changed = false;
+
+    for (const match of deviceEvaluation.updatesAvailable) {
+      const app = match.app;
+      if (app.isSamplePreview) continue;
+      const targetVer = app.currentVersion;
+      if (attemptedMap[app.id] === targetVer) continue;
+
+      const price = Math.max(0, Math.floor(app.diamondPrice || 0));
+      if (price > 0 && !unlockedAppIds[app.id]) continue;
+
+      const availability = evaluateAppAvailability(app, userCountry, {
+        notAvailable: t.notAvailable,
+        notPublishedYet: t.notPublishedYet,
+        notAvailableInCountry: t.notAvailableInCountry,
+      });
+      if (!availability.available) continue;
+
+      const url = normalizeApkDownloadUrl(
+        app.downloadUrl,
+        app.fileName || `${app.id}-${app.currentVersion}.apk`
+      );
+      if (!url || !isSafeDownloadUrl(url)) continue;
+
+      const activeState = installStatesRef.current[app.id];
+      const alreadyDownloading =
+        Boolean(activeState && (activeState.phase === 'downloading' || activeState.phase === 'installing')) ||
+        managedDownloadsRef.current.some(
+          (d) => d.appId === app.id && (d.status === 'downloading' || d.status === 'paused')
+        );
+      if (alreadyDownloading) continue;
+
+      attemptedMap[app.id] = targetVer;
+      changed = true;
+      toUpdate.push(app);
+    }
+
+    if (changed) {
+      try {
+        localStorage.setItem(AUTO_UPDATED_KEY, JSON.stringify(attemptedMap));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+
+    if (toUpdate.length > 0) {
+      const timer = window.setTimeout(() => {
+        for (const app of toUpdate) {
+          void startManagedDownloadRef.current(app);
+        }
+        if (toUpdate.length === 1) {
+          showToast(`Auto-updating ${toUpdate[0].title} to v${toUpdate[0].currentVersion}…`);
+        } else {
+          showToast(`Auto-updating ${toUpdate.length} installed apps…`);
+        }
+      }, 650);
+      return () => window.clearTimeout(timer);
+    }
+  }, [
+    authReady,
+    loadingApps,
+    isOnline,
+    nativeAvailable,
+    settings.autoUpdateCheck,
+    settings.autoInstallUpdates,
+    settings.requireFingerprintBeforeDownload,
+    deviceEvaluation.updatesAvailable,
+    unlockedAppIds,
+    userCountry,
+    t.notAvailable,
+    t.notPublishedYet,
+    t.notAvailableInCountry,
     showToast,
   ]);
 
@@ -904,6 +1050,36 @@ function StudioStoreApp() {
     [staffAccess.isStaff]
   );
 
+  useEffect(() => {
+    const onScroll = () => {
+      setShowScrollTop(window.scrollY > 420);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen(true);
+        return;
+      }
+      if (!isEditable && e.key === '/' && !searchOpen && !selectedApp) {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [searchOpen, selectedApp]);
+
   const handleSignIn = () => {
     setAuthModalOpen(true);
   };
@@ -914,7 +1090,7 @@ function StudioStoreApp() {
       if (reloaded) {
         const isGoogle = reloaded.providerData.some((p) => p.providerId === 'google.com');
         const synced = await syncGoogleUserToSqlite(reloaded, isGoogle ? 'google' : 'email');
-        await applyAuthenticatedUser(synced);
+        await applyAuthenticatedUser(synced, { fromFirebase: true });
       } else if (user?.uid) {
         await refreshDeveloperProfile(user.uid);
       }
@@ -926,7 +1102,7 @@ function StudioStoreApp() {
   }, [applyAuthenticatedUser, refreshDeveloperProfile, user?.uid]);
 
   const handleAuthenticated = async (signedInUser: StoreUser) => {
-    await applyAuthenticatedUser(signedInUser);
+    await applyAuthenticatedUser(signedInUser, { fromFirebase: hasCloudAuthSession() });
     if (signedInUser.emailVerified === false) {
       showToast(
         `Welcome, ${signedInUser.displayName}. Verify your email inbox to publish apps and unlock full cloud sync.`,
@@ -1351,6 +1527,7 @@ function StudioStoreApp() {
       pausedIdsRef.current.delete(record.id);
     }
   };
+  startManagedDownloadRef.current = startManagedDownload;
 
   const handlePauseToggle = useCallback((id: string) => {
     const paused = pausedIdsRef.current.has(id);
@@ -1414,69 +1591,89 @@ function StudioStoreApp() {
     showToast('Cleared download history.');
   }, [showToast]);
 
-  const handleOpenDownloadedFile = useCallback(
-    (record: DownloadRecord) => {
-      if (record.objectUrl && record.objectUrl.startsWith('blob:')) {
-        const a = document.createElement('a');
-        a.href = record.objectUrl;
-        a.download = record.fileName;
-        a.rel = 'noopener noreferrer';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+  const handleOpenDownloadedFile = (record: DownloadRecord) => {
+    const liveApp = displayApps.find((a) => a.id === record.appId);
+    if (record.isManifestFallback && liveApp) {
+      const liveApkName = liveApp.fileName || `${liveApp.id}-${liveApp.currentVersion}.apk`;
+      const liveUrl = normalizeApkDownloadUrl(liveApp.downloadUrl, liveApkName);
+      if (liveUrl && isSafeDownloadUrl(liveUrl)) {
+        handleRetryDownload(record);
         return;
       }
-      const normalizedUrl = normalizeApkDownloadUrl(record.downloadUrl || '');
-      if (normalizedUrl && isSafeDownloadUrl(normalizedUrl)) {
-        const a = document.createElement('a');
-        a.href = normalizedUrl;
+    }
+    if (record.objectUrl && record.objectUrl.startsWith('blob:')) {
+      const a = document.createElement('a');
+      a.href = record.objectUrl;
+      a.download = record.fileName;
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+    if (liveApp && isSafeDownloadUrl(normalizeApkDownloadUrl(liveApp.downloadUrl, liveApp.fileName))) {
+      handleRetryDownload(record);
+      return;
+    }
+    const effectiveUrl = record.downloadUrl || '';
+    const normalizedUrl = normalizeApkDownloadUrl(effectiveUrl, record.fileName);
+    if (normalizedUrl && isSafeDownloadUrl(normalizedUrl)) {
+      const a = document.createElement('a');
+      a.href = normalizedUrl;
+      a.download = record.fileName;
+      if (!normalizedUrl.startsWith('/')) {
         a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        return;
       }
-      showToast('File is no longer cached in browser memory. Download again to reopen.');
-    },
-    [showToast]
-  );
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+    showToast('File is no longer cached in browser memory. Download again to reopen.');
+  };
 
-  const handleInstallDownloadedApk = useCallback(
-    (record: DownloadRecord) => {
-      if (record.objectUrl && record.objectUrl.startsWith('blob:')) {
-        const a = document.createElement('a');
-        a.href = record.objectUrl;
-        a.download = record.fileName;
-        a.rel = 'noopener noreferrer';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        showToast('Open the downloaded APK from your Android notifications to install.');
-        return;
-      }
-      const normalizedUrl = normalizeApkDownloadUrl(record.downloadUrl || '');
-      if (normalizedUrl && isSafeDownloadUrl(normalizedUrl)) {
-        const a = document.createElement('a');
-        a.href = normalizedUrl;
-        a.download = record.fileName;
+  const handleInstallDownloadedApk = (record: DownloadRecord) => {
+    const liveApp = displayApps.find((a) => a.id === record.appId);
+    if (record.objectUrl && record.objectUrl.startsWith('blob:')) {
+      const a = document.createElement('a');
+      a.href = record.objectUrl;
+      a.download = record.fileName;
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast('Open the downloaded APK from your Android notifications to install.');
+      return;
+    }
+    if (liveApp && isSafeDownloadUrl(normalizeApkDownloadUrl(liveApp.downloadUrl, liveApp.fileName))) {
+      handleRetryDownload(record);
+      return;
+    }
+    const effectiveUrl = record.downloadUrl || '';
+    const normalizedUrl = normalizeApkDownloadUrl(effectiveUrl, record.fileName);
+    if (normalizedUrl && isSafeDownloadUrl(normalizedUrl)) {
+      const a = document.createElement('a');
+      a.href = normalizedUrl;
+      a.download = record.fileName;
+      if (!normalizedUrl.startsWith('/')) {
         a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        showToast('Open the APK from your Android Downloads folder to install.');
-        return;
       }
-      showToast('Tap Download again to fetch this APK before installing.');
-    },
-    [showToast]
-  );
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast('Open the APK from your Android Downloads folder to install.');
+      return;
+    }
+    showToast('Tap Download again to fetch this APK before installing.');
+  };
 
   const handleUnlockOrDownload = async (app: StoreApp) => {
     const price = Math.max(0, Math.floor(app.diamondPrice || 0));
     const pkg = getAppPackageName(app);
-    const isInstalled = Boolean(nativeInstalledMap[pkg]);
+    const realPkg = realPkgByAppId[app.id];
+    const isInstalled = Boolean(nativeInstalledMap[pkg] || (realPkg && nativeInstalledMap[realPkg]));
     const isUnlocked = Boolean(unlockedAppIds[app.id]);
     const needsDiamondPurchase = price > 0 && !isUnlocked && !isInstalled;
     const isNativeUpdateReady = nativeAvailable && isInstalled && Boolean(updatesMapRef.current[app.id]);
@@ -1937,6 +2134,7 @@ function StudioStoreApp() {
               <DeveloperPortal
                 user={user}
                 profile={developerProfile}
+                staffAccess={staffAccess}
                 onRefreshProfile={() => refreshDeveloperProfile(user.uid)}
                 onRefreshAuth={refreshAuthenticatedUser}
                 onRefreshStore={async () => {
@@ -2016,18 +2214,23 @@ function StudioStoreApp() {
                         key={tab.id}
                         type="button"
                         onClick={() => setBrowseTab(tab.id)}
-                        className={`relative py-3.5 text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                        className={`group relative py-3.5 text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                           active
                             ? 'text-[var(--md-primary)]'
                             : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
                         }`}
                       >
-                        <TabIcon className="w-4 h-4 shrink-0" strokeWidth={active ? 2.3 : 1.9} />
+                        <TabIcon
+                          className={`w-4 h-4 shrink-0 transition-transform duration-200 group-hover:scale-110 ${
+                            active ? 'animate-icon-pop' : ''
+                          }`}
+                          strokeWidth={active ? 2.3 : 1.9}
+                        />
                         {tab.label}
                         {active && (
                           <span
                             aria-hidden="true"
-                            className="absolute bottom-0 left-1/2 -translate-x-1/2 w-16 sm:w-full h-[3px] rounded-t-full bg-[var(--md-primary)]"
+                            className="animate-tab-indicator absolute bottom-0 left-1/2 -translate-x-1/2 w-16 sm:w-full h-[3px] rounded-t-full bg-[var(--md-primary)]"
                           />
                         )}
                       </button>
@@ -2071,9 +2274,15 @@ function StudioStoreApp() {
                 ))}
               </div>
             ) : browseTab === 'for-you' ? (
-              <div className="pt-7 pb-6 sm:pt-8 sm:pb-8 space-y-7 sm:space-y-9 max-w-7xl">
+              <div
+                key={`for-you-${activeSection}`}
+                className="pt-7 pb-6 sm:pt-8 sm:pb-8 space-y-7 sm:space-y-9 max-w-7xl animate-page-enter"
+              >
                 {publicApps.length === 0 ? (
-                  <div className="mx-4 sm:mx-6 lg:mx-8 rounded-[28px] bg-[var(--md-surface-container)] p-10 text-center space-y-2">
+                  <div className="mx-4 sm:mx-6 lg:mx-8 rounded-[28px] bg-[var(--md-surface-container)] p-10 text-center space-y-3 flex flex-col items-center">
+                    <span className="w-12 h-12 rounded-2xl bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] inline-flex items-center justify-center">
+                      <PackageSearch className="w-6 h-6" strokeWidth={2} />
+                    </span>
                     <h2 className="font-display text-lg font-bold text-[var(--md-on-surface)]">
                       No published apps yet
                     </h2>
@@ -2125,27 +2334,34 @@ function StudioStoreApp() {
                         { id: 'tools', label: t.tools, onClick: () => handleSelectSection('tools'), icon: Wrench, tone: 'tertiary' as M3Tone },
                         { id: 'games', label: t.games, onClick: () => handleSelectSection('games'), icon: Gamepad2, tone: 'secondary' as M3Tone },
                         { id: 'charts', label: t.topCharts, onClick: () => setBrowseTab('top-charts'), icon: Trophy, tone: 'primary' as M3Tone },
+                        { id: 'offers', label: t.notificationsAndOffers, onClick: () => handleSelectSection('offers'), icon: Bell, tone: 'tertiary' as M3Tone },
+                        { id: 'library', label: t.myLibrary, onClick: () => setLibraryOpen(true), icon: Bookmark, tone: 'secondary' as M3Tone },
                         { id: 'updates', label: t.updates, onClick: () => handleSelectSection('updates'), icon: History, tone: 'neutral' as M3Tone },
-                      ].map((shortcut) => {
+                      ].map((shortcut, sIdx) => {
                         const SIcon = shortcut.icon;
-                        const updateBadge =
-                          shortcut.id === 'updates' && deviceEvaluation.updatesAvailable.length > 0
+                        const badgeCount =
+                          shortcut.id === 'updates'
                             ? deviceEvaluation.updatesAvailable.length
-                            : 0;
+                            : shortcut.id === 'offers'
+                              ? unreadOfferCount
+                              : 0;
                         return (
                           <button
                             key={shortcut.id}
                             type="button"
                             onClick={shortcut.onClick}
-                            className="shrink-0 inline-flex items-center gap-2 ps-2 pe-4 py-2 rounded-2xl bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] text-xs sm:text-sm font-semibold text-[var(--md-on-surface)] transition-colors"
+                            style={{ animationDelay: `${sIdx * 32}ms` }}
+                            className={`group hover-lift animate-stagger-in shrink-0 inline-flex items-center gap-2 ps-2 pe-4 py-2 rounded-2xl bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] text-xs sm:text-sm font-semibold text-[var(--md-on-surface)] whitespace-nowrap ${
+                              shortcut.id === 'offers' ? 'hover-bell' : ''
+                            }`}
                           >
-                            <span className={`w-7 h-7 rounded-[10px] ring-1 ring-inset ring-[var(--md-outline-variant)]/35 flex items-center justify-center ${M3_TONE_CLASSES[shortcut.tone]}`}>
+                            <span className={`w-7 h-7 rounded-[10px] ring-1 ring-inset ring-[var(--md-outline-variant)]/35 flex items-center justify-center transition-transform duration-200 group-hover:scale-105 ${M3_TONE_CLASSES[shortcut.tone]}`}>
                               <SIcon className="w-4 h-4" strokeWidth={2.1} />
                             </span>
                             <span>{shortcut.label}</span>
-                            {updateBadge > 0 && (
+                            {badgeCount > 0 && (
                               <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)] text-[10px] font-bold flex items-center justify-center tabular-nums">
-                                {updateBadge}
+                                {badgeCount > 9 ? '9+' : badgeCount}
                               </span>
                             )}
                           </button>
@@ -2297,7 +2513,10 @@ function StudioStoreApp() {
                 )}
               </div>
             ) : browseTab === 'top-charts' ? (
-              <div className="max-w-5xl px-2 sm:px-6 lg:px-8 pt-6 pb-5 space-y-3">
+              <div
+                key={`charts-${activeSection}-${chartSort}`}
+                className="max-w-5xl px-2 sm:px-6 lg:px-8 pt-6 pb-5 space-y-3 animate-page-enter"
+              >
                 <div className="px-2 flex items-center gap-2 overflow-x-auto no-scrollbar">
                   {(
                     [
@@ -2313,7 +2532,7 @@ function StudioStoreApp() {
                         key={opt.id}
                         type="button"
                         onClick={() => setChartSort(opt.id)}
-                        className={`shrink-0 inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold transition-colors ${
+                        className={`shrink-0 inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold transition-all active:scale-[0.97] ${
                           active
                             ? 'bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)]'
                             : 'bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] text-[var(--md-on-surface-variant)]'
@@ -2327,8 +2546,11 @@ function StudioStoreApp() {
                 </div>
 
                 {sortedCharts.length === 0 ? (
-                  <div className="mx-2 rounded-[24px] bg-[var(--md-surface-container)] p-10 text-center text-sm text-[var(--md-on-surface-variant)]">
-                    No apps found in this category yet.
+                  <div className="mx-2 rounded-[24px] bg-[var(--md-surface-container)] p-10 text-center text-sm text-[var(--md-on-surface-variant)] flex flex-col items-center gap-2.5">
+                    <span className="w-11 h-11 rounded-2xl bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] inline-flex items-center justify-center">
+                      <PackageSearch className="w-5 h-5" strokeWidth={2} />
+                    </span>
+                    <span>No apps found in this category yet.</span>
                   </div>
                 ) : (
                   <div className="space-y-2.5 px-2">
@@ -2339,16 +2561,21 @@ function StudioStoreApp() {
                         notAvailableInCountry: t.notAvailableInCountry,
                       });
                       return (
-                        <AppChartRow
+                        <div
                           key={app.id}
-                          app={app}
-                          rank={index + 1}
-                          onOpen={(item) => setSelectedApp(item)}
-                          onQuickDownload={handleQuickDownload}
-                          isInstalled={Boolean(nativeInstalledMap[getAppPackageName(app)])}
-                          isUnlocked={Boolean(unlockedAppIds[app.id])}
-                          unavailableLabel={avail.available ? undefined : avail.badge}
-                        />
+                          style={{ animationDelay: `${Math.min(index, 10) * 32}ms` }}
+                          className="animate-stagger-in"
+                        >
+                          <AppChartRow
+                            app={app}
+                            rank={index + 1}
+                            onOpen={(item) => setSelectedApp(item)}
+                            onQuickDownload={handleQuickDownload}
+                            isInstalled={Boolean(nativeInstalledMap[getAppPackageName(app)])}
+                            isUnlocked={Boolean(unlockedAppIds[app.id])}
+                            unavailableLabel={avail.available ? undefined : avail.badge}
+                          />
+                        </div>
                       );
                     })}
                   </div>
@@ -2470,6 +2697,20 @@ function StudioStoreApp() {
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={handleAuthenticated}
       />
+
+      <button
+        type="button"
+        aria-label="Back to top"
+        title="Back to top"
+        onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+        className={`fixed bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-6 end-4 md:end-6 z-30 w-11 h-11 rounded-full bg-[var(--md-surface-container-high)]/95 backdrop-blur-md text-[var(--md-on-surface)] border border-[var(--md-outline-variant)]/40 shadow-lg flex items-center justify-center transition-all duration-200 hover:bg-[var(--md-primary-container)] hover:text-[var(--md-on-primary-container)] active:scale-90 ${
+          showScrollTop
+            ? 'opacity-100 translate-y-0 pointer-events-auto'
+            : 'opacity-0 translate-y-3 pointer-events-none'
+        }`}
+      >
+        <ArrowUp className="w-4 h-4" strokeWidth={2.4} />
+      </button>
 
       {toast && (
         <div

@@ -560,6 +560,7 @@ export interface UserSettings {
   downloadNotifications: boolean;
   updateNotifications: boolean;
   autoUpdateCheck: boolean;
+  autoInstallUpdates: boolean;
   saveDownloadHistory: boolean;
   anonymousUsageMetrics: boolean;
   backgroundKeepAlive: boolean;
@@ -574,6 +575,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   downloadNotifications: true,
   updateNotifications: true,
   autoUpdateCheck: true,
+  autoInstallUpdates: true,
   saveDownloadHistory: true,
   anonymousUsageMetrics: false,
   backgroundKeepAlive: true,

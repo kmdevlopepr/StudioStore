@@ -297,8 +297,16 @@ export function triggerTextDownload(filename: string, content: string, mime = 't
 }
 
 export function isSafeDownloadUrl(url: string): boolean {
-  if (!url) return false;
-  return FIELD_PATTERNS.httpOrEmpty.test(url) && (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('/'));
+  const trimmed = (url || '').trim();
+  if (!trimmed) return false;
+  if (/^https?:\/\/[^\s]+$/i.test(trimmed)) {
+    return true;
+  }
+  if (/^\/(?!\/)[a-zA-Z0-9_./%-]+(?:\?[^\s#]+)?$/.test(trimmed)) {
+    const pathOnly = trimmed.split('?')[0];
+    return !pathOnly.includes('..');
+  }
+  return false;
 }
 
 export function isSafeGithubUrl(url: string): boolean {

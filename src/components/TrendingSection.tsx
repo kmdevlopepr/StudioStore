@@ -199,7 +199,10 @@ export function TrendingSection({
           </div>
 
           {/* Bottom row in normal flow: headline, copy, linked app badges, and CTA */}
-          <div className="relative z-10 flex flex-col lg:flex-row lg:items-end justify-between gap-5">
+          <div
+            key={current.id}
+            className="relative z-10 flex flex-col lg:flex-row lg:items-end justify-between gap-5 animate-page-enter"
+          >
             <div className="max-w-2xl min-w-0 space-y-2.5">
               <h3 className="font-display text-[22px] sm:text-[28px] lg:text-[32px] font-bold tracking-[-0.02em] leading-[1.26] text-white break-words">
                 {current.title}
@@ -257,10 +260,13 @@ export function TrendingSection({
                   e.stopPropagation();
                   handleAction();
                 }}
-                className="min-h-[44px] px-6 rounded-full bg-white text-[#1E1B1A] hover:bg-white/92 text-sm font-semibold inline-flex items-center gap-2 shadow-lg transition-all active:scale-[0.97] whitespace-nowrap"
+                className="group/cta min-h-[44px] px-6 rounded-full bg-white text-[#1E1B1A] hover:bg-white/92 text-sm font-semibold inline-flex items-center gap-2 shadow-lg transition-all active:scale-[0.97] whitespace-nowrap"
               >
                 <span>{current.ctaLabel || t.exploreNow}</span>
-                <ArrowRight className="w-4 h-4 rtl:rotate-180" strokeWidth={2.3} />
+                <ArrowRight
+                  className="w-4 h-4 transition-transform duration-200 group-hover/cta:translate-x-0.5 rtl:rotate-180 rtl:group-hover/cta:-translate-x-0.5"
+                  strokeWidth={2.3}
+                />
               </button>
             </div>
           </div>

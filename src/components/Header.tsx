@@ -63,6 +63,8 @@ const PUBLIC_RAIL_TABS: { id: NavSection; icon: typeof Grid2x2 }[] = [
   { id: 'tools', icon: Wrench },
   { id: 'updates', icon: History },
   { id: 'downloads', icon: Download },
+  { id: 'offers', icon: Bell },
+  { id: 'developer', icon: Code2 },
 ];
 
 const ROLE_LABELS: Record<NonNullable<StaffAccess['role']>, string> = {
@@ -170,7 +172,7 @@ export function Header({
           )}
         </button>
 
-        <nav aria-label="Store navigation" className="flex-1 space-y-1">
+        <nav aria-label="Store navigation" className="flex-1 space-y-1 overflow-y-auto no-scrollbar">
           {railTabs.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
@@ -179,44 +181,49 @@ export function Header({
                 ? updateCount
                 : item.id === 'downloads'
                   ? activeDownloadCount
-                  : 0;
+                  : item.id === 'offers'
+                    ? unreadOfferCount
+                    : 0;
             const showBadge = badgeCount > 0;
+            const badgeLabel =
+              item.id === 'downloads'
+                ? `${badgeCount} active download${badgeCount === 1 ? '' : 's'}`
+                : item.id === 'offers'
+                  ? `${badgeCount} unread offer${badgeCount === 1 ? '' : 's'}`
+                  : `${badgeCount} update${badgeCount === 1 ? '' : 's'} available`;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => onSelectSection(item.id)}
-                className={`relative w-full flex flex-col lg:flex-row items-center lg:gap-3.5 py-2.5 lg:py-3 px-2 lg:px-4 rounded-full transition-colors duration-200 ${
+                className={`group relative w-full flex flex-col lg:flex-row items-center lg:gap-3.5 py-2.5 lg:py-3 px-2 lg:px-4 rounded-full transition-colors duration-200 active:scale-[0.98] ${
                   active
-                    ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] font-semibold'
+                    ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] font-semibold animate-nav-pill'
                     : 'text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] font-medium'
-                }`}
+                } ${item.id === 'offers' ? 'hover-bell' : ''}`}
               >
                 <span className="relative inline-flex items-center justify-center shrink-0">
-                  <Icon className="w-5 h-5" strokeWidth={active ? 2.3 : 1.85} />
+                  <Icon
+                    className={`w-5 h-5 transition-transform duration-200 group-hover:scale-110 ${
+                      active ? 'animate-icon-pop' : ''
+                    }`}
+                    strokeWidth={active ? 2.3 : 1.85}
+                  />
                   {showBadge && (
                     <span
-                      aria-label={
-                        item.id === 'downloads'
-                          ? `${badgeCount} active download${badgeCount === 1 ? '' : 's'}`
-                          : `${badgeCount} update${badgeCount === 1 ? '' : 's'} available`
-                      }
-                      className="lg:hidden absolute -top-1.5 -end-2 min-w-[16px] h-4 px-1 rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)] text-[10px] font-bold leading-none flex items-center justify-center"
+                      aria-label={badgeLabel}
+                      className="lg:hidden absolute -top-1.5 -end-2 min-w-[16px] h-4 px-1 rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)] text-[10px] font-bold leading-none flex items-center justify-center tabular-nums"
                     >
                       {badgeCount > 9 ? '9+' : badgeCount}
                     </span>
                   )}
                 </span>
-                <span className="text-[11px] lg:text-sm mt-1 lg:mt-0 whitespace-nowrap flex-1 text-start">
+                <span className="text-[11px] lg:text-sm mt-1 lg:mt-0 whitespace-nowrap truncate flex-1 text-start">
                   {tabLabels[item.id]}
                 </span>
                 {showBadge && (
                   <span
-                    aria-label={
-                      item.id === 'downloads'
-                        ? `${badgeCount} active download${badgeCount === 1 ? '' : 's'}`
-                        : `${badgeCount} update${badgeCount === 1 ? '' : 's'} available`
-                    }
+                    aria-label={badgeLabel}
                     className="hidden lg:inline-flex min-w-[22px] h-5 px-1.5 rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)] text-[11px] font-bold leading-none items-center justify-center tabular-nums"
                   >
                     {badgeCount > 99 ? '99+' : badgeCount}
@@ -227,17 +234,32 @@ export function Header({
           })}
         </nav>
 
-        <div className="pt-4 border-t border-[var(--md-outline-variant)]/40 space-y-1">
+        <div className="pt-3 border-t border-[var(--md-outline-variant)]/40 space-y-1">
+          <button
+            type="button"
+            onClick={onOpenLibrary}
+            className="group w-full flex flex-col lg:flex-row items-center lg:gap-3.5 py-2.5 px-2 lg:px-4 rounded-full text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] transition-colors active:scale-[0.98]"
+          >
+            <Bookmark className="w-5 h-5 transition-transform duration-200 group-hover:scale-110" strokeWidth={1.85} />
+            <span className="text-[11px] lg:text-sm mt-1 lg:mt-0 whitespace-nowrap">
+              {t.myLibrary}
+            </span>
+          </button>
           <button
             type="button"
             onClick={() => onSelectSection('settings')}
-            className={`w-full flex flex-col lg:flex-row items-center lg:gap-3.5 py-2.5 px-2 lg:px-4 rounded-full transition-colors ${
+            className={`group w-full flex flex-col lg:flex-row items-center lg:gap-3.5 py-2.5 px-2 lg:px-4 rounded-full transition-colors active:scale-[0.98] ${
               activeSection === 'settings'
-                ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] font-semibold'
+                ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] font-semibold animate-nav-pill'
                 : 'text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)]'
             }`}
           >
-            <Settings className="w-5 h-5" strokeWidth={activeSection === 'settings' ? 2.3 : 1.85} />
+            <Settings
+              className={`w-5 h-5 transition-transform duration-200 group-hover:rotate-45 ${
+                activeSection === 'settings' ? 'animate-icon-pop' : ''
+              }`}
+              strokeWidth={activeSection === 'settings' ? 2.3 : 1.85}
+            />
             <span className="text-[11px] lg:text-sm mt-1 lg:mt-0 whitespace-nowrap">
               {t.settings}
             </span>
@@ -287,7 +309,10 @@ export function Header({
                 />
               )}
             </button>
-            <h1 className="hidden md:block font-display text-[22px] lg:text-[24px] font-bold tracking-tight text-[var(--md-on-surface)] truncate">
+            <h1
+              key={activeSection}
+              className="hidden md:block font-display text-[22px] lg:text-[24px] font-bold tracking-tight text-[var(--md-on-surface)] truncate animate-page-enter"
+            >
               {sectionTitles[activeSection]}
             </h1>
           </div>
@@ -324,7 +349,7 @@ export function Header({
               onClick={() => onSelectSection('offers')}
               aria-label={t.notificationsAndOffers}
               title={t.notificationsAndOffers}
-              className={`relative min-w-[42px] min-h-[42px] flex items-center justify-center rounded-full active:scale-95 transition-all ${
+              className={`hover-bell relative min-w-[42px] min-h-[42px] flex items-center justify-center rounded-full active:scale-95 transition-all ${
                 activeSection === 'offers'
                   ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]'
                   : 'bg-[var(--md-surface-container-high)] text-[var(--md-on-surface-variant)] hover:bg-[var(--md-primary-container)] hover:text-[var(--md-on-primary-container)]'
@@ -564,13 +589,18 @@ export function Header({
                 className="flex flex-col items-center justify-center gap-1 min-h-[44px]"
               >
                 <span
-                  className={`relative flex items-center justify-center w-14 h-8 rounded-full transition-all duration-200 ${
+                  className={`relative flex items-center justify-center w-14 h-8 rounded-full transition-colors duration-200 ${
                     active
-                      ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]'
+                      ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] animate-nav-pill'
                       : 'text-[var(--md-on-surface-variant)]'
                   }`}
                 >
-                  <Icon className="w-5 h-5" strokeWidth={active ? 2.3 : 1.85} />
+                  <Icon
+                    className={`w-5 h-5 transition-transform duration-200 ${
+                      active ? 'animate-icon-pop' : ''
+                    }`}
+                    strokeWidth={active ? 2.3 : 1.85}
+                  />
                   {showBadge && (
                     <span
                       aria-label={
