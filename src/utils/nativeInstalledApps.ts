@@ -26,6 +26,10 @@ export interface BuildShelfNativeBridge {
   notifyAppUpdate?: (appId: string, title: string, body: string, packageName: string) => boolean;
   notifyNewApp?: (appId: string, title: string, body: string) => boolean;
   requestNotificationPermission?: () => void;
+  getSystemTheme?: () => string;
+  getPermissionsStatus?: () => string;
+  requestAllPermissions?: () => void;
+  openInstallUnknownAppsSettings?: () => boolean;
   setKeepScreenOn?: (enabled: boolean) => void;
   getAppVersion?: () => string;
   signInWithGoogle?: (webClientId: string) => void;
@@ -47,6 +51,8 @@ export const NATIVE_INSTALL_COMPLETE_EVENT = 'studiostore:install-complete';
 export const NATIVE_GOOGLE_AUTH_RESULT_EVENT = 'studiostore:google-auth-result';
 export const NATIVE_BIOMETRIC_RESULT_EVENT = 'studiostore:biometric-result';
 export const NATIVE_FOLDER_PICKER_RESULT_EVENT = 'studiostore:folder-picker-result';
+export const NATIVE_SYSTEM_THEME_EVENT = 'studiostore:system-theme-changed';
+export const NATIVE_PERMISSIONS_UPDATED_EVENT = 'studiostore:permissions-updated';
 
 function getNativeBridge(): BuildShelfNativeBridge | undefined {
   if (typeof window === 'undefined') return undefined;
@@ -404,6 +410,75 @@ export function requestNativeNotificationPermission(): void {
     bridge.requestNotificationPermission();
   } catch {
     // Ignore
+  }
+}
+
+/** True when running inside the native Android APK shell. */
+export function isNativeAndroidShell(): boolean {
+  return Boolean(getNativeBridge());
+}
+
+/** Read OS dark/light mode directly from Android Configuration.uiMode when available. */
+export function getNativeSystemTheme(): 'dark' | 'light' | null {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.getSystemTheme !== 'function') return null;
+  try {
+    const val = bridge.getSystemTheme()?.trim().toLowerCase();
+    return val === 'dark' ? 'dark' : val === 'light' ? 'light' : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface NativePermissionsStatus {
+  isAndroid: boolean;
+  notificationsGranted: boolean;
+  canInstallPackages: boolean;
+  storageNeeded: boolean;
+  storageGranted: boolean;
+  allGranted: boolean;
+}
+
+/** Read live status of all required Android runtime permissions. */
+export function getNativePermissionsStatus(): NativePermissionsStatus | null {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.getPermissionsStatus !== 'function') return null;
+  try {
+    const raw = bridge.getPermissionsStatus();
+    const parsed = JSON.parse(raw) as Partial<NativePermissionsStatus>;
+    return {
+      isAndroid: true,
+      notificationsGranted: Boolean(parsed.notificationsGranted),
+      canInstallPackages: Boolean(parsed.canInstallPackages),
+      storageNeeded: Boolean(parsed.storageNeeded),
+      storageGranted: parsed.storageGranted !== false,
+      allGranted: Boolean(parsed.allGranted),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Trigger Android runtime permission request dialog for notifications (and legacy storage if applicable). */
+export function requestNativeAllPermissions(): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.requestAllPermissions !== 'function') return false;
+  try {
+    bridge.requestAllPermissions();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Open Android Settings screen for Install Unknown Apps for KM Studio Store. */
+export function openNativeInstallUnknownAppsSettings(): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.openInstallUnknownAppsSettings !== 'function') return false;
+  try {
+    return Boolean(bridge.openInstallUnknownAppsSettings());
+  } catch {
+    return false;
   }
 }
 

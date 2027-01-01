@@ -13,16 +13,23 @@ import {
 } from 'lucide-react';
 import {
   CATEGORY_LABELS,
-  DIAMONDS_DAILY_BONUS,
+  STUDIO_PASS_DIAMOND_PRICE,
   type DiamondClaim,
   type DiamondRankEntry,
   type StoreApp,
   type UserBookmark,
   type UserDownload,
 } from '../types.ts';
-import { DIAMOND_TIERS, getDiamondTier, hasClaimedDailyToday } from '../utils/diamonds.ts';
+import {
+  DIAMOND_TIERS,
+  getDiamondTier,
+  getEffectiveDailyBonus,
+  getStudioPassDaysRemaining,
+  hasClaimedDailyToday,
+  isStudioPassActive,
+} from '../utils/diamonds.ts';
 import { useLanguage } from '../i18n.tsx';
-import { CategoryIconBadge, MetaItem } from './StoreIcons.tsx';
+import { CategoryIconBadge, MetaItem, PassMemberBadge } from './StoreIcons.tsx';
 
 interface LibraryDrawerProps {
   open: boolean;
@@ -44,6 +51,9 @@ interface LibraryDrawerProps {
   onSignIn: () => void;
   onOpenOffers?: () => void;
   unreadOfferCount?: number;
+  passExpiresAt?: string | null;
+  passAppCount?: number;
+  onOpenStudioPass?: () => void;
 }
 
 export function LibraryDrawer({
@@ -66,6 +76,9 @@ export function LibraryDrawer({
   onSignIn,
   onOpenOffers,
   unreadOfferCount = 0,
+  passExpiresAt = null,
+  passAppCount = 0,
+  onOpenStudioPass,
 }: LibraryDrawerProps) {
   const { t, lang } = useLanguage();
 
@@ -83,6 +96,9 @@ export function LibraryDrawer({
   const tier = getDiamondTier(totalEarned);
   const dailyClaimed = hasClaimedDailyToday(diamondClaims);
   const currentRankEntry = leaderboard.find((e) => e.isCurrentUser);
+  const passActive = isStudioPassActive(passExpiresAt);
+  const passDaysLeft = getStudioPassDaysRemaining(passExpiresAt);
+  const dailyBonusAmount = getEffectiveDailyBonus(passActive);
 
   return (
     <div
@@ -115,13 +131,14 @@ export function LibraryDrawer({
           <section className="rounded-[28px] p-5 bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] space-y-4">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <p className="text-xs font-semibold opacity-80">{t.diamonds}</p>
                   {currentRankEntry && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-[var(--md-surface-container-lowest)]/75 px-2 py-0.5 text-[10.5px] font-bold text-[var(--md-on-surface)] tabular-nums">
                       <Crown className="w-3 h-3 text-amber-500" />#{currentRankEntry.rank}
                     </span>
                   )}
+                  {passActive && <PassMemberBadge label="Pass Member" />}
                 </div>
                 <p className="mt-1 font-display text-4xl font-extrabold tracking-tight tabular-nums leading-none">
                   {diamonds.toLocaleString()}
@@ -161,7 +178,14 @@ export function LibraryDrawer({
             {/* Daily +10 Diamonds Claim Card */}
             <div className="rounded-2xl bg-[var(--md-surface-container-lowest)]/80 p-3.5 text-[var(--md-on-surface)] flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <p className="text-xs font-bold">{t.dailyDiamondsTitle}</p>
+                <p className="text-xs font-bold inline-flex items-center gap-1.5">
+                  <span>{t.dailyDiamondsTitle}</span>
+                  {passActive && (
+                    <span className="rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wide">
+                      2× Pass
+                    </span>
+                  )}
+                </p>
                 <p className="mt-0.5 text-[11px] text-[var(--md-on-surface-variant)] leading-snug">
                   {t.dailyDiamondsDesc}
                 </p>
@@ -183,13 +207,41 @@ export function LibraryDrawer({
                   </>
                 ) : (
                   <>
-                    <Gem className="w-3.5 h-3.5" />+{DIAMONDS_DAILY_BONUS}
+                    <Gem className="w-3.5 h-3.5" />+{dailyBonusAmount}
                   </>
                 )}
               </button>
             </div>
 
             <p className="text-xs opacity-85 leading-relaxed">{t.diamondsHint}</p>
+
+            {onOpenStudioPass && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenStudioPass();
+                }}
+                className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-[#D91E18] text-white text-xs font-semibold flex items-center justify-between gap-2 shadow-sm hover:brightness-105 active:scale-[0.99] transition"
+              >
+                <span className="inline-flex items-center gap-2.5 text-left min-w-0">
+                  <span className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+                    <Crown className="w-4 h-4 text-white" strokeWidth={2.4} />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block font-bold leading-tight truncate">
+                      Studio Store Pass
+                    </span>
+                    <span className="block text-[10.5px] opacity-90 tabular-nums truncate">
+                      {passActive
+                        ? `Active · ${passDaysLeft}d left`
+                        : `${STUDIO_PASS_DIAMOND_PRICE} Diamonds / mo${passAppCount > 0 ? ` · ${passAppCount} apps` : ''}`}
+                    </span>
+                  </span>
+                </span>
+                <ChevronRight className="w-4 h-4 shrink-0 rtl:rotate-180" />
+              </button>
+            )}
 
             {hasSpecialApps && onOpenSpecialOfferPopup && (
               <button

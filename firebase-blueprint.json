@@ -372,6 +372,12 @@
         "downloadRewardDiamonds": {
           "type": "integer"
         },
+        "inStudioPass": {
+          "type": "boolean"
+        },
+        "passExclusive": {
+          "type": "boolean"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -519,6 +525,9 @@
         "comment": {
           "type": "string",
           "maxLength": 1200
+        },
+        "isPassSubscriber": {
+          "type": "boolean"
         },
         "createdAt": {
           "type": "string",
@@ -816,6 +825,54 @@
         }
       },
       "required": ["id", "userId", "appId", "appTitle", "version", "amount", "claimedAt"]
+    },
+    "AppDailyStat": {
+      "title": "AppDailyStat",
+      "description": "Per-app daily download counter rolled up by UTC date (YYYY-MM-DD).",
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["date", "appId", "count", "updatedAt"]
+    },
+    "StudioPass": {
+      "title": "StudioPass",
+      "description": "Per-user Studio Store Pass monthly subscription record purchased with Diamonds (700/month).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "expiresAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -847,6 +904,10 @@
       "schema": { "$ref": "#/entities/AppReview" },
       "description": "User ratings and written reviews for published apps (1 per user)."
     },
+    "/apps/{appId}/dailyStats/{dateKey}": {
+      "schema": { "$ref": "#/entities/AppDailyStat" },
+      "description": "Daily download counter documents readable only by store staff and the app owner."
+    },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/AppReport" },
       "description": "Moderation reports submitted by users against app listings."
@@ -866,6 +927,10 @@
     "/users/{userId}/rewards/summary": {
       "schema": { "$ref": "#/entities/DiamondSummary" },
       "description": "Per-user diamond rewards balance and total downloads rewarded."
+    },
+    "/users/{userId}/rewards/studioPass": {
+      "schema": { "$ref": "#/entities/StudioPass" },
+      "description": "Per-user Studio Store Pass subscription expiry date."
     },
     "/users/{userId}/diamondClaims/{claimId}": {
       "schema": { "$ref": "#/entities/DiamondClaim" },

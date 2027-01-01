@@ -9,6 +9,7 @@ import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
@@ -222,6 +223,148 @@ class StudioStoreBridge(
             if (!isOriginAllowed(webView.url)) return@post
             webView.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('$JS_BIOMETRIC_RESULT_EVENT', { detail: $payload }));",
+                null
+            )
+        }
+    }
+
+    @JavascriptInterface
+    fun getSystemTheme(): String {
+        return try {
+            val nightModeFlags = appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            if (nightModeFlags == Configuration.UI_MODE_NIGHT_YES) "dark" else "light"
+        } catch (_: Throwable) {
+            "light"
+        }
+    }
+
+    fun dispatchSystemThemeChanged() {
+        val theme = getSystemTheme()
+        val payload = JSONObject().apply {
+            put("theme", theme)
+        }.toString()
+        mainHandler.post {
+            if (!isOriginAllowed(webView.url)) return@post
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('$JS_SYSTEM_THEME_EVENT', { detail: $payload }));",
+                null
+            )
+        }
+    }
+
+    @JavascriptInterface
+    fun getPermissionsStatus(): String {
+        val notificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ActivityCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        val canInstallPackages = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                packageManager.canRequestPackageInstalls()
+            } catch (_: Throwable) {
+                false
+            }
+        } else {
+            true
+        }
+        val storageNeeded = Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2
+        val storageGranted = if (storageNeeded) {
+            ActivityCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        val allGranted = notificationsGranted && canInstallPackages && storageGranted
+        return JSONObject().apply {
+            put("isAndroid", true)
+            put("notificationsGranted", notificationsGranted)
+            put("canInstallPackages", canInstallPackages)
+            put("storageNeeded", storageNeeded)
+            put("storageGranted", storageGranted)
+            put("allGranted", allGranted)
+        }.toString()
+    }
+
+    @JavascriptInterface
+    fun requestAllPermissions() {
+        if (!originAllowed) return
+        val toRequest = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ActivityCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            toRequest.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2 &&
+            ActivityCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            toRequest.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            toRequest.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        if (toRequest.isNotEmpty()) {
+            mainHandler.post {
+                try {
+                    ActivityCompat.requestPermissions(
+                        activity,
+                        toRequest.toTypedArray(),
+                        REQ_ALL_PERMISSIONS
+                    )
+                } catch (_: Throwable) {
+                    dispatchPermissionsUpdated()
+                }
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            openInstallUnknownAppsSettings()
+        } else {
+            dispatchPermissionsUpdated()
+        }
+    }
+
+    @JavascriptInterface
+    fun openInstallUnknownAppsSettings(): Boolean {
+        if (!originAllowed) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+        return try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${appContext.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            mainHandler.post {
+                try {
+                    if (intent.resolveActivity(packageManager) != null) {
+                        appContext.startActivity(intent)
+                    }
+                } catch (_: Throwable) {
+                    // Ignore
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun dispatchPermissionsUpdated() {
+        val statusJson = getPermissionsStatus()
+        mainHandler.post {
+            if (!isOriginAllowed(webView.url)) return@post
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('$JS_PERMISSIONS_UPDATED_EVENT', { detail: $statusJson }));",
                 null
             )
         }
@@ -539,7 +682,113 @@ class StudioStoreBridge(
             val (owner, repo, branch, path) = match.destructured
             return "https://raw.githubusercontent.com/$owner/$repo/$branch/$path"
         }
+        val driveId = extractGoogleDriveId(trimmed)
+        if (driveId != null && !trimmed.contains("/api/drive/download/", ignoreCase = true)) {
+            return "https://drive.usercontent.google.com/download?id=$driveId&export=download&confirm=t"
+        }
+        if (trimmed.contains("dropbox.com/", ignoreCase = true)) {
+            return try {
+                val uri = Uri.parse(trimmed)
+                val builder = uri.buildUpon().clearQuery()
+                for (name in uri.queryParameterNames) {
+                    if (!name.equals("dl", ignoreCase = true)) {
+                        uri.getQueryParameter(name)?.let { builder.appendQueryParameter(name, it) }
+                    }
+                }
+                builder.appendQueryParameter("dl", "1")
+                builder.build().toString()
+            } catch (_: Throwable) {
+                trimmed
+            }
+        }
         return trimmed
+    }
+
+    private fun extractGoogleDriveId(url: String): String? {
+        val lower = url.lowercase()
+        if (!lower.contains("drive.google.com") &&
+            !lower.contains("drive.usercontent.google.com") &&
+            !lower.contains("docs.google.com")
+        ) {
+            return null
+        }
+        Regex("/file/d/([a-zA-Z0-9_-]{10,128})").find(url)?.groupValues?.getOrNull(1)?.let { return it }
+        Regex("[?&]id=([a-zA-Z0-9_-]{10,128})").find(url)?.groupValues?.getOrNull(1)?.let { return it }
+        return null
+    }
+
+    private fun isGoogleDriveHost(host: String?): Boolean {
+        val h = host?.lowercase().orEmpty()
+        return h == "drive.google.com" ||
+            h == "drive.usercontent.google.com" ||
+            h == "docs.google.com" ||
+            h.endsWith(".googleusercontent.com")
+    }
+
+    private fun decodeBasicHtmlEntities(input: String): String {
+        return input
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+    }
+
+    private fun extractDriveConfirmUrlFromHtml(html: String): String? {
+        val formRegex = Regex(
+            "<form[^>]*id=[\"']download-form[\"'][^>]*action=[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)</form>",
+            RegexOption.IGNORE_CASE
+        )
+        val formMatch = formRegex.find(html)
+        if (formMatch != null) {
+            val actionUrl = decodeBasicHtmlEntities(formMatch.groupValues[1])
+            val formBody = formMatch.groupValues[2]
+            return try {
+                val baseUri = Uri.parse(actionUrl)
+                if (!isGoogleDriveHost(baseUri.host)) return null
+                val params = linkedMapOf<String, String>()
+                for (name in baseUri.queryParameterNames) {
+                    params[name] = baseUri.getQueryParameter(name).orEmpty()
+                }
+                val inputRegex = Regex("<input[^>]*type=[\"']hidden[\"'][^>]*>", RegexOption.IGNORE_CASE)
+                val nameRegex = Regex("name=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                val valueRegex = Regex("value=[\"']([^\"']*)[\"']", RegexOption.IGNORE_CASE)
+                for (m in inputRegex.findAll(formBody)) {
+                    val tag = m.value
+                    val n = nameRegex.find(tag)?.groupValues?.getOrNull(1) ?: continue
+                    val v = decodeBasicHtmlEntities(valueRegex.find(tag)?.groupValues?.getOrNull(1).orEmpty())
+                    params[n] = v
+                }
+                if (!params.containsKey("confirm")) {
+                    params["confirm"] = "t"
+                }
+                val builder = baseUri.buildUpon().clearQuery()
+                for ((k, v) in params) {
+                    builder.appendQueryParameter(k, v)
+                }
+                builder.build().toString()
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val hrefRegex = Regex(
+            "href=[\"'](https://drive(?:\\.usercontent)?\\.google\\.com/[^\"']*confirm=[^\"']+)[\"']",
+            RegexOption.IGNORE_CASE
+        )
+        return hrefRegex.find(html)?.groupValues?.getOrNull(1)?.let { decodeBasicHtmlEntities(it) }
+    }
+
+    private fun readErrorStreamSnippet(conn: HttpURLConnection): String {
+        return try {
+            val stream = conn.errorStream ?: conn.inputStream ?: return ""
+            stream.bufferedReader(Charsets.UTF_8).use { reader ->
+                val buf = CharArray(8192)
+                val len = reader.read(buf)
+                if (len > 0) String(buf, 0, len) else ""
+            }
+        } catch (_: Throwable) {
+            ""
+        }
     }
 
     private fun streamApkIntoPackageInstaller(
@@ -554,14 +803,49 @@ class StudioStoreBridge(
         val cookieJar = mutableMapOf<String, String>()
         try {
             dispatchInstallProgress(targetPkg, 0, "downloading", appId)
-            connection = openHttpsConnectionWithRedirects(apkUrl, 6, cookieJar)
+            connection = openHttpsConnectionWithRedirects(apkUrl, 8, cookieJar)
             val responseCode = connection.responseCode
             if (responseCode !in 200..299) {
+                val errType = connection.contentType?.lowercase().orEmpty()
+                if (errType.contains("application/json")) {
+                    val body = readErrorStreamSnippet(connection)
+                    val serverMsg = try {
+                        JSONObject(body).optString("error", "").trim()
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    if (serverMsg.isNotEmpty()) {
+                        throw IllegalStateException(serverMsg)
+                    }
+                }
                 throw IllegalStateException("Download server returned HTTP $responseCode.")
             }
 
             val contentType = connection.contentType?.lowercase().orEmpty()
-            if (contentType.contains("text/html") || contentType.contains("application/json")) {
+            if (contentType.contains("application/json")) {
+                val body = readErrorStreamSnippet(connection)
+                val serverMsg = try {
+                    JSONObject(body).optString("error", "").trim()
+                } catch (_: Throwable) {
+                    ""
+                }
+                if (serverMsg.isNotEmpty()) {
+                    throw IllegalStateException(serverMsg)
+                }
+                throw IllegalStateException(
+                    "That download link returned a webpage or API response instead of an APK binary. Use a direct HTTPS .apk link."
+                )
+            }
+            if (contentType.contains("text/html")) {
+                val body = readErrorStreamSnippet(connection)
+                if (body.contains("accounts.google.com", ignoreCase = true) ||
+                    body.contains("ServiceLogin", ignoreCase = true) ||
+                    body.contains("You need access", ignoreCase = true)
+                ) {
+                    throw IllegalStateException(
+                        "This APK is private in Google Drive. Share it as 'Anyone with the link' or click Authorize for all users in Admin Studio."
+                    )
+                }
                 throw IllegalStateException(
                     "That download link returned a webpage or browser check instead of an APK binary. Use a direct HTTPS .apk link."
                 )
@@ -765,9 +1049,57 @@ class StudioStoreBridge(
                 if (location.isNullOrBlank() || redirects >= maxRedirects) {
                     throw IllegalStateException("Too many redirects while downloading APK.")
                 }
-                current = URL(URL(current), location).toString()
+                val nextUrl = URL(URL(current), location).toString()
+                val nextHost = Uri.parse(nextUrl).host?.lowercase().orEmpty()
+                if (nextHost == "accounts.google.com") {
+                    throw IllegalStateException(
+                        "This APK is private in Google Drive. Share it as 'Anyone with the link' or click Authorize for all users in Admin Studio."
+                    )
+                }
+                current = nextUrl
                 redirects++
                 continue
+            }
+            val respType = conn.contentType?.lowercase().orEmpty()
+            if (code in 200..299 && respType.contains("text/html") && isGoogleDriveHost(uri.host)) {
+                val html = try {
+                    conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                        val sb = StringBuilder()
+                        val buf = CharArray(8192)
+                        while (sb.length < 128_000) {
+                            val read = reader.read(buf)
+                            if (read == -1) break
+                            sb.append(buf, 0, read)
+                        }
+                        sb.toString()
+                    }
+                } catch (_: Throwable) {
+                    ""
+                }
+                conn.disconnect()
+                if (html.contains("accounts.google.com", ignoreCase = true) ||
+                    html.contains("ServiceLogin", ignoreCase = true) ||
+                    html.contains("You need access", ignoreCase = true)
+                ) {
+                    throw IllegalStateException(
+                        "This APK is private in Google Drive. Share it as 'Anyone with the link' or click Authorize for all users in Admin Studio."
+                    )
+                }
+                val confirmUrl = extractDriveConfirmUrlFromHtml(html)
+                if (!confirmUrl.isNullOrBlank() && redirects < maxRedirects) {
+                    current = confirmUrl
+                    redirects++
+                    continue
+                }
+                val driveId = extractGoogleDriveId(current)
+                if (driveId != null && !current.contains("confirm=", ignoreCase = true) && redirects < maxRedirects) {
+                    current = "https://drive.usercontent.google.com/download?id=$driveId&export=download&confirm=t"
+                    redirects++
+                    continue
+                }
+                throw IllegalStateException(
+                    "Google Drive returned a browser check page instead of the APK file. Verify the file is shared as 'Anyone with the link'."
+                )
             }
             return conn
         }
@@ -1207,12 +1539,15 @@ class StudioStoreBridge(
         const val JS_GOOGLE_AUTH_RESULT_EVENT = "studiostore:google-auth-result"
         const val JS_BIOMETRIC_RESULT_EVENT = "studiostore:biometric-result"
         const val JS_FOLDER_PICKER_RESULT_EVENT = "studiostore:folder-picker-result"
+        const val JS_SYSTEM_THEME_EVENT = "studiostore:system-theme-changed"
+        const val JS_PERMISSIONS_UPDATED_EVENT = "studiostore:permissions-updated"
         const val UPDATES_CHANNEL_ID = "studio_store_updates"
         const val NEW_APPS_CHANNEL_ID = "studio_store_new_apps"
         private const val PREFS_INSTALLED_PKGS = "studio_store_installed_pkgs"
         private const val PREFS_TRACKED_DOWNLOADS = "studio_store_tracked_downloads"
         private const val NOTIFICATION_ACCENT_COLOR = 0xFFD91E18.toInt()
         const val REQ_POST_NOTIFICATIONS = 1042
+        const val REQ_ALL_PERMISSIONS = 1043
         private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
         private const val MAX_BATCH_SIZE = 200
         private const val MAX_INPUT_LENGTH = 32_000

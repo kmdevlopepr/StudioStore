@@ -53,10 +53,12 @@ import { getReadableErrorMessage } from '../utils/errors.ts';
 import { AppBannerCard, FeaturedBannerPreview } from './AppCard.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
 import { FileDropzoneButton, FilePickerButton } from './FilePickerButton.tsx';
-import { CategoryIconBadge } from './StoreIcons.tsx';
+import { CategoryIconBadge, PassExclusiveBadge, StudioPassBadge } from './StoreIcons.tsx';
 import { resolveImageUrl } from '../utils/imageUrl.ts';
 import {
   connectGoogleDrive,
+  disconnectGoogleDrive,
+  getDriveAccountEmail,
   hasDriveAccessToken,
   subscribeDriveConnection,
 } from '../firebase.ts';
@@ -155,6 +157,7 @@ export function AdminAppForm({
   const [coverPreset, setCoverPreset] = useState(initialApp?.coverPreset || COVER_PRESETS[0].id);
   const [coverUrl, setCoverUrl] = useState(initialApp?.coverUrl ?? COVER_PRESETS[0].url);
   const [featuredBgUrl, setFeaturedBgUrl] = useState(initialApp?.featuredBgUrl || '');
+  const [promoVideoUrl, setPromoVideoUrl] = useState(initialApp?.promoVideoUrl || '');
   const [featuredGradient, setFeaturedGradient] = useState(
     initialApp?.featuredGradient || FEATURED_GRADIENT_PRESETS[0].css
   );
@@ -168,6 +171,8 @@ export function AdminAppForm({
   const [uploadingShot, setUploadingShot] = useState(false);
   const [sha256, setSha256] = useState(initialApp?.sha256 || '');
   const [featured, setFeatured] = useState(initialApp?.featured ?? false);
+  const [inStudioPass, setInStudioPass] = useState(Boolean(initialApp?.inStudioPass));
+  const [passExclusive, setPassExclusive] = useState(Boolean(initialApp?.passExclusive));
   const [status, setStatus] = useState<AppStatus>(
     initialApp?.status || 'published'
   );
@@ -316,11 +321,11 @@ export function AdminAppForm({
     await inspectAndPrepareApk(file);
   };
 
-  const handleConnectGoogleDrive = async () => {
+  const handleConnectGoogleDrive = async (chooseAccount = true) => {
     setDriveUploadError('');
     setConnectingDrive(true);
     try {
-      await connectGoogleDrive();
+      await connectGoogleDrive({ forcePrompt: true, chooseAccount });
       const s = await fetchGoogleDriveStorageStatus({ interactive: false });
       setDriveStatus(s);
     } catch (err) {
@@ -330,6 +335,13 @@ export function AdminAppForm({
     } finally {
       setConnectingDrive(false);
     }
+  };
+
+  const handleDisconnectGoogleDrive = () => {
+    disconnectGoogleDrive();
+    setDriveStatus(null);
+    setDriveUploadInfo(null);
+    setDriveUploadError('');
   };
 
   const handleRefreshDriveStatus = async () => {
@@ -543,10 +555,13 @@ export function AdminAppForm({
           coverUrl,
           coverPreset,
           featuredBgUrl,
+          promoVideoUrl: promoVideoUrl.trim(),
           featuredGradient,
           featuredOrder,
           sha256,
           featured: isDeveloperMode ? false : featured,
+          inStudioPass: isDeveloperMode ? false : Boolean(inStudioPass || passExclusive),
+          passExclusive: isDeveloperMode ? false : passExclusive,
           status,
           changelog,
           packageName,
@@ -599,10 +614,13 @@ export function AdminAppForm({
     coverUrl,
     coverPreset,
     featuredBgUrl,
+    promoVideoUrl: promoVideoUrl.trim(),
     featuredGradient,
     featuredOrder,
     sha256,
     featured,
+    inStudioPass: isDeveloperMode ? false : Boolean(inStudioPass || passExclusive),
+    passExclusive: isDeveloperMode ? false : passExclusive,
     status,
     downloadCount: initialApp?.downloadCount || 0,
     changelog,
@@ -1097,6 +1115,82 @@ export function AdminAppForm({
                 </p>
               </div>
             )}
+
+            {!isDeveloperMode && (
+              <div className="sm:col-span-3 space-y-3 rounded-2xl border border-amber-500/30 bg-gradient-to-r from-amber-500/10 via-orange-500/10 to-[#D91E18]/10 px-4 py-3.5">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white">
+                        Include in Studio Store Pass
+                      </span>
+                      <StudioPassBadge label="Pass" />
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-zinc-300">
+                      Users with an active Studio Store Pass (700 Diamonds / month) can unlock and install this app with no extra Diamonds.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={inStudioPass || passExclusive}
+                    aria-label="Include in Studio Store Pass"
+                    onClick={() => {
+                      const next = !(inStudioPass || passExclusive);
+                      setInStudioPass(next);
+                      if (!next) setPassExclusive(false);
+                    }}
+                    className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                      inStudioPass || passExclusive
+                        ? 'bg-gradient-to-r from-amber-500 to-[#D91E18]'
+                        : 'bg-slate-300 dark:bg-zinc-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                        inStudioPass || passExclusive ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="border-t border-amber-500/20 pt-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white">
+                        Subscribers Only (Pass Exclusive)
+                      </span>
+                      <PassExclusiveBadge label="Subscribers Only" />
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-zinc-300">
+                      Lock this app exclusively for active Studio Store Pass subscribers. Non-subscribers are prompted to subscribe.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={passExclusive}
+                    aria-label="Subscribers Only (Pass Exclusive)"
+                    onClick={() => {
+                      const next = !passExclusive;
+                      setPassExclusive(next);
+                      if (next) setInStudioPass(true);
+                    }}
+                    className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                      passExclusive
+                        ? 'bg-gradient-to-r from-purple-700 via-fuchsia-600 to-amber-500'
+                        : 'bg-slate-300 dark:bg-zinc-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                        passExclusive ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1362,14 +1456,17 @@ export function AdminAppForm({
                     {checkingDrive
                       ? 'Checking Drive…'
                       : driveConnected
-                      ? driveStatus?.userEmail
-                        ? `Connected (${driveStatus.userEmail})`
+                      ? driveStatus?.userEmail || getDriveAccountEmail()
+                        ? `Connected (${driveStatus?.userEmail || getDriveAccountEmail()})`
                         : 'Google Drive connected'
                       : 'Connect Google Drive'}
                   </span>
                 </div>
                 <p className="text-[11px] leading-relaxed text-slate-600 dark:text-zinc-400">
-                  Stores APKs directly in your Google Drive <code className="font-mono font-semibold text-slate-900 dark:text-zinc-200">StudioStore APKs</code> folder with public download sharing (up to <strong>{maxLabel}</strong> per APK).
+                  {isDeveloperMode
+                    ? 'Uploads APKs directly to your own Google Drive '
+                    : 'Stores APKs directly in your Google Drive '}
+                  <code className="font-mono font-semibold text-slate-900 dark:text-zinc-200">StudioStore APKs</code> folder with public download sharing (up to <strong>{maxLabel}</strong> per APK).
                   {driveConnected && driveStatus
                     ? ` Used ${formatDriveSize(driveStatus.quotaUsageBytes)} of ${formatDriveSize(
                         driveStatus.quotaLimitBytes
@@ -1384,11 +1481,11 @@ export function AdminAppForm({
                 )}
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {!driveConnected && (
+                  {!driveConnected ? (
                     <button
                       type="button"
                       disabled={connectingDrive || uploadingApkToDrive}
-                      onClick={handleConnectGoogleDrive}
+                      onClick={() => handleConnectGoogleDrive(true)}
                       className="min-h-[36px] px-4 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#1E232D] hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-900 dark:text-zinc-100 inline-flex items-center gap-2 transition-colors disabled:opacity-60"
                     >
                       <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -1397,8 +1494,27 @@ export function AdminAppForm({
                         <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
                         <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
                       </svg>
-                      <span>{connectingDrive ? 'Connecting…' : 'Connect Google Drive'}</span>
+                      <span>{connectingDrive ? 'Connecting…' : 'Connect your Google Drive'}</span>
                     </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={connectingDrive || uploadingApkToDrive}
+                        onClick={() => handleConnectGoogleDrive(true)}
+                        className="min-h-[36px] px-3.5 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#1E232D] hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-medium text-slate-800 dark:text-zinc-200 inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                      >
+                        {connectingDrive ? 'Switching…' : 'Switch account'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={connectingDrive || uploadingApkToDrive}
+                        onClick={handleDisconnectGoogleDrive}
+                        className="min-h-[36px] px-3.5 rounded-full border border-rose-200 dark:border-rose-500/30 bg-white dark:bg-[#1E232D] hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-medium text-rose-700 dark:text-rose-300 inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                      >
+                        Disconnect
+                      </button>
+                    </>
                   )}
 
                   {selectedApkFile ? (
@@ -1805,6 +1921,25 @@ export function AdminAppForm({
             }
             className={`${inputClass} font-mono text-xs`}
           />
+
+          <div className="pt-2 border-t border-slate-200/80 dark:border-zinc-800 space-y-1.5">
+            <label htmlFor="app-promo-video-url" className="block text-xs font-semibold text-[#111318] dark:text-white">
+              YouTube promo video URL <span className="font-normal text-slate-500 dark:text-zinc-400">(optional)</span>
+            </label>
+            <input
+              id="app-promo-video-url"
+              type="text"
+              inputMode="url"
+              maxLength={FIELD_LIMITS.urlMax}
+              value={promoVideoUrl}
+              onChange={(e) => setPromoVideoUrl(e.target.value)}
+              placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/..."
+              className={`${inputClass} font-mono text-xs`}
+            />
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+              Plays as a raw, chromeless muted background behind the app logo and header with no YouTube buttons or timeline. If the video fails to load, the background image is shown automatically.
+            </p>
+          </div>
         </div>
 
         {/* Age Rating & Searchable Tags */}

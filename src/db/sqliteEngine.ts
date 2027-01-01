@@ -239,6 +239,7 @@ CREATE TABLE IF NOT EXISTS apps (
   cover_url            TEXT NOT NULL DEFAULT '',
   cover_preset         TEXT NOT NULL DEFAULT 'minimal-slate',
   featured_bg_url      TEXT NOT NULL DEFAULT '',
+  promo_video_url      TEXT NOT NULL DEFAULT '',
   featured_gradient    TEXT NOT NULL DEFAULT '',
   featured_order       INTEGER NOT NULL DEFAULT 0,
   sha256               TEXT NOT NULL DEFAULT '',
@@ -256,8 +257,16 @@ CREATE TABLE IF NOT EXISTS apps (
   review_note          TEXT NOT NULL DEFAULT '',
   diamond_price            INTEGER NOT NULL DEFAULT 0,
   download_reward_diamonds INTEGER NOT NULL DEFAULT 0,
+  in_studio_pass           INTEGER NOT NULL DEFAULT 0,
+  pass_exclusive           INTEGER NOT NULL DEFAULT 0,
   created_at               TEXT NOT NULL DEFAULT '',
   updated_at               TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS studio_pass_subscriptions (
+  user_id    TEXT PRIMARY KEY,
+  expires_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS releases (
@@ -283,8 +292,9 @@ CREATE TABLE IF NOT EXISTS reviews (
   user_name  TEXT NOT NULL,
   user_photo TEXT NOT NULL DEFAULT '',
   rating     INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
-  comment    TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL DEFAULT '',
+  comment            TEXT NOT NULL DEFAULT '',
+  is_pass_subscriber INTEGER NOT NULL DEFAULT 0,
+  created_at         TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (app_id, user_id),
   FOREIGN KEY (app_id) REFERENCES apps(id) ON DELETE CASCADE
@@ -437,6 +447,7 @@ function ensureSchema(db: Database): void {
   ensureColumn(db, 'apps', 'country_mode', "TEXT NOT NULL DEFAULT 'all'");
   ensureColumn(db, 'apps', 'countries_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'apps', 'featured_bg_url', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'apps', 'promo_video_url', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'apps', 'featured_gradient', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'apps', 'featured_order', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'apps', 'cover_preset', "TEXT NOT NULL DEFAULT 'minimal-slate'");
@@ -447,6 +458,16 @@ function ensureSchema(db: Database): void {
   ensureColumn(db, 'apps', 'review_note', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'apps', 'diamond_price', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'apps', 'download_reward_diamonds', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'apps', 'in_studio_pass', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'apps', 'pass_exclusive', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'reviews', 'is_pass_subscriber', 'INTEGER NOT NULL DEFAULT 0');
+  db.run(`
+    CREATE TABLE IF NOT EXISTS studio_pass_subscriptions (
+      user_id    TEXT PRIMARY KEY,
+      expires_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `);
   ensureColumn(db, 'store_config', 'trending_items_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'store_config', 'offers_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'store_config', 'hide_default_catalog', 'INTEGER NOT NULL DEFAULT 1');

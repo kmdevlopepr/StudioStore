@@ -5,6 +5,7 @@ import {
   Bookmark,
   Clock,
   Code2,
+  Crown,
   Feather,
   Flame,
   Gamepad2,
@@ -25,7 +26,8 @@ import {
 import { getReadableErrorMessage } from './utils/errors.ts';
 import {
   DEFAULT_STORE_CONFIG,
-  DIAMONDS_DAILY_BONUS,
+  STUDIO_PASS_DIAMOND_PRICE,
+  STUDIO_PASS_MONTHLY_GIFT,
   type DeveloperProfile,
   type DiamondClaim,
   type DiamondRankEntry,
@@ -45,19 +47,23 @@ import {
   checkStaffAccess,
   claimDailyDiamonds,
   claimOfferReward,
+  claimStudioPassMonthlyGift,
   fetchDiamondsLeaderboard,
   fetchMyDeveloperProfile,
   fetchStoreApps,
   fetchStoreConfig,
+  fetchTopStoreComments,
   fetchUnlockedAppIds,
   fetchUserDiamonds,
   fetchUserLibrary,
   fetchUserOfferStates,
+  fetchUserStudioPassExpiry,
   getCurrentSessionUser,
   getSessionProvider,
   hasCloudAuthSession,
   markAllOffersRead,
   purchaseAppWithDiamonds,
+  purchaseStudioStorePass,
   readCachedPublicApps,
   readCachedStoreConfig,
   recordUserDownload,
@@ -68,6 +74,7 @@ import {
   syncGoogleUserToSqlite,
   syncUserProfile,
   toggleBookmark,
+  type TopStoreComment,
 } from './services/storeService.ts';
 import {
   isCapacitorAndroidShell,
@@ -78,9 +85,13 @@ import {
   awardGuestDiamonds,
   buildDiamondClaimId,
   getAppDownloadReward,
+  getStudioPassDaysRemaining,
   getTodayDateKey,
   hasClaimedDailyToday,
+  isStudioPassActive,
   loadGuestDiamonds,
+  loadPassGoldBadgeEnabled,
+  savePassGoldBadgeEnabled,
 } from './utils/diamonds.ts';
 import { isSafeDownloadUrl } from './utils/sqlExport.ts';
 import {
@@ -110,7 +121,7 @@ import {
 } from './components/AppCard.tsx';
 import { CategoriesView } from './components/CategoriesView.tsx';
 import { TrendingSection } from './components/TrendingSection.tsx';
-import { M3_TONE_CLASSES, type M3Tone } from './components/StoreIcons.tsx';
+import { M3_TONE_CLASSES, PassMemberBadge, type M3Tone } from './components/StoreIcons.tsx';
 import { AppDetailModal } from './components/AppDetailModal.tsx';
 import type { PlayInstallState } from './components/PlayInstallProgress.tsx';
 import { LibraryDrawer } from './components/LibraryDrawer.tsx';
@@ -124,6 +135,10 @@ import { DeveloperPortal } from './components/DeveloperPortal.tsx';
 import { NotificationsOffersPage } from './components/NotificationsOffersPage.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { DiamondsOfferPopupModal } from './components/DiamondsOfferPopupModal.tsx';
+import { StudioPassModal } from './components/StudioPassModal.tsx';
+import { TopCommentsSlider } from './components/TopCommentsSlider.tsx';
+import { FirstRunPermissionsModal } from './components/FirstRunPermissionsModal.tsx';
+import { AppIconTile } from './components/AppIconTile.tsx';
 import { useLanguage } from './i18n.tsx';
 import {
   evaluateDeviceUpdates,
@@ -137,6 +152,7 @@ import {
   NATIVE_INSTALLED_APPS_EVENT,
   NATIVE_INSTALL_COMPLETE_EVENT,
   NATIVE_INSTALL_PROGRESS_EVENT,
+  NATIVE_SYSTEM_THEME_EVENT,
   hasNativeAppDetector,
   hasNativeBiometric,
   launchNativeApp,
@@ -210,6 +226,7 @@ function StudioStoreApp() {
   const [selectedApp, setSelectedApp] = useState<StoreApp | null>(null);
   const [adminEditApp, setAdminEditApp] = useState<StoreApp | null>(null);
   const [adminReleaseApp, setAdminReleaseApp] = useState<StoreApp | null>(null);
+  const [developerEditApp, setDeveloperEditApp] = useState<StoreApp | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const authGenRef = useRef(0);
   const appliedUidRef = useRef<string | null>(null);
@@ -234,11 +251,21 @@ function StudioStoreApp() {
   const [leaderboard, setLeaderboard] = useState<DiamondRankEntry[]>([]);
   const [claimingDaily, setClaimingDaily] = useState(false);
   const [offerPopupOpen, setOfferPopupOpen] = useState(false);
+  const [studioPassExpiresAt, setStudioPassExpiresAt] = useState<string | null>(null);
+  const [studioPassOpen, setStudioPassOpen] = useState(false);
+  const [purchasingPass, setPurchasingPass] = useState(false);
+  const [claimingPassGift, setClaimingPassGift] = useState(false);
+  const [passGoldBadge, setPassGoldBadge] = useState<boolean>(() => loadPassGoldBadgeEnabled());
+  const [topComments, setTopComments] = useState<TopStoreComment[]>([]);
 
   const [managedDownloads, setManagedDownloads] = useState<DownloadRecord[]>(() =>
     loadDownloadHistory()
   );
   const [installStates, setInstallStates] = useState<Record<string, PlayInstallState>>({});
+  const [pendingAutoOpen, setPendingAutoOpen] = useState<{
+    app: StoreApp;
+    secondsLeft: number;
+  } | null>(null);
   const [realPkgByAppId, setRealPkgByAppId] = useState<Record<string, string>>(() => {
     try {
       const raw = localStorage.getItem('studiostore-real-pkgs-v1');
@@ -260,6 +287,9 @@ function StudioStoreApp() {
   const lastScanRunRef = useRef(0);
   const installStatesRef = useRef<Record<string, PlayInstallState>>({});
   installStatesRef.current = installStates;
+  const autoOpenEnabledRef = useRef(settings.autoOpenAfterInstall);
+  autoOpenEnabledRef.current = settings.autoOpenAfterInstall;
+  const handleOpenNativeAppRef = useRef<(app: StoreApp) => void>(() => {});
   const managedDownloadsRef = useRef<DownloadRecord[]>([]);
   managedDownloadsRef.current = managedDownloads;
   const startManagedDownloadRef = useRef<(app: StoreApp) => Promise<void>>(async () => {});
@@ -292,15 +322,29 @@ function StudioStoreApp() {
   }, [settings]);
 
   useEffect(() => {
-    if (settings.theme !== 'system' || typeof window === 'undefined' || !window.matchMedia) {
+    if (settings.theme !== 'system' || typeof window === 'undefined') {
       return;
     }
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = () => {
       applyThemeToDocument('system');
     };
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+    onChange();
+    const mq =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null;
+    if (mq) {
+      if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onChange);
+      else if (typeof mq.addListener === 'function') mq.addListener(onChange);
+    }
+    window.addEventListener(NATIVE_SYSTEM_THEME_EVENT, onChange);
+    return () => {
+      if (mq) {
+        if (typeof mq.removeEventListener === 'function') mq.removeEventListener('change', onChange);
+        else if (typeof mq.removeListener === 'function') mq.removeListener(onChange);
+      }
+      window.removeEventListener(NATIVE_SYSTEM_THEME_EVENT, onChange);
+    };
   }, [settings.theme]);
 
   useEffect(() => {
@@ -374,6 +418,11 @@ function StudioStoreApp() {
         cloudAuthAppliedRef.current = false;
       }
       setUser(currentUser);
+      setStaffAccess(NO_STAFF_ACCESS);
+      setDeveloperProfile(null);
+      setAdminEditApp(null);
+      setAdminReleaseApp(null);
+      setDeveloperEditApp(null);
       if (currentUser) {
         let access: StaffAccess = NO_STAFF_ACCESS;
         try {
@@ -428,6 +477,11 @@ function StudioStoreApp() {
       fetchUnlockedAppIds(currentUser?.uid ?? null)
         .then((unlocked) => {
           if (gen === authGenRef.current) setUnlockedAppIds(unlocked);
+        })
+        .catch(() => {});
+      fetchUserStudioPassExpiry(currentUser?.uid ?? null)
+        .then((expiresAt) => {
+          if (gen === authGenRef.current) setStudioPassExpiresAt(expiresAt);
         })
         .catch(() => {});
       if (gen === authGenRef.current) {
@@ -604,6 +658,37 @@ function StudioStoreApp() {
     () => publicApps.filter((a) => Math.max(0, Math.floor(a.diamondPrice || 0)) > 0),
     [publicApps]
   );
+
+  const passActive = isStudioPassActive(studioPassExpiresAt);
+  const passDaysLeft = getStudioPassDaysRemaining(studioPassExpiresAt);
+  const passApps = useMemo(
+    () => publicApps.filter((a) => Boolean(a.inStudioPass || a.passExclusive)),
+    [publicApps]
+  );
+  const effectiveUnlockedMap = useMemo(() => {
+    if (!passActive || passApps.length === 0) return unlockedAppIds;
+    const next: Record<string, boolean> = { ...unlockedAppIds };
+    for (const app of passApps) {
+      next[app.id] = true;
+    }
+    return next;
+  }, [unlockedAppIds, passActive, passApps]);
+
+  useEffect(() => {
+    if (publicApps.length === 0) {
+      setTopComments([]);
+      return;
+    }
+    let active = true;
+    fetchTopStoreComments(publicApps, 12)
+      .then((rows) => {
+        if (active) setTopComments(rows);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [publicApps]);
 
   const rewardApps = useMemo(
     () =>
@@ -810,8 +895,9 @@ function StudioStoreApp() {
       const targetVer = app.currentVersion;
       if (attemptedMap[app.id] === targetVer) continue;
 
+      if (app.passExclusive && !passActive) continue;
       const price = Math.max(0, Math.floor(app.diamondPrice || 0));
-      if (price > 0 && !unlockedAppIds[app.id]) continue;
+      if (price > 0 && !effectiveUnlockedMap[app.id]) continue;
 
       const availability = evaluateAppAvailability(app, userCountry, {
         notAvailable: t.notAvailable,
@@ -869,7 +955,8 @@ function StudioStoreApp() {
     settings.autoInstallUpdates,
     settings.requireFingerprintBeforeDownload,
     deviceEvaluation.updatesAvailable,
-    unlockedAppIds,
+    effectiveUnlockedMap,
+    passActive,
     userCountry,
     t.notAvailable,
     t.notPublishedYet,
@@ -1118,7 +1205,7 @@ function StudioStoreApp() {
 
   const handleRecordDownload = async (app: StoreApp, targetVersion?: string) => {
     const ver = targetVersion || app.currentVersion;
-    const rewardAmount = getAppDownloadReward(app);
+    const rewardAmount = getAppDownloadReward(app, passActive);
 
     // Award Diamonds once per unique appId + version (admin-configured amount or default +25)
     if (user && user.emailVerified) {
@@ -1298,7 +1385,7 @@ function StudioStoreApp() {
           );
         }
         setDiamondPulse((p) => p + 1);
-        showToast(`+${DIAMONDS_DAILY_BONUS} ${t.diamonds} · ${t.dailyDiamondsTitle}`);
+        showToast(`+${res.amount} ${t.diamonds} · ${t.dailyDiamondsTitle}`);
       } else {
         showToast(t.dailyClaimedToday);
       }
@@ -1308,6 +1395,78 @@ function StudioStoreApp() {
       setClaimingDaily(false);
     }
   }, [claimingDaily, user, showToast, t.diamonds, t.dailyDiamondsTitle, t.dailyClaimedToday]);
+
+  const handleClaimPassMonthlyGift = useCallback(async () => {
+    if (claimingPassGift) return;
+    setClaimingPassGift(true);
+    try {
+      const res = await claimStudioPassMonthlyGift(user);
+      if (res.notSubscribed) {
+        showToast('Activate Studio Store Pass to claim your monthly gift.');
+        return;
+      }
+      setDiamonds(res.diamonds);
+      setTotalEarned(res.totalEarned);
+      if (res.awarded) {
+        if (res.claim) {
+          setDiamondClaims((prev) =>
+            prev.some((c) => c.id === res.claim!.id) ? prev : [res.claim!, ...prev].slice(0, 80)
+          );
+        }
+        setDiamondPulse((p) => p + 1);
+        showToast(`+${res.amount || STUDIO_PASS_MONTHLY_GIFT} ${t.diamonds} · Monthly Pass Gift!`);
+      } else {
+        showToast('You already claimed this month’s Pass gift.');
+      }
+    } catch {
+      showToast('Could not claim your monthly Pass gift right now.');
+    } finally {
+      setClaimingPassGift(false);
+    }
+  }, [claimingPassGift, user, showToast, t.diamonds]);
+
+  const handlePurchaseStudioPass = useCallback(async () => {
+    if (purchasingPass) return;
+    const inAndroidApk = isCapacitorAndroidShell();
+    const canPromptBiometric = hasNativeBiometric();
+    if (inAndroidApk || canPromptBiometric) {
+      const bio = await requestNativeBiometric(
+        'Confirm Studio Store Pass',
+        `Spend ${STUDIO_PASS_DIAMOND_PRICE} Diamonds for 30 days of Studio Store Pass`
+      );
+      if (!bio.success) {
+        showToast(
+          bio.error || 'Fingerprint verification is required to subscribe with Diamonds.'
+        );
+        return;
+      }
+    }
+    setPurchasingPass(true);
+    try {
+      const res = await purchaseStudioStorePass(user);
+      if (!res.purchased) {
+        showToast(
+          `You need ${STUDIO_PASS_DIAMOND_PRICE} Diamonds to activate Studio Store Pass.`
+        );
+        return;
+      }
+      setDiamonds(res.diamonds);
+      setStudioPassExpiresAt(res.expiresAt);
+      setDiamondPulse((p) => p + 1);
+      if (user) {
+        fetchUserDiamonds(user.uid)
+          .then((rewards) => setDiamondClaims(rewards.claims))
+          .catch(() => {});
+      } else {
+        setDiamondClaims(loadGuestDiamonds().claims);
+      }
+      showToast('Studio Store Pass activated for 30 days!');
+    } catch {
+      showToast('Could not activate Studio Store Pass right now.');
+    } finally {
+      setPurchasingPass(false);
+    }
+  }, [purchasingPass, user, showToast]);
 
   const handleUpdateSettings = useCallback((patch: Partial<UserSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -1341,6 +1500,33 @@ function StudioStoreApp() {
     },
     [realPkgByAppId, showToast]
   );
+  handleOpenNativeAppRef.current = handleOpenNativeApp;
+
+  const handleStopAutoOpen = useCallback(() => {
+    setPendingAutoOpen(null);
+  }, []);
+
+  const handleDisableAutoOpen = useCallback(() => {
+    setPendingAutoOpen(null);
+    setSettings((prev) => ({ ...prev, autoOpenAfterInstall: false }));
+    showToast('Auto-open after install turned off. You can re-enable it in Settings.');
+  }, [showToast]);
+
+  useEffect(() => {
+    if (!pendingAutoOpen) return;
+    if (pendingAutoOpen.secondsLeft <= 0) {
+      const targetApp = pendingAutoOpen.app;
+      setPendingAutoOpen(null);
+      handleOpenNativeAppRef.current(targetApp);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setPendingAutoOpen((prev) =>
+        prev ? { ...prev, secondsLeft: prev.secondsLeft - 1 } : null
+      );
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [pendingAutoOpen]);
 
   const startManagedDownload = async (app: StoreApp) => {
     const availability = evaluateAppAvailability(app, userCountry, {
@@ -1667,7 +1853,12 @@ function StudioStoreApp() {
     const pkg = getAppPackageName(app);
     const realPkg = realPkgByAppId[app.id];
     const isInstalled = Boolean(nativeInstalledMap[pkg] || (realPkg && nativeInstalledMap[realPkg]));
-    const isUnlocked = Boolean(unlockedAppIds[app.id]);
+    if (app.passExclusive && !passActive && !isInstalled) {
+      showToast('This app is exclusive to Studio Store Pass subscribers.');
+      setStudioPassOpen(true);
+      return;
+    }
+    const isUnlocked = Boolean(effectiveUnlockedMap[app.id]);
     const needsDiamondPurchase = price > 0 && !isUnlocked && !isInstalled;
     const isNativeUpdateReady = nativeAvailable && isInstalled && Boolean(updatesMapRef.current[app.id]);
     const willLaunchOnly = nativeAvailable && isInstalled && !isNativeUpdateReady;
@@ -1750,6 +1941,62 @@ function StudioStoreApp() {
     setAdminEditApp(null);
     setAdminReleaseApp(null);
   }, []);
+
+  const clearDeveloperIntent = useCallback(() => {
+    setDeveloperEditApp(null);
+  }, []);
+
+  const canEditApp = useCallback(
+    (app: StoreApp | null | undefined): boolean => {
+      if (!app || !user || app.isSamplePreview) return false;
+      const isAdminStaff =
+        staffAccess.isStaff &&
+        (staffAccess.isOwner ||
+          staffAccess.isFullAdmin ||
+          staffAccess.role === 'owner' ||
+          staffAccess.role === 'admin' ||
+          staffAccess.role === 'moderator');
+      if (isAdminStaff) {
+        return true;
+      }
+      const isApprovedDeveloper =
+        developerProfile?.status === 'approved' || Boolean(staffAccess.isDeveloper);
+      return isApprovedDeveloper && Boolean(app.ownerId && app.ownerId === user.uid);
+    },
+    [user, staffAccess, developerProfile]
+  );
+
+  const handleEditAppFromStore = useCallback(
+    (app: StoreApp) => {
+      if (!user || app.isSamplePreview) return;
+      const isAdminStaff =
+        staffAccess.isStaff &&
+        (staffAccess.isOwner ||
+          staffAccess.isFullAdmin ||
+          staffAccess.role === 'owner' ||
+          staffAccess.role === 'admin' ||
+          staffAccess.role === 'moderator');
+      if (isAdminStaff) {
+        setSelectedApp(null);
+        setAdminReleaseApp(null);
+        setAdminEditApp(app);
+        setActiveSection('admin');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      const isApprovedDeveloper =
+        developerProfile?.status === 'approved' || Boolean(staffAccess.isDeveloper);
+      if (isApprovedDeveloper && app.ownerId && app.ownerId === user.uid) {
+        setSelectedApp(null);
+        setDeveloperEditApp(app);
+        setActiveSection('developer');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      showToast('You do not have permission to edit this app.');
+    },
+    [user, staffAccess, developerProfile, showToast]
+  );
 
   const scopedApps = useMemo(() => {
     if (activeSection === 'games' || activeSection === 'tools') {
@@ -1924,6 +2171,9 @@ function StudioStoreApp() {
             ...prev,
             [matchedApp.id]: { phase: 'installed', progress: 100 },
           }));
+          if (autoOpenEnabledRef.current) {
+            setPendingAutoOpen({ app: matchedApp, secondsLeft: 5 });
+          }
           window.setTimeout(() => {
             setInstallStates((prev) => {
               if (prev[matchedApp.id]?.phase !== 'installed') return prev;
@@ -2047,6 +2297,8 @@ function StudioStoreApp() {
         onOpenVersion={() => setVersionOpen(true)}
         diamonds={diamonds}
         diamondPulse={diamondPulse}
+        isPassSubscriber={passActive}
+        passGoldBadge={passGoldBadge}
       />
 
       <main className="flex-1 md:ps-24 lg:ps-64 pt-2 sm:pt-3 pb-28 md:pb-24">
@@ -2136,6 +2388,8 @@ function StudioStoreApp() {
                 }}
                 onNotify={showToast}
                 onConnectGoogle={handleSignIn}
+                initialEditApp={developerEditApp}
+                onClearInitialIntent={clearDeveloperIntent}
               />
             </div>
           ) : (
@@ -2164,6 +2418,7 @@ function StudioStoreApp() {
             evaluation={deviceEvaluation}
             nativeAvailable={nativeAvailable}
             installedMap={nativeInstalledMap}
+            installStates={installStates}
             lastScanTime={lastScanTime}
             checkingUpdates={checkingUpdates}
             onCheckUpdates={handleCheckUpdates}
@@ -2374,7 +2629,7 @@ function StudioStoreApp() {
                             onQuickDownload={handleQuickDownload}
                             installedMap={nativeInstalledMap}
                             updatesMap={updatesMap}
-                            unlockedMap={unlockedAppIds}
+                            unlockedMap={effectiveUnlockedMap}
                             installStates={installStates}
                             onOpenNativeApp={handleOpenNativeApp}
                           />
@@ -2388,7 +2643,10 @@ function StudioStoreApp() {
                           onQuickDownload={handleQuickDownload}
                           onSeeAll={() => setBrowseTab('top-charts')}
                           installedMap={nativeInstalledMap}
-                          unlockedMap={unlockedAppIds}
+                          updatesMap={updatesMap}
+                          unlockedMap={effectiveUnlockedMap}
+                          installStates={installStates}
+                          onOpenNativeApp={handleOpenNativeApp}
                         />
                         {shelves.map((shelf) => (
                           <AppShelf
@@ -2399,7 +2657,7 @@ function StudioStoreApp() {
                             apps={shelf.apps}
                             onOpenApp={(item) => setSelectedApp(item)}
                             onSeeAll={shelf.onSeeAll || (() => setBrowseTab('top-charts'))}
-                            unlockedMap={unlockedAppIds}
+                            unlockedMap={effectiveUnlockedMap}
                           />
                         ))}
                       </>
@@ -2427,7 +2685,7 @@ function StudioStoreApp() {
                                 onQuickDownload={handleQuickDownload}
                                 installedMap={nativeInstalledMap}
                                 updatesMap={updatesMap}
-                                unlockedMap={unlockedAppIds}
+                                unlockedMap={effectiveUnlockedMap}
                                 installStates={installStates}
                                 onOpenNativeApp={handleOpenNativeApp}
                               />
@@ -2453,6 +2711,36 @@ function StudioStoreApp() {
                           const node = (
                             <div key="suggested" className="space-y-7 sm:space-y-9">
                               {!renderedShortcuts && shortcutBar}
+                              <div className="px-4 sm:px-6 lg:px-8">
+                                <button
+                                  type="button"
+                                  onClick={() => setStudioPassOpen(true)}
+                                  className="w-full text-left relative overflow-hidden rounded-[26px] bg-gradient-to-r from-amber-500 via-orange-600 to-[#B91C1C] px-5 py-4 sm:px-6 sm:py-5 text-white shadow-md hover:brightness-105 active:scale-[0.995] transition flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+                                >
+                                  <div className="pointer-events-none absolute -top-10 -right-8 h-36 w-36 rounded-full bg-white/15 blur-2xl" />
+                                  <div className="relative flex items-center gap-3.5 min-w-0">
+                                    <span className="w-12 h-12 rounded-2xl bg-white/20 backdrop-blur flex items-center justify-center shrink-0">
+                                      <Crown className="w-6 h-6 text-white" strokeWidth={2.4} />
+                                    </span>
+                                    <div className="min-w-0">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <p className="font-display text-base sm:text-lg font-extrabold tracking-tight leading-tight">
+                                          Studio Store Pass
+                                        </p>
+                                        {passActive && <PassMemberBadge label="Pass Member" />}
+                                      </div>
+                                      <p className="text-xs text-white/90 mt-0.5 line-clamp-2">
+                                        {passActive
+                                          ? `Active · ${passDaysLeft} day${passDaysLeft === 1 ? '' : 's'} remaining · 2× daily, +50% download rewards & monthly +${STUDIO_PASS_MONTHLY_GIFT} gift`
+                                          : `${STUDIO_PASS_DIAMOND_PRICE} Diamonds / month · Unlock ${passApps.length > 0 ? `${passApps.length} included app${passApps.length === 1 ? '' : 's'}` : 'exclusive Pass apps'}, Pass badge & monthly +${STUDIO_PASS_MONTHLY_GIFT} gift`}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <span className="relative shrink-0 inline-flex items-center justify-center gap-1.5 rounded-full bg-white text-[#B91C1C] px-4 py-2 text-xs font-extrabold tabular-nums shadow-sm self-start sm:self-center">
+                                    {passActive ? 'Manage Pass' : `${STUDIO_PASS_DIAMOND_PRICE} Diamonds / mo`}
+                                  </span>
+                                </button>
+                              </div>
                               {rewardApps.length > 0 && (
                                 <DownloadEarnSection
                                   apps={rewardApps}
@@ -2460,6 +2748,8 @@ function StudioStoreApp() {
                                   onQuickDownload={handleQuickDownload}
                                   claimedAppIds={claimedRewardAppIds}
                                   installedMap={nativeInstalledMap}
+                                  installStates={installStates}
+                                  onOpenNativeApp={handleOpenNativeApp}
                                 />
                               )}
                               <AppGroupedShelf
@@ -2471,7 +2761,10 @@ function StudioStoreApp() {
                                 onQuickDownload={handleQuickDownload}
                                 onSeeAll={() => setBrowseTab('top-charts')}
                                 installedMap={nativeInstalledMap}
-                                unlockedMap={unlockedAppIds}
+                                updatesMap={updatesMap}
+                                unlockedMap={effectiveUnlockedMap}
+                                installStates={installStates}
+                                onOpenNativeApp={handleOpenNativeApp}
                               />
                               {editorsShelf && (
                                 <AppShelf
@@ -2481,7 +2774,7 @@ function StudioStoreApp() {
                                   apps={editorsShelf.apps}
                                   onOpenApp={(item) => setSelectedApp(item)}
                                   onSeeAll={editorsShelf.onSeeAll || (() => setBrowseTab('top-charts'))}
-                                  unlockedMap={unlockedAppIds}
+                                  unlockedMap={effectiveUnlockedMap}
                                 />
                               )}
                             </div>
@@ -2500,10 +2793,21 @@ function StudioStoreApp() {
                             apps={s.apps}
                             onOpenApp={(item) => setSelectedApp(item)}
                             onSeeAll={s.onSeeAll || (() => setBrowseTab('top-charts'))}
-                            unlockedMap={unlockedAppIds}
+                            unlockedMap={effectiveUnlockedMap}
                           />
                         );
                       })}
+                      {topComments.length > 0 && (
+                        <div className="px-4 sm:px-6 lg:px-8 pt-1">
+                          <TopCommentsSlider
+                            variant="store"
+                            title="Top comments"
+                            subtitle="Highest-rated written reviews from the community"
+                            items={topComments.map((c) => ({ review: c.review, app: c.app }))}
+                            onOpenApp={(item) => setSelectedApp(item)}
+                          />
+                        </div>
+                      )}
                     </>
                   );
                 })()}
@@ -2570,7 +2874,10 @@ function StudioStoreApp() {
                             onOpen={(item) => setSelectedApp(item)}
                             onQuickDownload={handleQuickDownload}
                             isInstalled={Boolean(nativeInstalledMap[getAppPackageName(app)])}
-                            isUnlocked={Boolean(unlockedAppIds[app.id])}
+                            hasUpdate={Boolean(updatesMap[app.id])}
+                            isUnlocked={Boolean(effectiveUnlockedMap[app.id])}
+                            installState={installStates[app.id]}
+                            onOpenNativeApp={handleOpenNativeApp}
                             unavailableLabel={avail.available ? undefined : avail.badge}
                           />
                         </div>
@@ -2583,7 +2890,7 @@ function StudioStoreApp() {
               <CategoriesView
                 apps={publicApps}
                 installedMap={nativeInstalledMap}
-                unlockedMap={unlockedAppIds}
+                unlockedMap={effectiveUnlockedMap}
                 userCountry={userCountry}
                 onOpenApp={(item) => setSelectedApp(item)}
                 onQuickDownload={handleQuickDownload}
@@ -2632,7 +2939,9 @@ function StudioStoreApp() {
           hasEarnedDiamonds={diamondClaims.some(
             (c) => c.id === buildDiamondClaimId(selectedApp.id, selectedApp.currentVersion)
           )}
-          isUnlocked={Boolean(unlockedAppIds[selectedApp.id])}
+          isUnlocked={Boolean(effectiveUnlockedMap[selectedApp.id])}
+          passActive={passActive}
+          onOpenStudioPass={() => setStudioPassOpen(true)}
           onSearchTag={(tag) => {
             setSelectedApp(null);
             setSearchQuery(tag);
@@ -2641,6 +2950,15 @@ function StudioStoreApp() {
           onOpenApp={(item) => setSelectedApp(item)}
           onNotify={showToast}
           userCountry={userCountry}
+          autoOpenSeconds={
+            pendingAutoOpen && pendingAutoOpen.app.id === selectedApp.id
+              ? pendingAutoOpen.secondsLeft
+              : null
+          }
+          onStopAutoOpen={handleStopAutoOpen}
+          onDisableAutoOpen={handleDisableAutoOpen}
+          canEdit={canEditApp(selectedApp)}
+          onEditApp={canEditApp(selectedApp) ? handleEditAppFromStore : undefined}
         />
       )}
 
@@ -2667,6 +2985,31 @@ function StudioStoreApp() {
           handleSelectSection('offers');
         }}
         unreadOfferCount={unreadOfferCount}
+        passExpiresAt={studioPassExpiresAt}
+        passAppCount={passApps.length}
+        onOpenStudioPass={() => setStudioPassOpen(true)}
+      />
+
+      <StudioPassModal
+        open={studioPassOpen}
+        onClose={() => setStudioPassOpen(false)}
+        diamonds={diamonds}
+        passExpiresAt={studioPassExpiresAt}
+        passApps={passApps}
+        claims={diamondClaims}
+        purchasing={purchasingPass}
+        claimingGift={claimingPassGift}
+        goldBadgeEnabled={passGoldBadge}
+        onPurchase={handlePurchaseStudioPass}
+        onClaimMonthlyGift={handleClaimPassMonthlyGift}
+        onToggleGoldBadge={(enabled) => {
+          setPassGoldBadge(enabled);
+          savePassGoldBadgeEnabled(enabled);
+        }}
+        onOpenApp={(app) => {
+          setStudioPassOpen(false);
+          setSelectedApp(app);
+        }}
       />
 
       <DiamondsOfferPopupModal
@@ -2677,7 +3020,7 @@ function StudioStoreApp() {
         dailyClaimedToday={hasClaimedDailyToday(diamondClaims)}
         claimingDaily={claimingDaily}
         onClaimDaily={handleClaimDailyDiamonds}
-        unlockedMap={unlockedAppIds}
+        unlockedMap={effectiveUnlockedMap}
         installedMap={nativeInstalledMap}
         onUnlockOrInstallApp={handleQuickDownload}
         onInspectApp={(app) => setSelectedApp(app)}
@@ -2695,6 +3038,64 @@ function StudioStoreApp() {
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={handleAuthenticated}
       />
+
+      <FirstRunPermissionsModal />
+
+      {pendingAutoOpen && (!selectedApp || selectedApp.id !== pendingAutoOpen.app.id) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-[calc(env(safe-area-inset-bottom,0px)+84px)] md:bottom-6 left-1/2 -translate-x-1/2 z-[65] w-[calc(100vw-2rem)] max-w-md overflow-hidden rounded-2xl bg-[var(--md-surface)] shadow-2xl ring-1 ring-emerald-500/35 animate-toast-up"
+        >
+          <div className="h-1 w-full bg-emerald-500/20">
+            <div
+              className="h-full bg-emerald-600 transition-all duration-1000 ease-linear"
+              style={{ width: `${Math.max(0, Math.min(100, (pendingAutoOpen.secondsLeft / 5) * 100))}%` }}
+            />
+          </div>
+          <div className="flex items-center gap-3 p-3.5">
+            <AppIconTile
+              title={pendingAutoOpen.app.title}
+              category={pendingAutoOpen.app.category}
+              coverUrl={pendingAutoOpen.app.coverUrl}
+              coverPreset={pendingAutoOpen.app.coverPreset}
+              sizeClass="w-11 h-11 shrink-0"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-bold text-[var(--md-on-surface)] tabular-nums">
+                Opening {pendingAutoOpen.app.title} in {pendingAutoOpen.secondsLeft}…
+              </p>
+              <button
+                type="button"
+                onClick={handleDisableAutoOpen}
+                className="text-[11px] font-semibold text-[var(--md-on-surface-variant)] underline hover:text-[var(--md-on-surface)]"
+              >
+                Don&apos;t auto-open
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleStopAutoOpen}
+                className="h-9 rounded-full border border-[var(--md-outline-variant)]/60 px-3.5 text-xs font-semibold text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-high)] transition"
+              >
+                Stop
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingAutoOpen.app;
+                  handleStopAutoOpen();
+                  handleOpenNativeApp(target);
+                }}
+                className="h-9 rounded-full bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700 transition"
+              >
+                {t.open}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <button
         type="button"

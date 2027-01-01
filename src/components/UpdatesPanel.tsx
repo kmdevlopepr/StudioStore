@@ -17,12 +17,14 @@ import { AppIconTile } from './AppIconTile.tsx';
 import { AppUpdateRow } from './AppCard.tsx';
 import { MetaItem } from './StoreIcons.tsx';
 import { useLanguage } from '../i18n.tsx';
+import { PlayDownloadButton, type PlayInstallState } from './PlayInstallProgress.tsx';
 
 interface UpdatesPanelProps {
   catalogApps: StoreApp[];
   evaluation: DeviceUpdateEvaluation;
   nativeAvailable: boolean;
   installedMap: Record<string, boolean>;
+  installStates?: Record<string, PlayInstallState>;
   lastScanTime: string | null;
   checkingUpdates: boolean;
   onCheckUpdates: () => void;
@@ -36,6 +38,7 @@ export function UpdatesPanel({
   evaluation,
   nativeAvailable,
   installedMap,
+  installStates,
   lastScanTime,
   checkingUpdates,
   onCheckUpdates,
@@ -181,17 +184,15 @@ export function UpdatesPanel({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onQuickDownload(app);
-                      }}
-                      className="shrink-0 min-h-[40px] px-4 rounded-full bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-                    >
-                      <Download className="w-3.5 h-3.5" strokeWidth={2.2} />
-                      {t.update}
-                    </button>
+                    <PlayDownloadButton
+                      phase={installStates?.[app.id]?.phase || 'idle'}
+                      progress={installStates?.[app.id]?.progress || 0}
+                      isInstalled={false}
+                      hasUpdate
+                      onAction={() => onQuickDownload(app)}
+                      onOpenApp={onOpenNativeApp ? () => onOpenNativeApp(app) : undefined}
+                      size="md"
+                    />
                   </div>
                   <p className="mt-2 text-xs text-[var(--md-on-surface-variant)] line-clamp-2 leading-relaxed">
                     {app.changelog || app.tagline}
@@ -276,6 +277,8 @@ export function UpdatesPanel({
                 deviceMatch={nativeAvailable ? evaluation.byAppId[app.id] : undefined}
                 isNativeInstalled={nativeAvailable ? Boolean(installedMap[getAppPackageName(app)]) : false}
                 nativeAvailable={nativeAvailable}
+                installState={installStates?.[app.id]}
+                onOpenNativeApp={onOpenNativeApp}
                 onOpen={onOpenApp}
                 onQuickDownload={onQuickDownload}
               />

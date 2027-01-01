@@ -14,22 +14,27 @@ import {
   DEFAULT_STORE_CONFIG,
   DIAMONDS_DAILY_BONUS,
   DIAMONDS_PER_DOWNLOAD,
+  STUDIO_PASS_DIAMOND_PRICE,
+  STUDIO_PASS_MONTHLY_GIFT,
   FIELD_LIMITS,
   FIELD_PATTERNS,
   LISTING_CATEGORY_IDS,
   type AdminEmailRecord,
   type AdminRecord,
   type AppCategory,
+  type AppDownloadStats,
   type AppFormInput,
   type AppReport,
   type AppReview,
   type AppStatus,
   type CountryRuleMode,
+  type DailyStatPoint,
   type DeveloperProfile,
   type DeveloperStatus,
   type DiamondClaim,
   type DiamondRankEntry,
   type DiamondSummary,
+  type DownloadStatisticsReport,
   type ListingCategoryId,
   type OfferBadgeKind,
   type OfferItemKind,
@@ -53,11 +58,19 @@ import { compareVersions } from '../utils/deviceUpdates.ts';
 import {
   awardGuestDailyDiamonds,
   awardGuestDiamonds,
+  awardGuestPassMonthlyGift,
   buildDailyClaimId,
   buildDiamondClaimId,
+  buildPassMonthlyGiftClaimId,
+  computeExtendedPassExpiry,
   getAppDownloadReward,
+  getCurrentMonthKey,
   getDiamondTier,
+  getEffectiveDailyBonus,
   getTodayDateKey,
+  isStudioPassActive,
+  loadGuestStudioPassExpiry,
+  purchaseGuestStudioPass,
   spendGuestDiamonds,
 } from '../utils/diamonds.ts';
 import { normalizeCountriesList } from '../utils/countryAvailability.ts';
@@ -75,6 +88,7 @@ import {
   fetchCloudAdminEmails,
   fetchCloudAllDeveloperProfiles,
   fetchCloudBookmarks,
+  fetchCloudDailyStats,
   fetchCloudDeveloperApps,
   fetchCloudDeveloperProfile,
   fetchCloudPublishedApps,
@@ -84,6 +98,7 @@ import {
   fetchCloudStaffApps,
   fetchCloudStaffRole,
   fetchCloudStoreConfig,
+  fetchCloudStudioPass,
   getCloudAuthEmail,
   hasCloudAuthSession,
   incrementCloudDownloadCount,
@@ -100,9 +115,11 @@ import {
   syncCloudStaffEmail,
   updateCloudAppFeatured,
   updateCloudAppStatus,
+  updateCloudAppStudioPass,
   upsertCloudApp,
   upsertCloudRelease,
   upsertCloudReview,
+  upsertCloudStudioPass,
 } from './firestoreSync.ts';
 
 export { getCloudAuthEmail, hasCloudAuthSession, isOnlineWithDb };
@@ -281,6 +298,7 @@ function rowToStoreApp(row: Record<string, SqlValue>): StoreApp {
     coverUrl: String(row.cover_url || ''),
     coverPreset: String(row.cover_preset || 'minimal-slate'),
     featuredBgUrl: String(row.featured_bg_url || ''),
+    promoVideoUrl: String(row.promo_video_url || ''),
     featuredGradient: String(row.featured_gradient || ''),
     featuredOrder: Number(row.featured_order || 0),
     sha256: String(row.sha256 || ''),
@@ -298,6 +316,8 @@ function rowToStoreApp(row: Record<string, SqlValue>): StoreApp {
     reviewNote: String(row.review_note || ''),
     diamondPrice: Math.max(0, Math.floor(Number(row.diamond_price || 0))),
     downloadRewardDiamonds: Math.max(0, Math.floor(Number(row.download_reward_diamonds || 0))),
+    inStudioPass: Number(row.in_studio_pass || 0) === 1,
+    passExclusive: Number(row.pass_exclusive || 0) === 1,
     createdAt: String(row.created_at || ''),
     updatedAt: String(row.updated_at || ''),
   };
@@ -328,6 +348,7 @@ function rowToReview(row: Record<string, SqlValue>): AppReview {
     userPhoto: String(row.user_photo || ''),
     rating: Number(row.rating || 5),
     comment: String(row.comment || ''),
+    isPassSubscriber: Number(row.is_pass_subscriber || 0) === 1,
     createdAt: String(row.created_at || ''),
     updatedAt: String(row.updated_at || ''),
   };
@@ -369,13 +390,14 @@ function rowToDevProfile(row: Record<string, SqlValue>): DeveloperProfile {
 }
 
 function rowToStoreUser(row: Record<string, SqlValue>): StoreUser {
+  const email = String(row.email || '');
   return {
     uid: String(row.uid || ''),
-    email: String(row.email || ''),
+    email,
     displayName: String(row.display_name || 'Store Member'),
     photoURL: String(row.photo_url || ''),
     emailVerified: true,
-    isOwner: Number(row.is_owner) === 1,
+    isOwner: email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase(),
   };
 }
 
@@ -736,7 +758,7 @@ export async function syncGoogleUserToSqlite(
     if (existingUid !== fbUser.uid) {
       migrateSqliteUserUid(db, existingUid, fbUser.uid);
     }
-    const nextOwner = Number(existing.is_owner) === 1 || isBootstrapOwner;
+    const nextOwner = isBootstrapOwner;
     const nextName = cleanName || String(existing.display_name || 'Member');
     const nextPhoto = cleanPhoto || String(existing.photo_url || '');
 
@@ -883,59 +905,59 @@ export async function checkStaffAccess(user: StoreUser | null): Promise<StaffAcc
   if (!user) return none;
 
   const emailLower = (user.email || '').trim().toLowerCase();
-  if (user.isOwner || emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+  if (emailLower !== '' && emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
     return { isStaff: true, isFullAdmin: true, isOwner: true, isDeveloper: true, role: 'owner' };
   }
 
   const db = await getSqliteDb();
   let matchedRole: StaffRole | null = null;
+  const usingCloudAuth = hasCloudAuthSession() && isOnlineWithDb();
 
-  if (emailLower) {
-    const emailRow = queryOne<Record<string, SqlValue>>(
-      db,
-      'SELECT role FROM staff_emails WHERE email = ?',
-      [emailLower]
-    );
-    if (emailRow) {
-      const raw = String(emailRow.role || 'moderator');
-      matchedRole = raw === 'admin' ? 'admin' : raw === 'developer' ? 'developer' : 'moderator';
+  if (usingCloudAuth) {
+    // Cloud Firestore is authoritative for staff roles so stale local SQLite entries
+    // can never show admin controls to regular users or developers.
+    matchedRole = await fetchCloudStaffRole(user.uid, emailLower);
+  } else {
+    if (emailLower) {
+      const emailRow = queryOne<Record<string, SqlValue>>(
+        db,
+        'SELECT role FROM staff_emails WHERE email = ?',
+        [emailLower]
+      );
+      if (emailRow) {
+        const raw = String(emailRow.role || 'moderator');
+        matchedRole = raw === 'admin' ? 'admin' : raw === 'developer' ? 'developer' : 'moderator';
+      }
     }
-  }
 
-  if (matchedRole !== 'admin') {
-    const uidRow = queryOne<Record<string, SqlValue>>(
-      db,
-      'SELECT role FROM admins WHERE uid = ?',
-      [user.uid]
-    );
-    if (uidRow) {
-      const raw = String(uidRow.role || 'moderator');
-      const uidRole: StaffRole = raw === 'admin' ? 'admin' : raw === 'developer' ? 'developer' : 'moderator';
-      if (uidRole === 'admin' || !matchedRole) {
-        matchedRole = uidRole;
+    if (matchedRole !== 'admin') {
+      const uidRow = queryOne<Record<string, SqlValue>>(
+        db,
+        'SELECT role FROM admins WHERE uid = ?',
+        [user.uid]
+      );
+      if (uidRow) {
+        const raw = String(uidRow.role || 'moderator');
+        const uidRole: StaffRole = raw === 'admin' ? 'admin' : raw === 'developer' ? 'developer' : 'moderator';
+        if (uidRole === 'admin' || !matchedRole) {
+          matchedRole = uidRole;
+        }
       }
     }
   }
 
-  if (hasCloudAuthSession() && isOnlineWithDb()) {
-    const cloudRole = await fetchCloudStaffRole(user.uid, emailLower);
-    if (cloudRole === 'admin' || (cloudRole && !matchedRole)) {
-      matchedRole = cloudRole;
-    }
-  }
-
-  // Also check if user has an approved developer profile (local or cloud)
-  const devRow = queryOne<Record<string, SqlValue>>(
-    db,
-    "SELECT status FROM developer_profiles WHERE uid = ? AND status = 'approved'",
-    [user.uid]
-  );
-  let isApprovedDev = Boolean(devRow);
-  if (!isApprovedDev && hasCloudAuthSession() && isOnlineWithDb()) {
+  // Also check if user has an approved developer profile (cloud authoritative when online)
+  let isApprovedDev = false;
+  if (usingCloudAuth) {
     const cloudDev = await fetchCloudDeveloperProfile(user.uid);
-    if (cloudDev?.status === 'approved') {
-      isApprovedDev = true;
-    }
+    isApprovedDev = cloudDev?.status === 'approved';
+  } else {
+    const devRow = queryOne<Record<string, SqlValue>>(
+      db,
+      "SELECT status FROM developer_profiles WHERE uid = ? AND status = 'approved'",
+      [user.uid]
+    );
+    isApprovedDev = Boolean(devRow);
   }
 
   if (!matchedRole && isApprovedDev) {
@@ -1163,11 +1185,11 @@ async function mirrorCloudAppsToSqlite(
           author_name, owner_id, current_version, release_date,
           file_name, file_size, file_size_bytes, license, platforms_json,
           download_url, github_repo_url, cover_url, cover_preset,
-          featured_bg_url, featured_gradient, featured_order, sha256,
+          featured_bg_url, promo_video_url, featured_gradient, featured_order, sha256,
           featured, status, download_count, changelog, package_name,
           min_android, apk_arch, age_rating_system, age_rating_value,
-          screenshots_json, tags_json, review_note, diamond_price, download_reward_diamonds, created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+          screenshots_json, tags_json, review_note, diamond_price, download_reward_diamonds, in_studio_pass, pass_exclusive, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET
           title = excluded.title,
           tagline = excluded.tagline,
@@ -1191,6 +1213,7 @@ async function mirrorCloudAppsToSqlite(
           cover_url = excluded.cover_url,
           cover_preset = excluded.cover_preset,
           featured_bg_url = excluded.featured_bg_url,
+          promo_video_url = excluded.promo_video_url,
           featured_gradient = excluded.featured_gradient,
           featured_order = excluded.featured_order,
           sha256 = excluded.sha256,
@@ -1208,6 +1231,8 @@ async function mirrorCloudAppsToSqlite(
           review_note = excluded.review_note,
           diamond_price = excluded.diamond_price,
           download_reward_diamonds = excluded.download_reward_diamonds,
+          in_studio_pass = excluded.in_studio_pass,
+          pass_exclusive = excluded.pass_exclusive,
           updated_at = excluded.updated_at`,
         [
           app.id,
@@ -1233,6 +1258,7 @@ async function mirrorCloudAppsToSqlite(
           app.coverUrl || '',
           app.coverPreset || 'minimal-slate',
           app.featuredBgUrl || '',
+          app.promoVideoUrl || '',
           app.featuredGradient || '',
           Math.max(0, Math.floor(app.featuredOrder || 0)),
           app.sha256 || '',
@@ -1250,6 +1276,8 @@ async function mirrorCloudAppsToSqlite(
           app.reviewNote || '',
           Math.max(0, Math.floor(app.diamondPrice || 0)),
           Math.max(0, Math.min(50000, Math.floor(app.downloadRewardDiamonds || 0))),
+          app.inStudioPass || app.passExclusive ? 1 : 0,
+          app.passExclusive ? 1 : 0,
           createdAt,
           updatedAt,
         ]
@@ -1526,7 +1554,7 @@ export async function saveApp(
   const db = await getSqliteDb();
   const existing = queryOne<Record<string, SqlValue>>(
     db,
-    'SELECT featured, featured_gradient, featured_order, owner_id, download_count, download_reward_diamonds, created_at FROM apps WHERE id = ?',
+    'SELECT featured, featured_gradient, featured_order, owner_id, download_count, download_reward_diamonds, in_studio_pass, pass_exclusive, created_at FROM apps WHERE id = ?',
     [id]
   );
 
@@ -1549,6 +1577,16 @@ export async function saveApp(
     : existing
     ? Math.max(0, Math.min(50000, Math.floor(Number(existing.download_reward_diamonds || 0))))
     : 0;
+  const safePassExclusive = isStaffWrite
+    ? Boolean(input.passExclusive)
+    : existing
+    ? Number(existing.pass_exclusive || 0) === 1
+    : false;
+  const safeInStudioPass = isStaffWrite
+    ? Boolean(input.inStudioPass || safePassExclusive)
+    : existing
+    ? Number(existing.in_studio_pass || 0) === 1 || safePassExclusive
+    : false;
   const featured = isStaffWrite
     ? Boolean(input.featured)
     : existing
@@ -1594,6 +1632,7 @@ export async function saveApp(
     coverUrl: sanitizeString(input.coverUrl, FIELD_LIMITS.coverDataUrlMax),
     coverPreset: sanitizeString(input.coverPreset || 'minimal-slate', 64),
     featuredBgUrl: sanitizeString(input.featuredBgUrl || '', FIELD_LIMITS.coverDataUrlMax),
+    promoVideoUrl: sanitizeString(input.promoVideoUrl || '', FIELD_LIMITS.urlMax),
     featuredGradient,
     featuredOrder,
     sha256: sanitizeString(input.sha256, FIELD_LIMITS.sha256Max),
@@ -1611,6 +1650,8 @@ export async function saveApp(
     reviewNote: '',
     diamondPrice: safeDiamondPrice,
     downloadRewardDiamonds: safeDownloadReward,
+    inStudioPass: safeInStudioPass,
+    passExclusive: safePassExclusive,
     createdAt: existing ? String(existing.created_at || now) : now,
     updatedAt: now,
   };
@@ -1647,11 +1688,11 @@ export async function saveApp(
         author_name, owner_id, current_version, release_date,
         file_name, file_size, file_size_bytes, license, platforms_json,
         download_url, github_repo_url, cover_url, cover_preset,
-        featured_bg_url, featured_gradient, featured_order, sha256,
+        featured_bg_url, promo_video_url, featured_gradient, featured_order, sha256,
         featured, status, download_count, changelog, package_name,
         min_android, apk_arch, age_rating_system, age_rating_value,
-        screenshots_json, tags_json, review_note, diamond_price, download_reward_diamonds, created_at, updated_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        screenshots_json, tags_json, review_note, diamond_price, download_reward_diamonds, in_studio_pass, pass_exclusive, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         tagline = excluded.tagline,
@@ -1674,6 +1715,7 @@ export async function saveApp(
         cover_url = excluded.cover_url,
         cover_preset = excluded.cover_preset,
         featured_bg_url = excluded.featured_bg_url,
+        promo_video_url = excluded.promo_video_url,
         featured_gradient = excluded.featured_gradient,
         featured_order = excluded.featured_order,
         sha256 = excluded.sha256,
@@ -1689,6 +1731,8 @@ export async function saveApp(
         tags_json = excluded.tags_json,
         diamond_price = excluded.diamond_price,
         download_reward_diamonds = excluded.download_reward_diamonds,
+        in_studio_pass = excluded.in_studio_pass,
+        pass_exclusive = excluded.pass_exclusive,
         updated_at = excluded.updated_at`,
       [
         appToSave.id,
@@ -1714,6 +1758,7 @@ export async function saveApp(
         appToSave.coverUrl,
         appToSave.coverPreset,
         appToSave.featuredBgUrl || '',
+        appToSave.promoVideoUrl || '',
         featuredGradient,
         featuredOrder,
         appToSave.sha256,
@@ -1731,6 +1776,8 @@ export async function saveApp(
         '',
         safeDiamondPrice,
         safeDownloadReward,
+        safeInStudioPass ? 1 : 0,
+        safePassExclusive ? 1 : 0,
         String(appToSave.createdAt || now),
         now,
       ]
@@ -1940,6 +1987,238 @@ export async function updateAppFeatured(
   await persistSqliteDb();
 }
 
+export async function toggleAppStudioPass(
+  appId: string,
+  inStudioPass: boolean,
+  passExclusive?: boolean
+): Promise<void> {
+  const nextExclusive =
+    typeof passExclusive === 'boolean' ? passExclusive : inStudioPass ? undefined : false;
+  const nextInPass = Boolean(inStudioPass || nextExclusive);
+  await updateCloudAppStudioPass(appId, nextInPass, nextExclusive);
+  const db = await getSqliteDb();
+  const now = new Date().toISOString();
+  if (typeof nextExclusive === 'boolean') {
+    db.run(
+      'UPDATE apps SET in_studio_pass = ?, pass_exclusive = ?, updated_at = ? WHERE id = ?',
+      [nextInPass ? 1 : 0, nextExclusive ? 1 : 0, now, appId]
+    );
+  } else {
+    db.run('UPDATE apps SET in_studio_pass = ?, updated_at = ? WHERE id = ?', [
+      nextInPass ? 1 : 0,
+      now,
+      appId,
+    ]);
+  }
+  await persistSqliteDb();
+}
+
+export async function fetchUserStudioPassExpiry(uid: string | null): Promise<string | null> {
+  if (!uid) {
+    return loadGuestStudioPassExpiry();
+  }
+  const db = await getSqliteDb();
+  db.run(`
+    CREATE TABLE IF NOT EXISTS studio_pass_subscriptions (
+      user_id    TEXT PRIMARY KEY,
+      expires_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `);
+  const localRow = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT expires_at FROM studio_pass_subscriptions WHERE user_id = ?',
+    [uid]
+  );
+  const localExpiry = localRow ? String(localRow.expires_at || '') : '';
+  const cloudExpiry = await fetchCloudStudioPass(uid);
+
+  let best: string | null = null;
+  if (localExpiry && isStudioPassActive(localExpiry)) best = localExpiry;
+  if (cloudExpiry && isStudioPassActive(cloudExpiry)) {
+    if (!best || new Date(cloudExpiry).getTime() > new Date(best).getTime()) {
+      best = cloudExpiry;
+    }
+  }
+  return best;
+}
+
+export async function purchaseStudioStorePass(
+  user: StoreUser | null
+): Promise<{
+  purchased: boolean;
+  diamonds: number;
+  expiresAt: string | null;
+  reason?: 'insufficient';
+}> {
+  if (!user) {
+    const res = purchaseGuestStudioPass();
+    return {
+      purchased: res.purchased,
+      diamonds: res.state.diamonds,
+      expiresAt: res.expiresAt,
+      reason: res.purchased ? undefined : 'insufficient',
+    };
+  }
+
+  const db = await getSqliteDb();
+  db.run(`
+    CREATE TABLE IF NOT EXISTS studio_pass_subscriptions (
+      user_id    TEXT PRIMARY KEY,
+      expires_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `);
+  const sumRow = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT diamonds FROM reward_summaries WHERE user_id = ?',
+    [user.uid]
+  );
+  const currentBalance = Number(sumRow?.diamonds || 0);
+  if (currentBalance < STUDIO_PASS_DIAMOND_PRICE) {
+    const currentExpiry = await fetchUserStudioPassExpiry(user.uid);
+    return {
+      purchased: false,
+      diamonds: currentBalance,
+      expiresAt: currentExpiry,
+      reason: 'insufficient',
+    };
+  }
+
+  const currentExpiry = await fetchUserStudioPassExpiry(user.uid);
+  const nextExpiry = computeExtendedPassExpiry(currentExpiry);
+  const now = new Date().toISOString();
+
+  db.run('BEGIN TRANSACTION');
+  try {
+    db.run(
+      `UPDATE reward_summaries SET
+        diamonds = diamonds - ?,
+        updated_at = ?
+       WHERE user_id = ?`,
+      [STUDIO_PASS_DIAMOND_PRICE, now, user.uid]
+    );
+    db.run(
+      `INSERT INTO diamond_claims (id, user_id, app_id, app_title, version, amount, claimed_at)
+       VALUES (?,?,?,?,?,?,?)`,
+      [
+        `studio-pass-${Date.now()}`.slice(0, 128),
+        user.uid,
+        'studio-store-pass',
+        'Studio Store Pass (1 month)',
+        'pass',
+        -STUDIO_PASS_DIAMOND_PRICE,
+        now,
+      ]
+    );
+    db.run(
+      `INSERT INTO studio_pass_subscriptions (user_id, expires_at, updated_at)
+       VALUES (?,?,?)
+       ON CONFLICT(user_id) DO UPDATE SET expires_at = excluded.expires_at, updated_at = excluded.updated_at`,
+      [user.uid, nextExpiry, now]
+    );
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    console.warn('Studio Store Pass purchase failed:', err);
+    return {
+      purchased: false,
+      diamonds: currentBalance,
+      expiresAt: currentExpiry,
+      reason: 'insufficient',
+    };
+  }
+  await persistSqliteDb();
+  upsertCloudStudioPass(user.uid, nextExpiry).catch(() => {});
+  return {
+    purchased: true,
+    diamonds: Math.max(0, currentBalance - STUDIO_PASS_DIAMOND_PRICE),
+    expiresAt: nextExpiry,
+  };
+}
+
+export interface TopStoreComment {
+  review: AppReview;
+  app: StoreApp;
+}
+
+export async function fetchTopStoreComments(
+  apps: StoreApp[],
+  maxComments = 12
+): Promise<TopStoreComment[]> {
+  const realPublished = apps.filter((a) => !a.isSamplePreview && a.status === 'published');
+  if (realPublished.length === 0) return [];
+
+  const appById = new Map(realPublished.map((a) => [a.id, a]));
+  const seenReviewIds = new Set<string>();
+  const collected: TopStoreComment[] = [];
+
+  // Pull local SQLite written reviews first
+  try {
+    const db = await getSqliteDb();
+    const rows = queryRows<Record<string, SqlValue>>(
+      db,
+      `SELECT * FROM reviews
+       WHERE TRIM(comment) != ''
+       ORDER BY rating DESC, LENGTH(comment) DESC, updated_at DESC
+       LIMIT 40`
+    );
+    for (const row of rows) {
+      const appId = String(row.app_id || '');
+      const app = appById.get(appId);
+      if (!app) continue;
+      const revId = `${appId}:${String(row.id || '')}`;
+      if (seenReviewIds.has(revId)) continue;
+      seenReviewIds.add(revId);
+      collected.push({
+        app,
+        review: {
+          id: String(row.id || ''),
+          appId,
+          userId: String(row.user_id || ''),
+          userName: String(row.user_name || 'User'),
+          userPhoto: String(row.user_photo || ''),
+          rating: Math.max(1, Math.min(5, Math.round(Number(row.rating || 5)))),
+          comment: String(row.comment || '').trim(),
+          createdAt: String(row.created_at || ''),
+          updatedAt: String(row.updated_at || ''),
+        },
+      });
+    }
+  } catch {
+    // Non-blocking fallback
+  }
+
+  // Merge cloud reviews from top apps (bounded to 10 apps to stay quota-friendly)
+  if (isOnlineWithDb()) {
+    const topApps = [...realPublished]
+      .sort((a, b) => (b.downloadCount || 0) - (a.downloadCount || 0))
+      .slice(0, 10);
+    const results = await Promise.allSettled(
+      topApps.map(async (app) => ({ app, reviews: await fetchCloudReviews(app.id) }))
+    );
+    for (const r of results) {
+      if (r.status !== 'fulfilled' || !r.value.reviews) continue;
+      const { app, reviews } = r.value;
+      for (const rev of reviews) {
+        const text = (rev.comment || '').trim();
+        if (!text) continue;
+        const revId = `${app.id}:${rev.id}`;
+        if (seenReviewIds.has(revId)) continue;
+        seenReviewIds.add(revId);
+        collected.push({ app, review: { ...rev, comment: text } });
+      }
+    }
+  }
+
+  return collected
+    .sort((a, b) => {
+      if (b.review.rating !== a.review.rating) return b.review.rating - a.review.rating;
+      return b.review.comment.length - a.review.comment.length;
+    })
+    .slice(0, maxComments);
+}
+
 export async function deleteStoreApp(appId: string): Promise<void> {
   await deleteCloudApp(appId);
   const db = await getSqliteDb();
@@ -2023,6 +2302,7 @@ export async function saveAppReview(
     : '';
   const now = new Date().toISOString();
   const db = await getSqliteDb();
+  const activePass = isStudioPassActive(await fetchUserStudioPassExpiry(user.uid));
   const existing = queryOne<Record<string, SqlValue>>(
     db,
     'SELECT id FROM reviews WHERE app_id = ? AND user_id = ?',
@@ -2030,19 +2310,19 @@ export async function saveAppReview(
   );
   if (existing) {
     db.run(
-      'UPDATE reviews SET rating = ?, comment = ?, user_name = ?, user_photo = ?, updated_at = ? WHERE app_id = ? AND user_id = ?',
-      [clamped, cleanComment, cleanName, cleanPhoto, now, appId, user.uid]
+      'UPDATE reviews SET rating = ?, comment = ?, user_name = ?, user_photo = ?, is_pass_subscriber = ?, updated_at = ? WHERE app_id = ? AND user_id = ?',
+      [clamped, cleanComment, cleanName, cleanPhoto, activePass ? 1 : 0, now, appId, user.uid]
     );
   } else {
     db.run(
       `INSERT INTO reviews (
-        id, app_id, user_id, user_name, user_photo, rating, comment, created_at, updated_at
-      ) VALUES (?,?,?,?,?,?,?,?,?)`,
-      [user.uid, appId, user.uid, cleanName, cleanPhoto, clamped, cleanComment, now, now]
+        id, app_id, user_id, user_name, user_photo, rating, comment, is_pass_subscriber, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      [user.uid, appId, user.uid, cleanName, cleanPhoto, clamped, cleanComment, activePass ? 1 : 0, now, now]
     );
   }
   await persistSqliteDb();
-  upsertCloudReview(appId, clamped, cleanComment, cleanName, cleanPhoto).catch(() => {});
+  upsertCloudReview(appId, clamped, cleanComment, cleanName, cleanPhoto, activePass).catch(() => {});
 }
 
 export async function deleteAppReview(appId: string, reviewUserId: string): Promise<void> {
@@ -2278,11 +2558,26 @@ export async function recordUserDownload(
   const db = await getSqliteDb();
   const dlId = `${app.id}-${Date.now()}`;
   const now = new Date().toISOString();
+  const dayKey = now.slice(0, 10);
+  db.run(`
+    CREATE TABLE IF NOT EXISTS app_daily_downloads (
+      app_id TEXT NOT NULL,
+      day TEXT NOT NULL,
+      count INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (app_id, day)
+    )
+  `);
   db.run('BEGIN TRANSACTION');
   try {
     db.run(
       'UPDATE apps SET download_count = download_count + 1, updated_at = ? WHERE id = ?',
       [now, app.id]
+    );
+    db.run(
+      `INSERT INTO app_daily_downloads (app_id, day, count)
+       VALUES (?,?,1)
+       ON CONFLICT(app_id, day) DO UPDATE SET count = count + 1`,
+      [app.id, dayKey]
     );
     if (user) {
       db.run(
@@ -2308,6 +2603,205 @@ export async function recordUserDownload(
   await persistSqliteDb();
   incrementCloudDownloadCount(app.id).catch(() => {});
   return true;
+}
+
+function buildUtcDateRange(days: number): string[] {
+  const result: string[] = [];
+  const today = new Date();
+  const baseUtc = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  for (let i = days - 1; i >= 0; i--) {
+    result.push(new Date(baseUtc - i * 86_400_000).toISOString().slice(0, 10));
+  }
+  return result;
+}
+
+function formatShortDayLabel(dateKey: string): string {
+  const parsed = new Date(`${dateKey}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return dateKey.slice(5);
+  return parsed.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+export async function fetchDownloadStatistics(
+  apps: StoreApp[],
+  options: { days?: number } = {}
+): Promise<DownloadStatisticsReport> {
+  const days = Math.max(7, Math.min(30, Math.floor(options.days || 30)));
+  const dateKeys = buildUtcDateRange(days);
+  const todayKey = dateKeys[dateKeys.length - 1];
+  const yesterdayKey = dateKeys[dateKeys.length - 2] || todayKey;
+  const last7Set = new Set(dateKeys.slice(-7));
+  const last30Set = new Set(dateKeys);
+
+  const realApps = apps.filter((a) => !a.isSamplePreview);
+  const perAppDaily = new Map<string, Record<string, number>>();
+  const perAppReviews = new Map<string, { count: number; sum: number }>();
+
+  for (const app of realApps) {
+    perAppDaily.set(app.id, {});
+    perAppReviews.set(app.id, { count: 0, sum: 0 });
+  }
+
+  let hasLocal = false;
+  let hasCloud = false;
+
+  // Local SQLite daily counts + reviews
+  try {
+    const db = await getSqliteDb();
+    db.run(`
+      CREATE TABLE IF NOT EXISTS app_daily_downloads (
+        app_id TEXT NOT NULL,
+        day TEXT NOT NULL,
+        count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (app_id, day)
+      )
+    `);
+    const sinceDay = dateKeys[0];
+    const dailyRows = queryRows<Record<string, SqlValue>>(
+      db,
+      'SELECT app_id, day, count FROM app_daily_downloads WHERE day >= ?',
+      [sinceDay]
+    );
+    for (const row of dailyRows) {
+      const id = String(row.app_id || '');
+      const day = String(row.day || '');
+      const count = Math.max(0, Math.floor(Number(row.count || 0)));
+      const target = perAppDaily.get(id);
+      if (target && count > 0) {
+        target[day] = Math.max(target[day] || 0, count);
+        hasLocal = true;
+      }
+    }
+
+    const revRows = queryRows<Record<string, SqlValue>>(
+      db,
+      'SELECT app_id, COUNT(*) AS cnt, COALESCE(SUM(rating), 0) AS total_rating FROM reviews GROUP BY app_id'
+    );
+    for (const row of revRows) {
+      const id = String(row.app_id || '');
+      if (perAppReviews.has(id)) {
+        perAppReviews.set(id, {
+          count: Math.max(0, Math.floor(Number(row.cnt || 0))),
+          sum: Math.max(0, Number(row.total_rating || 0)),
+        });
+      }
+    }
+  } catch {
+    // Non-blocking fallback
+  }
+
+  // Cloud Firestore daily stats & reviews (bounded to top 25 apps to stay quota-friendly)
+  if (isOnlineWithDb() && hasCloudAuthSession() && realApps.length > 0) {
+    const boundedApps = [...realApps]
+      .sort((a, b) => (b.downloadCount || 0) - (a.downloadCount || 0))
+      .slice(0, 25);
+
+    const results = await Promise.allSettled(
+      boundedApps.map(async (app) => {
+        const [daily, reviews] = await Promise.all([
+          fetchCloudDailyStats(app.id, days),
+          fetchCloudReviews(app.id),
+        ]);
+        return { appId: app.id, daily, reviews };
+      })
+    );
+
+    for (const r of results) {
+      if (r.status !== 'fulfilled') continue;
+      const { appId, daily, reviews } = r.value;
+      if (daily !== null) {
+        hasCloud = true;
+        const target = perAppDaily.get(appId) || {};
+        for (const entry of daily) {
+          if (entry.date >= dateKeys[0] && entry.count > 0) {
+            target[entry.date] = Math.max(target[entry.date] || 0, entry.count);
+          }
+        }
+        perAppDaily.set(appId, target);
+      }
+      if (reviews && reviews.length > 0) {
+        const sum = reviews.reduce((acc, rev) => acc + Math.max(1, Math.min(5, rev.rating)), 0);
+        perAppReviews.set(appId, { count: reviews.length, sum });
+      }
+    }
+  }
+
+  const dailyTotals = new Map<string, number>();
+  for (const key of dateKeys) dailyTotals.set(key, 0);
+
+  const perApp: Record<string, AppDownloadStats> = {};
+  let totalToday = 0;
+  let totalYesterday = 0;
+  let total7d = 0;
+  let total30d = 0;
+  let totalAllTime = 0;
+  let totalReviews = 0;
+  let totalRatingSum = 0;
+
+  for (const app of realApps) {
+    const dailyMap = perAppDaily.get(app.id) || {};
+    let app7d = 0;
+    let app30d = 0;
+    for (const [day, count] of Object.entries(dailyMap)) {
+      if (last30Set.has(day)) {
+        app30d += count;
+        dailyTotals.set(day, (dailyTotals.get(day) || 0) + count);
+      }
+      if (last7Set.has(day)) {
+        app7d += count;
+      }
+    }
+    const appToday = dailyMap[todayKey] || 0;
+    const appYesterday = dailyMap[yesterdayKey] || 0;
+    const total = Math.max(0, Math.floor(app.downloadCount || 0));
+    const rev = perAppReviews.get(app.id) || { count: 0, sum: 0 };
+
+    perApp[app.id] = {
+      appId: app.id,
+      today: appToday,
+      yesterday: appYesterday,
+      last7d: app7d,
+      last30d: app30d,
+      total,
+      reviewCount: rev.count,
+      avgRating: rev.count > 0 ? Number((rev.sum / rev.count).toFixed(1)) : 0,
+      daily: dailyMap,
+    };
+
+    totalToday += appToday;
+    totalYesterday += appYesterday;
+    total7d += app7d;
+    total30d += app30d;
+    totalAllTime += total;
+    totalReviews += rev.count;
+    totalRatingSum += rev.sum;
+  }
+
+  const dailySeries: DailyStatPoint[] = dateKeys.map((date) => ({
+    date,
+    label: formatShortDayLabel(date),
+    downloads: dailyTotals.get(date) || 0,
+  }));
+
+  const source: 'cloud' | 'local' | 'hybrid' =
+    hasCloud && hasLocal ? 'hybrid' : hasCloud ? 'cloud' : 'local';
+
+  return {
+    dailySeries,
+    perApp,
+    totalToday,
+    totalYesterday,
+    total7d,
+    total30d,
+    totalAllTime,
+    totalReviews,
+    averageRating: totalReviews > 0 ? Number((totalRatingSum / totalReviews).toFixed(1)) : 0,
+    source,
+    fetchedAt: new Date().toISOString(),
+  };
 }
 
 export async function fetchUserLibrary(uid: string): Promise<{
@@ -2399,7 +2893,8 @@ export async function awardDownloadDiamonds(
   user: StoreUser
 ): Promise<{ awarded: boolean; diamonds: number; claimId: string; amount: number }> {
   const claimId = buildDiamondClaimId(app.id, version);
-  const rewardAmount = getAppDownloadReward(app);
+  const activePass = isStudioPassActive(await fetchUserStudioPassExpiry(user.uid));
+  const rewardAmount = getAppDownloadReward(app, activePass);
   const db = await getSqliteDb();
   const existingSum = queryOne<Record<string, SqlValue>>(
     db,
@@ -2471,17 +2966,27 @@ export async function awardDownloadDiamonds(
 // ---------------------------------------------------------
 export async function claimDailyDiamonds(
   user: StoreUser | null
-): Promise<{ awarded: boolean; diamonds: number; totalEarned: number; claim?: DiamondClaim; alreadyClaimed?: boolean }> {
+): Promise<{
+  awarded: boolean;
+  diamonds: number;
+  totalEarned: number;
+  amount: number;
+  claim?: DiamondClaim;
+  alreadyClaimed?: boolean;
+}> {
   const dateKey = getTodayDateKey();
   const claimId = buildDailyClaimId(dateKey);
+  const passActive = isStudioPassActive(await fetchUserStudioPassExpiry(user?.uid ?? null));
+  const bonusAmount = getEffectiveDailyBonus(passActive);
 
   if (!user) {
-    const res = awardGuestDailyDiamonds();
+    const res = awardGuestDailyDiamonds(passActive);
     return {
       awarded: res.awarded,
       alreadyClaimed: !res.awarded,
       diamonds: res.state.diamonds,
       totalEarned: res.state.totalEarned,
+      amount: res.amount,
       claim: res.awarded ? res.state.claims[0] : undefined,
     };
   }
@@ -2506,16 +3011,18 @@ export async function claimDailyDiamonds(
       alreadyClaimed: true,
       diamonds: currentBalance,
       totalEarned: currentTotal,
+      amount: bonusAmount,
     };
   }
 
   const now = new Date().toISOString();
+  const claimTitle = passActive ? 'Pass 2× Daily Check-in' : 'Daily Diamond Check-in';
   db.run('BEGIN TRANSACTION');
   try {
     db.run(
       `INSERT INTO diamond_claims (id, user_id, app_id, app_title, version, amount, claimed_at)
        VALUES (?,?,?,?,?,?,?)`,
-      [claimId, user.uid, 'daily-bonus', 'Daily Diamond Check-in', dateKey, DIAMONDS_DAILY_BONUS, now]
+      [claimId, user.uid, 'daily-bonus', claimTitle, dateKey, bonusAmount, now]
     );
     if (existingSum) {
       db.run(
@@ -2526,35 +3033,169 @@ export async function claimDailyDiamonds(
           last_claim_id = ?,
           updated_at = ?
         WHERE user_id = ?`,
-        [DIAMONDS_DAILY_BONUS, DIAMONDS_DAILY_BONUS, claimId, now, user.uid]
+        [bonusAmount, bonusAmount, claimId, now, user.uid]
       );
     } else {
       db.run(
         `INSERT INTO reward_summaries (
           user_id, diamonds, total_earned, downloads_rewarded, last_claim_id, created_at, updated_at
         ) VALUES (?,?,?,?,?,?,?)`,
-        [user.uid, DIAMONDS_DAILY_BONUS, DIAMONDS_DAILY_BONUS, 1, claimId, now, now]
+        [user.uid, bonusAmount, bonusAmount, 1, claimId, now, now]
       );
     }
     db.run('COMMIT');
   } catch (err) {
     db.run('ROLLBACK');
     console.warn('Daily diamond claim skipped:', err);
-    return { awarded: false, alreadyClaimed: true, diamonds: currentBalance, totalEarned: currentTotal };
+    return {
+      awarded: false,
+      alreadyClaimed: true,
+      diamonds: currentBalance,
+      totalEarned: currentTotal,
+      amount: bonusAmount,
+    };
   }
   await persistSqliteDb();
 
   return {
     awarded: true,
-    diamonds: currentBalance + DIAMONDS_DAILY_BONUS,
-    totalEarned: currentTotal + DIAMONDS_DAILY_BONUS,
+    diamonds: currentBalance + bonusAmount,
+    totalEarned: currentTotal + bonusAmount,
+    amount: bonusAmount,
     claim: {
       id: claimId,
       userId: user.uid,
       appId: 'daily-bonus',
-      appTitle: 'Daily Diamond Check-in',
+      appTitle: claimTitle,
       version: dateKey,
-      amount: DIAMONDS_DAILY_BONUS,
+      amount: bonusAmount,
+      claimedAt: now,
+    },
+  };
+}
+
+export async function claimStudioPassMonthlyGift(
+  user: StoreUser | null
+): Promise<{
+  awarded: boolean;
+  alreadyClaimed?: boolean;
+  notSubscribed?: boolean;
+  diamonds: number;
+  totalEarned: number;
+  amount: number;
+  claim?: DiamondClaim;
+}> {
+  const passActive = isStudioPassActive(await fetchUserStudioPassExpiry(user?.uid ?? null));
+  if (!passActive) {
+    const sum = user ? (await fetchUserDiamonds(user.uid)).summary : null;
+    return {
+      awarded: false,
+      notSubscribed: true,
+      diamonds: sum?.diamonds ?? 0,
+      totalEarned: sum?.totalEarned ?? 0,
+      amount: STUDIO_PASS_MONTHLY_GIFT,
+    };
+  }
+
+  if (!user) {
+    const res = awardGuestPassMonthlyGift();
+    return {
+      awarded: res.awarded,
+      alreadyClaimed: !res.awarded,
+      diamonds: res.state.diamonds,
+      totalEarned: res.state.totalEarned,
+      amount: res.amount,
+      claim: res.awarded ? res.state.claims[0] : undefined,
+    };
+  }
+
+  const monthKey = getCurrentMonthKey();
+  const claimId = buildPassMonthlyGiftClaimId(monthKey);
+  const db = await getSqliteDb();
+  const existingSum = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT diamonds, total_earned FROM reward_summaries WHERE user_id = ?',
+    [user.uid]
+  );
+  const currentBalance = Number(existingSum?.diamonds || 0);
+  const currentTotal = Number(existingSum?.total_earned || 0);
+
+  const existingClaim = queryOne<Record<string, SqlValue>>(
+    db,
+    'SELECT id FROM diamond_claims WHERE user_id = ? AND id = ?',
+    [user.uid, claimId]
+  );
+  if (existingClaim) {
+    return {
+      awarded: false,
+      alreadyClaimed: true,
+      diamonds: currentBalance,
+      totalEarned: currentTotal,
+      amount: STUDIO_PASS_MONTHLY_GIFT,
+    };
+  }
+
+  const now = new Date().toISOString();
+  db.run('BEGIN TRANSACTION');
+  try {
+    db.run(
+      `INSERT INTO diamond_claims (id, user_id, app_id, app_title, version, amount, claimed_at)
+       VALUES (?,?,?,?,?,?,?)`,
+      [
+        claimId,
+        user.uid,
+        'pass-monthly-gift',
+        'Studio Pass Monthly Gift',
+        monthKey,
+        STUDIO_PASS_MONTHLY_GIFT,
+        now,
+      ]
+    );
+    if (existingSum) {
+      db.run(
+        `UPDATE reward_summaries SET
+          diamonds = diamonds + ?,
+          total_earned = total_earned + ?,
+          downloads_rewarded = downloads_rewarded + 1,
+          last_claim_id = ?,
+          updated_at = ?
+        WHERE user_id = ?`,
+        [STUDIO_PASS_MONTHLY_GIFT, STUDIO_PASS_MONTHLY_GIFT, claimId, now, user.uid]
+      );
+    } else {
+      db.run(
+        `INSERT INTO reward_summaries (
+          user_id, diamonds, total_earned, downloads_rewarded, last_claim_id, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?)`,
+        [user.uid, STUDIO_PASS_MONTHLY_GIFT, STUDIO_PASS_MONTHLY_GIFT, 1, claimId, now, now]
+      );
+    }
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    console.warn('Studio Pass monthly gift claim skipped:', err);
+    return {
+      awarded: false,
+      alreadyClaimed: true,
+      diamonds: currentBalance,
+      totalEarned: currentTotal,
+      amount: STUDIO_PASS_MONTHLY_GIFT,
+    };
+  }
+  await persistSqliteDb();
+
+  return {
+    awarded: true,
+    diamonds: currentBalance + STUDIO_PASS_MONTHLY_GIFT,
+    totalEarned: currentTotal + STUDIO_PASS_MONTHLY_GIFT,
+    amount: STUDIO_PASS_MONTHLY_GIFT,
+    claim: {
+      id: claimId,
+      userId: user.uid,
+      appId: 'pass-monthly-gift',
+      appTitle: 'Studio Pass Monthly Gift',
+      version: monthKey,
+      amount: STUDIO_PASS_MONTHLY_GIFT,
       claimedAt: now,
     },
   };

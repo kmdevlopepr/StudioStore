@@ -216,6 +216,11 @@ export const STORE_VERSION = '3.0.0';
 export const STORE_RELEASE_DATE = '2026-12-27';
 export const DIAMONDS_PER_DOWNLOAD = 25;
 export const DIAMONDS_DAILY_BONUS = 10;
+export const STUDIO_PASS_DIAMOND_PRICE = 700;
+export const STUDIO_PASS_DURATION_DAYS = 30;
+export const STUDIO_PASS_DAILY_BONUS = 20;
+export const STUDIO_PASS_MONTHLY_GIFT = 150;
+export const STUDIO_PASS_DOWNLOAD_MULTIPLIER = 1.5;
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'khaleddzbessnes1@gmail.com';
 
@@ -252,6 +257,7 @@ export interface StoreApp {
   coverUrl: string;
   coverPreset: string;
   featuredBgUrl?: string;
+  promoVideoUrl?: string;
   featuredGradient?: string;
   featuredOrder?: number;
   sha256: string;
@@ -269,6 +275,8 @@ export interface StoreApp {
   reviewNote?: string;
   diamondPrice?: number;
   downloadRewardDiamonds?: number;
+  inStudioPass?: boolean;
+  passExclusive?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
   isSamplePreview?: boolean;
@@ -296,8 +304,48 @@ export interface AppReview {
   userPhoto: string;
   rating: number;
   comment: string;
+  isPassSubscriber?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface AppDailyStat {
+  date: string;
+  appId: string;
+  count: number;
+  updatedAt?: unknown;
+}
+
+export interface DailyStatPoint {
+  date: string;
+  label: string;
+  downloads: number;
+}
+
+export interface AppDownloadStats {
+  appId: string;
+  today: number;
+  yesterday: number;
+  last7d: number;
+  last30d: number;
+  total: number;
+  reviewCount: number;
+  avgRating: number;
+  daily: Record<string, number>;
+}
+
+export interface DownloadStatisticsReport {
+  dailySeries: DailyStatPoint[];
+  perApp: Record<string, AppDownloadStats>;
+  totalToday: number;
+  totalYesterday: number;
+  total7d: number;
+  total30d: number;
+  totalAllTime: number;
+  totalReviews: number;
+  averageRating: number;
+  source: 'cloud' | 'local' | 'hybrid';
+  fetchedAt: string;
 }
 
 export interface AppReport {
@@ -467,6 +515,7 @@ export interface AppFormInput {
   coverUrl: string;
   coverPreset: string;
   featuredBgUrl: string;
+  promoVideoUrl?: string;
   featuredGradient: string;
   featuredOrder: number;
   sha256: string;
@@ -482,6 +531,14 @@ export interface AppFormInput {
   tags: string[];
   diamondPrice?: number;
   downloadRewardDiamonds?: number;
+  inStudioPass?: boolean;
+  passExclusive?: boolean;
+}
+
+export interface StudioPassSubscription {
+  userId: string;
+  expiresAt: string;
+  updatedAt?: string;
 }
 
 export interface DiamondSummary {
@@ -566,6 +623,7 @@ export interface UserSettings {
   backgroundKeepAlive: boolean;
   preferredCountry: string;
   requireFingerprintBeforeDownload: boolean;
+  autoOpenAfterInstall: boolean;
 }
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -581,6 +639,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   backgroundKeepAlive: true,
   preferredCountry: '',
   requireFingerprintBeforeDownload: true,
+  autoOpenAfterInstall: true,
 };
 
 export const STORE_DEVELOPER_INFO = {

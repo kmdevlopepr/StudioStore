@@ -3,6 +3,7 @@ import {
   Bell,
   Bookmark,
   Code2,
+  Crown,
   Download,
   Gamepad2,
   Gem,
@@ -20,6 +21,7 @@ import {
 import { STORE_VERSION, type StaffAccess, type StoreUser } from '../types.ts';
 import { useLanguage } from '../i18n.tsx';
 import { HEADER_LOGO_SRC } from './SplashScreen.tsx';
+import { PassMemberBadge } from './StoreIcons.tsx';
 
 export type NavSection =
   | 'apps'
@@ -47,6 +49,8 @@ interface HeaderProps {
   onOpenVersion?: () => void;
   diamonds: number;
   diamondPulse?: number;
+  isPassSubscriber?: boolean;
+  passGoldBadge?: boolean;
 }
 
 const BOTTOM_TABS: { id: NavSection; icon: typeof Grid2x2 }[] = [
@@ -89,6 +93,8 @@ export function Header({
   onOpenVersion,
   diamonds,
   diamondPulse = 0,
+  isPassSubscriber = false,
+  passGoldBadge = true,
 }: HeaderProps) {
   const { t } = useLanguage();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -143,7 +149,17 @@ export function Header({
     admin: t.admin,
   };
 
-  const railTabs = staffAccess.isStaff
+  const canAccessAdmin = Boolean(
+    user &&
+      staffAccess.isStaff &&
+      (staffAccess.isOwner ||
+        staffAccess.isFullAdmin ||
+        staffAccess.role === 'owner' ||
+        staffAccess.role === 'admin' ||
+        staffAccess.role === 'moderator')
+  );
+
+  const railTabs = canAccessAdmin
     ? [...PUBLIC_RAIL_TABS, { id: 'admin' as NavSection, icon: Shield }]
     : PUBLIC_RAIL_TABS;
 
@@ -393,17 +409,39 @@ export function Header({
                 title="Account"
                 className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] transition-colors"
               >
-                {user?.photoURL && !avatarFailed ? (
-                  <img
-                    src={user.photoURL}
-                    alt={user.displayName || 'Account avatar'}
-                    referrerPolicy="no-referrer"
-                    onError={() => setAvatarFailed(true)}
-                    className="w-8 h-8 rounded-full object-cover ring-2 ring-[var(--md-primary-container)]"
-                  />
-                ) : (
-                  <UserCircle2 className="w-[24px] h-[24px]" strokeWidth={1.85} />
-                )}
+                <span className="relative inline-flex items-center justify-center">
+                  {user?.photoURL && !avatarFailed ? (
+                    <img
+                      src={user.photoURL}
+                      alt={user.displayName || 'Account avatar'}
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarFailed(true)}
+                      className={`w-8 h-8 rounded-full object-cover ${
+                        isPassSubscriber && passGoldBadge
+                          ? 'ring-2 ring-amber-400 shadow-[0_0_0_2px_rgba(251,191,36,0.45)]'
+                          : 'ring-2 ring-[var(--md-primary-container)]'
+                      }`}
+                    />
+                  ) : (
+                    <span
+                      className={`inline-flex items-center justify-center rounded-full ${
+                        isPassSubscriber && passGoldBadge
+                          ? 'p-0.5 ring-2 ring-amber-400 shadow-[0_0_0_2px_rgba(251,191,36,0.35)]'
+                          : ''
+                      }`}
+                    >
+                      <UserCircle2 className="w-[24px] h-[24px]" strokeWidth={1.85} />
+                    </span>
+                  )}
+                  {isPassSubscriber && (
+                    <span
+                      title="Studio Store Pass Subscriber"
+                      className="pointer-events-none absolute -bottom-0.5 -end-0.5 w-4 h-4 rounded-full bg-gradient-to-br from-amber-300 via-yellow-400 to-orange-500 text-slate-950 ring-2 ring-[var(--md-surface)] flex items-center justify-center shadow-sm"
+                    >
+                      <Crown className="w-2.5 h-2.5" strokeWidth={2.8} />
+                    </span>
+                  )}
+                </span>
               </button>
 
               {menuOpen && (
@@ -419,11 +457,14 @@ export function Header({
                       <p className="text-xs text-[var(--md-on-surface-variant)] truncate mt-0.5">
                         {user.email}
                       </p>
-                      {staffAccess.role && (
-                        <p className="text-xs font-semibold text-[var(--md-primary)] mt-1">
-                          {ROLE_LABELS[staffAccess.role]}
-                        </p>
-                      )}
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {staffAccess.role && (
+                          <span className="text-xs font-semibold text-[var(--md-primary)]">
+                            {ROLE_LABELS[staffAccess.role]}
+                          </span>
+                        )}
+                        {isPassSubscriber && <PassMemberBadge label="Pass Member" size="md" />}
+                      </div>
                     </div>
                   ) : (
                     <div className="px-3 pb-2 border-b border-[var(--md-outline-variant)]/30">
@@ -505,7 +546,7 @@ export function Header({
                     {t.settings}
                   </button>
 
-                  {staffAccess.isStaff && (
+                  {canAccessAdmin && (
                     <button
                       type="button"
                       role="menuitem"

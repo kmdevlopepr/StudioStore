@@ -273,6 +273,15 @@ export function normalizeApkDownloadUrl(rawUrl: string, fileName?: string): stri
     const base = `/api/drive/download/${encodeURIComponent(driveFileId)}`;
     return cleanFileName ? `${base}?filename=${encodeURIComponent(cleanFileName)}` : base;
   }
+  if (/^https:\/\/(?:www\.)?dropbox\.com\//i.test(trimmed)) {
+    try {
+      const u = new URL(trimmed);
+      u.searchParams.set('dl', '1');
+      return u.toString();
+    } catch {
+      return trimmed;
+    }
+  }
   return trimmed;
 }
 
@@ -396,6 +405,12 @@ export async function runManagedTransfer(options: {
         nativeTargetUrl = resolved.directUrl;
       } catch (err) {
         if ((err as DOMException)?.name === 'AbortError') throw err;
+        // If Drive explicitly rejected access (403/404), bubble the clear message instead of passing a JSON error page to Android PackageInstaller.
+        if (err instanceof Error && /(not authorized|not found|private)/i.test(err.message)) {
+          throw err;
+        }
+        // Fallback to direct Drive download URL which Android's native bridge resolves with confirm-form & cookie support.
+        nativeTargetUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveFileId)}&export=download&confirm=t`;
       }
     }
 

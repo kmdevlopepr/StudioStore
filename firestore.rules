@@ -373,11 +373,11 @@ service cloud.firestore {
           'releaseAvailability', 'countryMode', 'countries', 'authorName',
           'ownerId', 'currentVersion', 'releaseDate', 'fileName', 'fileSize',
           'fileSizeBytes', 'license', 'platforms', 'downloadUrl', 'githubRepoUrl',
-          'coverUrl', 'coverPreset', 'featuredBgUrl', 'featuredGradient',
+          'coverUrl', 'coverPreset', 'featuredBgUrl', 'promoVideoUrl', 'featuredGradient',
           'featuredOrder', 'sha256', 'featured', 'status',
           'downloadCount', 'changelog', 'packageName', 'minAndroid', 'apkArch',
           'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
-          'reviewNote', 'diamondPrice', 'downloadRewardDiamonds', 'createdAt', 'updatedAt'
+          'reviewNote', 'diamondPrice', 'downloadRewardDiamonds', 'inStudioPass', 'passExclusive', 'createdAt', 'updatedAt'
         ]) &&
         isReqStr(data.title, 80) &&
         isReqStr(data.tagline, 140) &&
@@ -402,6 +402,7 @@ service cloud.firestore {
         isValidCoverUrl(data.coverUrl) &&
         isStr(data.coverPreset, 64) &&
         isValidCoverUrl(data.get('featuredBgUrl', '')) &&
+        isValidHttpOrEmptyUrl(data.get('promoVideoUrl', '')) &&
         isStr(data.get('featuredGradient', ''), 160) &&
         isIntMax(data.get('featuredOrder', 0), 999) &&
         isOptSha256(data.sha256) &&
@@ -417,7 +418,9 @@ service cloud.firestore {
         isValidTagsList(data.get('tags', [])) &&
         isStr(data.get('reviewNote', ''), 500) &&
         isIntMax(data.get('diamondPrice', 0), 10000) &&
-        isIntMax(data.get('downloadRewardDiamonds', 0), 50000);
+        isIntMax(data.get('downloadRewardDiamonds', 0), 50000) &&
+        data.get('inStudioPass', false) is bool &&
+        data.get('passExclusive', false) is bool;
     }
 
     function isValidApp(data) {
@@ -441,7 +444,9 @@ service cloud.firestore {
             data.status in ['draft', 'pending_review', 'published', 'unpublished'] &&
             data.featured == false &&
             data.get('diamondPrice', 0) == 0 &&
-            data.get('downloadRewardDiamonds', 0) == 0
+            data.get('downloadRewardDiamonds', 0) == 0 &&
+            data.get('inStudioPass', false) == false &&
+            data.get('passExclusive', false) == false
           )
         ) &&
         isCurrentServerTime(data.createdAt) &&
@@ -471,6 +476,8 @@ service cloud.firestore {
             data.get('reviewNote', '') == prev.get('reviewNote', '') &&
             data.get('diamondPrice', 0) == prev.get('diamondPrice', 0) &&
             data.get('downloadRewardDiamonds', 0) == prev.get('downloadRewardDiamonds', 0) &&
+            data.get('inStudioPass', false) == prev.get('inStudioPass', false) &&
+            data.get('passExclusive', false) == prev.get('passExclusive', false) &&
             data.status in ['draft', 'pending_review', 'published', 'unpublished'] &&
             isValidAppCore(data)
           ) ||
@@ -506,6 +513,12 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isActiveStudioPassHolder(uid) {
+      return isValidId(uid) &&
+        exists(/databases/$(database)/documents/users/$(uid)/rewards/studioPass) &&
+        get(/databases/$(database)/documents/users/$(uid)/rewards/studioPass).data.expiresAt > request.time;
+    }
+
     function isValidReview(data, appId, reviewId) {
       return data.keys().hasAll([
           'id', 'appId', 'userId', 'userName', 'userPhoto',
@@ -513,7 +526,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'appId', 'userId', 'userName', 'userPhoto',
-          'rating', 'comment', 'createdAt', 'updatedAt'
+          'rating', 'comment', 'isPassSubscriber', 'createdAt', 'updatedAt'
         ]) &&
         data.id is string && data.id == reviewId && isValidId(data.id) &&
         isValidAppId(data.appId) && data.appId == appId &&
@@ -522,7 +535,22 @@ service cloud.firestore {
         isValidHttpOrEmptyUrl(data.userPhoto) &&
         data.rating is int && data.rating >= 1 && data.rating <= 5 &&
         data.comment is string && data.comment.size() <= 1200 &&
+        data.get('isPassSubscriber', false) is bool &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDailyStat(data, appId, dateKey) {
+      return data.keys().hasAll(['date', 'appId', 'count', 'updatedAt']) &&
+        data.keys().hasOnly(['date', 'appId', 'count', 'updatedAt']) &&
+        isValidDateString(data.date) &&
+        data.date.size() == 10 &&
+        data.date == dateKey &&
+        isValidAppId(data.appId) &&
+        data.appId == appId &&
+        data.count is int &&
+        data.count >= 1 &&
+        data.count <= 10000000 &&
         data.updatedAt is timestamp;
     }
 
@@ -595,6 +623,14 @@ service cloud.firestore {
         data.downloadsRewarded is int && data.downloadsRewarded >= 0 &&
         isValidId(data.lastClaimId) &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudioPass(data, userId) {
+      return data.keys().hasAll(['userId', 'expiresAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'expiresAt', 'updatedAt']) &&
+        data.userId is string && data.userId == userId && isValidId(data.userId) &&
+        data.expiresAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
@@ -845,6 +881,7 @@ service cloud.firestore {
           isOwner(reviewId) &&
           get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' &&
           isValidReview(incoming(), appId, reviewId) &&
+          (incoming().get('isPassSubscriber', false) == false || isActiveStudioPassHolder(request.auth.uid)) &&
           isCurrentServerTime(incoming().createdAt) &&
           isCurrentServerTime(incoming().updatedAt);
 
@@ -853,15 +890,70 @@ service cloud.firestore {
           isVerified() &&
           isOwner(reviewId) &&
           isValidReview(incoming(), appId, reviewId) &&
+          (incoming().get('isPassSubscriber', false) == false || isActiveStudioPassHolder(request.auth.uid)) &&
           incoming().userId == existing().userId &&
           incoming().appId == existing().appId &&
           incoming().createdAt == existing().createdAt &&
           isCurrentServerTime(incoming().updatedAt) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'rating', 'comment', 'userName', 'userPhoto', 'updatedAt'
+            'rating', 'comment', 'userName', 'userPhoto', 'isPassSubscriber', 'updatedAt'
           ]);
 
         allow delete: if isValidAppId(appId) && isValidId(reviewId) && (isOwner(reviewId) || isStaff());
+      }
+
+      // Per-app daily download counters (readable only by staff and app owner; written atomically with downloadCount +1)
+      match /dailyStats/{dateKey} {
+        allow get: if isValidAppId(appId) &&
+          isValidDateString(dateKey) &&
+          dateKey.size() == 10 &&
+          (
+            isStaff() ||
+            (
+              isSignedIn() &&
+              exists(/databases/$(database)/documents/apps/$(appId)) &&
+              get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid
+            )
+          );
+
+        allow list: if isValidAppId(appId) &&
+          (
+            isStaff() ||
+            (
+              isSignedIn() &&
+              exists(/databases/$(database)/documents/apps/$(appId)) &&
+              get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid
+            )
+          );
+
+        allow create: if isValidAppId(appId) &&
+          isValidDateString(dateKey) &&
+          dateKey.size() == 10 &&
+          isVerified() &&
+          isValidDailyStat(incoming(), appId, dateKey) &&
+          incoming().count == 1 &&
+          isCurrentServerTime(incoming().updatedAt) &&
+          exists(/databases/$(database)/documents/apps/$(appId)) &&
+          get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' &&
+          getAfter(/databases/$(database)/documents/apps/$(appId)).data.downloadCount ==
+            get(/databases/$(database)/documents/apps/$(appId)).data.downloadCount + 1;
+
+        allow update: if isValidAppId(appId) &&
+          isValidDateString(dateKey) &&
+          dateKey.size() == 10 &&
+          isVerified() &&
+          isValidDailyStat(incoming(), appId, dateKey) &&
+          incoming().date == existing().date &&
+          incoming().appId == existing().appId &&
+          incoming().count == existing().count + 1 &&
+          isCurrentServerTime(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt']) &&
+          exists(/databases/$(database)/documents/apps/$(appId)) &&
+          get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' &&
+          getAfter(/databases/$(database)/documents/apps/$(appId)).data.downloadCount ==
+            get(/databases/$(database)/documents/apps/$(appId)).data.downloadCount + 1;
+
+        allow delete: if isValidAppId(appId) && isValidDateString(dateKey) && dateKey.size() == 10 && isAdmin();
       }
     }
 
@@ -987,6 +1079,23 @@ service cloud.firestore {
         incoming().totalEarned == existing().totalEarned + getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount &&
         incoming().downloadsRewarded == existing().downloadsRewarded + 1;
       allow delete: if false;
+    }
+
+    match /users/{userId}/rewards/studioPass {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidStudioPass(incoming(), userId) &&
+        isCurrentServerTime(incoming().updatedAt) &&
+        incoming().expiresAt <= request.time + duration.value(366, 'd');
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidStudioPass(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        isCurrentServerTime(incoming().updatedAt) &&
+        incoming().expiresAt <= request.time + duration.value(366, 'd') &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['expiresAt', 'updatedAt']);
+      allow delete: if isValidId(userId) && isAdmin();
     }
 
     match /users/{userId}/diamondClaims/{claimId} {

@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -550,6 +551,30 @@ class MainActivity : BridgeActivity() {
                 }
             }
         })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        storeBridge?.dispatchSystemThemeChanged()
+        storeBridge?.dispatchPermissionsUpdated()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        storeBridge?.dispatchSystemThemeChanged()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == StudioStoreBridge.REQ_POST_NOTIFICATIONS ||
+            requestCode == StudioStoreBridge.REQ_ALL_PERMISSIONS
+        ) {
+            storeBridge?.dispatchPermissionsUpdated()
+        }
     }
 
     override fun onPause() {

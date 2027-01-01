@@ -1,13 +1,18 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  BarChart3,
   CheckCircle2,
   Clock,
   CloudUpload,
   Code2,
+  ExternalLink,
   Flag,
   FolderPlus,
+  HardDrive,
+  LayoutGrid,
   Loader2,
+  LogOut,
   Mail,
   Pencil,
   RefreshCw,
@@ -30,6 +35,8 @@ import {
 import {
   auth,
   connectGoogleDrive,
+  disconnectGoogleDrive,
+  getDriveAccountEmail,
   hasDriveAccessToken,
   reloadFirebaseUser,
   sendAccountVerificationEmail,
@@ -45,12 +52,18 @@ import {
 } from '../services/storeService.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
 import { normalizeApkDownloadUrl } from '../utils/downloadManager.ts';
-import { uploadApkToGoogleDrive } from '../utils/googleDriveStorage.ts';
+import {
+  fetchGoogleDriveStorageStatus,
+  formatDriveSize,
+  uploadApkToGoogleDrive,
+  type DriveStorageStatus,
+} from '../utils/googleDriveStorage.ts';
 import { validateAndScanApkFile } from '../utils/apkValidator.ts';
 import { getApkFileAccept } from '../utils/mobileFilePicker.ts';
 import { formatBytes } from '../utils/sqlExport.ts';
 import { AdminAppForm, type AppSaveStorageMeta } from './AdminAppForm.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
+import { DownloadStatsView } from './DownloadStatsView.tsx';
 import { FilePickerButton } from './FilePickerButton.tsx';
 
 interface DeveloperPortalProps {
@@ -62,6 +75,8 @@ interface DeveloperPortalProps {
   onRefreshStore: () => Promise<void>;
   onNotify: (msg: string, type?: 'info' | 'success' | 'error') => void;
   onConnectGoogle?: () => void;
+  initialEditApp?: StoreApp | null;
+  onClearInitialIntent?: () => void;
 }
 
 export function DeveloperPortal({
@@ -73,6 +88,8 @@ export function DeveloperPortal({
   onRefreshStore,
   onNotify,
   onConnectGoogle,
+  initialEditApp = null,
+  onClearInitialIntent,
 }: DeveloperPortalProps) {
   const [myApps, setMyApps] = useState<StoreApp[]>([]);
   const [myReports, setMyReports] = useState<AppReport[]>([]);
@@ -80,6 +97,8 @@ export function DeveloperPortal({
   const [editingApp, setEditingApp] = useState<StoreApp | null>(null);
   const [creatingNew, setCreatingNew] = useState(false);
   const [releaseApp, setReleaseApp] = useState<StoreApp | null>(null);
+  const [activeTab, setActiveTab] = useState<'apps' | 'stats'>('apps');
+  const [statsFilterAppId, setStatsFilterAppId] = useState<string | null>(null);
 
   // Application Form
   const [displayName, setDisplayName] = useState(
@@ -107,6 +126,9 @@ export function DeveloperPortal({
   const [relSaving, setRelSaving] = useState(false);
   const [relError, setRelError] = useState('');
   const [driveConnected, setDriveConnected] = useState(() => hasDriveAccessToken());
+  const [driveStatus, setDriveStatus] = useState<DriveStorageStatus | null>(null);
+  const [checkingDrive, setCheckingDrive] = useState(false);
+  const [driveError, setDriveError] = useState('');
   const [connectingDrive, setConnectingDrive] = useState(false);
 
   const isOwner = user.isOwner || (user.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
@@ -120,8 +142,64 @@ export function DeveloperPortal({
   useEffect(() => {
     return subscribeDriveConnection((connected) => {
       setDriveConnected(connected);
+      if (!connected) {
+        setDriveStatus(null);
+      }
     });
   }, []);
+
+  useEffect(() => {
+    if (!isApproved || !driveConnected) return;
+    let active = true;
+    fetchGoogleDriveStorageStatus({ interactive: false })
+      .then((status) => {
+        if (active) setDriveStatus(status.connected ? status : null);
+      })
+      .catch(() => {
+        if (active) setDriveStatus(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isApproved, driveConnected]);
+
+  const handleConnectOwnDrive = async (chooseAccount = true) => {
+    setDriveError('');
+    setConnectingDrive(true);
+    try {
+      const res = await connectGoogleDrive({ forcePrompt: true, chooseAccount });
+      const status = await fetchGoogleDriveStorageStatus({ interactive: false });
+      setDriveStatus(status.connected ? status : null);
+      const emailLabel = status.userEmail || res.driveEmail || 'your Google account';
+      onNotify(`Connected Google Drive (${emailLabel}) for uploading your apps.`, 'success');
+    } catch (err) {
+      const msg = getReadableErrorMessage(err, 'Could not connect Google Drive.');
+      setDriveError(msg);
+      onNotify(msg, 'error');
+    } finally {
+      setConnectingDrive(false);
+    }
+  };
+
+  const handleCheckOwnDrive = async () => {
+    setDriveError('');
+    setCheckingDrive(true);
+    try {
+      const status = await fetchGoogleDriveStorageStatus({ interactive: !driveConnected });
+      setDriveStatus(status.connected ? status : null);
+    } catch (err) {
+      setDriveError(getReadableErrorMessage(err, 'Could not check Google Drive storage.'));
+    } finally {
+      setCheckingDrive(false);
+    }
+  };
+
+  const handleDisconnectOwnDrive = () => {
+    disconnectGoogleDrive();
+    setDriveStatus(null);
+    setDriveError('');
+    onNotify('Disconnected Google Drive from this browser session.', 'info');
+  };
 
   const handleSendVerification = async () => {
     setSendingVerification(true);
@@ -176,6 +254,17 @@ export function DeveloperPortal({
       loadWorkspace();
     }
   }, [isApproved, user.uid]);
+
+  useEffect(() => {
+    if (!initialEditApp || !isApproved) return;
+    if (isStaffMember || initialEditApp.ownerId === user.uid) {
+      setCreatingNew(false);
+      setEditingApp(initialEditApp);
+    } else {
+      onNotify('You can only edit apps that you uploaded.', 'error');
+    }
+    onClearInitialIntent?.();
+  }, [initialEditApp, isApproved, isStaffMember, user.uid, onClearInitialIntent, onNotify]);
 
   useEffect(() => {
     if (profile) {
@@ -463,7 +552,8 @@ export function DeveloperPortal({
     );
   }
 
-  const totalDownloads = myApps.reduce((sum, a) => sum + a.downloadCount, 0);
+  const ownedApps = myApps.filter((a) => a.ownerId === user.uid);
+  const totalDownloads = ownedApps.reduce((sum, a) => sum + a.downloadCount, 0);
 
   return (
     <div className="space-y-6 pb-12">
@@ -479,17 +569,58 @@ export function DeveloperPortal({
             </span>
           </div>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            {myApps.length} {myApps.length === 1 ? 'listing' : 'listings'} ·{' '}
+            {ownedApps.length} {ownedApps.length === 1 ? 'listing' : 'listings'} ·{' '}
             {totalDownloads.toLocaleString()} total downloads
           </p>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setStatsFilterAppId(null);
+              setActiveTab('stats');
+            }}
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 transition hover:bg-slate-100 dark:border-white/15 dark:bg-[#23262E] dark:text-white dark:hover:bg-white/10"
+          >
+            <BarChart3 className="h-4 w-4 text-[#D91E18]" />
+            Statistics
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreatingNew(true)}
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-[#D91E18] px-5 text-sm font-semibold text-white transition hover:bg-[#B81D18]"
+          >
+            <FolderPlus className="h-4 w-4" />
+            New app listing
+          </button>
+        </div>
+      </div>
+
+      {/* Dashboard Tab Switch */}
+      <div className="inline-flex rounded-full bg-[#F5F1F1] p-1 dark:bg-[#1B1D23]">
         <button
           type="button"
-          onClick={() => setCreatingNew(true)}
-          className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-[#D91E18] px-5 text-sm font-semibold text-white transition hover:bg-[#B81D18]"
+          onClick={() => setActiveTab('apps')}
+          className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition ${
+            activeTab === 'apps'
+              ? 'bg-white text-slate-900 shadow-xs dark:bg-[#2A2E38] dark:text-white'
+              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+          }`}
         >
-          <FolderPlus className="h-4 w-4" />
-          New app listing
+          <LayoutGrid className="h-3.5 w-3.5" />
+          My apps ({ownedApps.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('stats')}
+          className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition ${
+            activeTab === 'stats'
+              ? 'bg-white text-slate-900 shadow-xs dark:bg-[#2A2E38] dark:text-white'
+              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+          }`}
+        >
+          <BarChart3 className="h-3.5 w-3.5" />
+          Statistics
         </button>
       </div>
 
@@ -543,97 +674,259 @@ export function DeveloperPortal({
         )
       )}
 
-      {/* Own Apps */}
-      <section className="space-y-3">
-        <h2 className="px-1 text-sm font-bold text-slate-900 dark:text-white">Your apps</h2>
-        {loading ? (
-          <p className="px-1 text-sm text-slate-500">Loading your apps…</p>
-        ) : myApps.length === 0 ? (
-          <div className="rounded-[24px] bg-[#F5F1F1] px-6 py-12 text-center dark:bg-[#1B1D23]">
-            <p className="text-sm font-semibold text-slate-900 dark:text-white">
-              No apps submitted yet
-            </p>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Create your first draft and submit it for admin review when ready.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-2.5">
-            {myApps.map((app) => (
-              <div
-                key={app.id}
-                className="flex flex-col gap-3 rounded-[22px] bg-[#F5F1F1] p-4 sm:flex-row sm:items-center sm:justify-between dark:bg-[#1B1D23]"
-              >
-                <div className="flex min-w-0 items-center gap-3.5">
-                  <AppIconTile
-                    title={app.title}
-                    category={app.category}
-                    coverUrl={app.coverUrl}
-                    coverPreset={app.coverPreset}
-                    sizeClass="w-12 h-12"
-                  />
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate text-sm font-bold text-slate-900 dark:text-white">
-                        {app.title}
-                      </span>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
-                          app.status === 'published'
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
-                            : app.status === 'pending_review'
-                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
-                            : 'bg-slate-200 text-slate-700 dark:bg-white/10 dark:text-slate-300'
-                        }`}
-                      >
-                        {APP_STATUS_LABELS[app.status]}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {CATEGORY_LABELS[app.category]} · v{app.currentVersion} ·{' '}
-                      {app.downloadCount.toLocaleString()} downloads
-                    </p>
-                    {app.reviewNote && (
-                      <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
-                        Admin note: {app.reviewNote}
-                      </p>
-                    )}
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setReleaseApp(app);
-                      setRelVersion('');
-                      setRelNotes('');
-                      setRelUrl(app.downloadUrl);
-                      setRelFileName(app.fileName);
-                      setRelFileSize(app.fileSize);
-                      setRelFileSizeBytes(app.fileSizeBytes);
-                      setRelSha256('');
-                      setRelHostProgress(0);
-                      setRelError('');
-                    }}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:bg-white/10 dark:text-white"
-                  >
-                    <Tag className="h-3.5 w-3.5" />
-                    New release
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingApp(app)}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D91E18] px-4 text-xs font-semibold text-white hover:bg-[#B81D18]"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    Edit
-                  </button>
-                </div>
+      {/* Per-Developer Google Drive Storage Card */}
+      <section className="rounded-[24px] bg-[#F5F1F1] p-5 dark:bg-[#1B1D23] space-y-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white text-[#D91E18] shadow-xs dark:bg-[#23262E] dark:text-[#FF8A85]">
+              <HardDrive className="h-5 w-5" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Your Google Drive storage
+                </h2>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                    driveConnected
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                  }`}
+                >
+                  {driveConnected
+                    ? driveStatus?.userEmail || getDriveAccountEmail() || 'Connected'
+                    : 'Not connected'}
+                </span>
               </div>
-            ))}
+              <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                Every developer uploads apps using their own Google Drive account. APKs are saved in your{' '}
+                <code className="font-mono font-semibold text-slate-900 dark:text-slate-200">
+                  StudioStore APKs
+                </code>{' '}
+                folder with automatic public download links. Switching accounts will not sign you out of Studio Store.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {driveConnected && driveStatus && driveStatus.quotaLimitBytes > 0 && (
+          <div className="space-y-1.5 rounded-2xl bg-white p-3.5 dark:bg-[#23262E]">
+            <div className="flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums">
+              <span>
+                Used {formatDriveSize(driveStatus.quotaUsageBytes)} of{' '}
+                {formatDriveSize(driveStatus.quotaLimitBytes)}
+              </span>
+              <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                {formatDriveSize(driveStatus.quotaFreeBytes)} free
+              </span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
+              <div
+                className="h-full rounded-full bg-[#D91E18] transition-all duration-300"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.max(
+                      2,
+                      Math.round((driveStatus.quotaUsageBytes / driveStatus.quotaLimitBytes) * 100)
+                    )
+                  )}%`,
+                }}
+              />
+            </div>
           </div>
         )}
+
+        {driveError && (
+          <p
+            role="alert"
+            className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/40 dark:text-rose-300"
+          >
+            {driveError}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={connectingDrive}
+            onClick={() => handleConnectOwnDrive(true)}
+            className={`inline-flex h-9 items-center gap-2 rounded-full px-4 text-xs font-semibold transition disabled:opacity-60 ${
+              driveConnected
+                ? 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-100 dark:border-white/15 dark:bg-[#23262E] dark:text-white dark:hover:bg-white/10'
+                : 'bg-[#D91E18] text-white hover:bg-[#B81D18]'
+            }`}
+          >
+            {connectingDrive ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <CloudUpload className="h-3.5 w-3.5" />
+            )}
+            {connectingDrive
+              ? 'Connecting…'
+              : driveConnected
+              ? 'Switch Google Drive account'
+              : 'Connect your Google Drive'}
+          </button>
+
+          {driveConnected && (
+            <>
+              <button
+                type="button"
+                disabled={checkingDrive || connectingDrive}
+                onClick={handleCheckOwnDrive}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-white/15 dark:bg-[#23262E] dark:text-slate-200 dark:hover:bg-white/10 disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${checkingDrive ? 'animate-spin' : ''}`} />
+                {checkingDrive ? 'Checking…' : 'Check storage'}
+              </button>
+              <button
+                type="button"
+                disabled={connectingDrive}
+                onClick={handleDisconnectOwnDrive}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-rose-200 bg-white px-3.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-500/30 dark:bg-[#23262E] dark:text-rose-300 dark:hover:bg-rose-950/30 disabled:opacity-60"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Disconnect
+              </button>
+              <a
+                href="https://drive.google.com/drive/my-drive"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2 text-xs font-semibold text-[#D91E18] hover:underline dark:text-[#FF8A85]"
+              >
+                Open Drive
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            </>
+          )}
+        </div>
       </section>
+
+      {activeTab === 'stats' ? (
+        <section className="space-y-3">
+          <div>
+            <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+              Your app statistics
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Live download counters, daily trends, and user ratings for apps you uploaded.
+            </p>
+          </div>
+          <DownloadStatsView
+            scope="developer"
+            apps={ownedApps}
+            initialAppFilterId={statsFilterAppId}
+            onClearAppFilter={() => setStatsFilterAppId(null)}
+            onNotify={onNotify}
+          />
+        </section>
+      ) : (
+        <>
+          {/* Own Apps */}
+          <section className="space-y-3">
+            <h2 className="px-1 text-sm font-bold text-slate-900 dark:text-white">Your apps</h2>
+            {loading ? (
+              <p className="px-1 text-sm text-slate-500">Loading your apps…</p>
+            ) : ownedApps.length === 0 ? (
+              <div className="rounded-[24px] bg-[#F5F1F1] px-6 py-12 text-center dark:bg-[#1B1D23]">
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  No apps submitted yet
+                </p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Create your first draft and submit it for admin review when ready.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {ownedApps.map((app) => (
+                  <div
+                    key={app.id}
+                    className="flex flex-col gap-3 rounded-[22px] bg-[#F5F1F1] p-4 sm:flex-row sm:items-center sm:justify-between dark:bg-[#1B1D23]"
+                  >
+                    <div className="flex min-w-0 items-center gap-3.5">
+                      <AppIconTile
+                        title={app.title}
+                        category={app.category}
+                        coverUrl={app.coverUrl}
+                        coverPreset={app.coverPreset}
+                        sizeClass="w-12 h-12"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-sm font-bold text-slate-900 dark:text-white">
+                            {app.title}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                              app.status === 'published'
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                : app.status === 'pending_review'
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                                : 'bg-slate-200 text-slate-700 dark:bg-white/10 dark:text-slate-300'
+                            }`}
+                          >
+                            {APP_STATUS_LABELS[app.status]}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {CATEGORY_LABELS[app.category]} · v{app.currentVersion} ·{' '}
+                          {app.downloadCount.toLocaleString()} downloads
+                        </p>
+                        {app.reviewNote && (
+                          <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                            Admin note: {app.reviewNote}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStatsFilterAppId(app.id);
+                          setActiveTab('stats');
+                        }}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:bg-white/10 dark:text-white"
+                      >
+                        <BarChart3 className="h-3.5 w-3.5 text-[#D91E18]" />
+                        Stats
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReleaseApp(app);
+                          setRelVersion('');
+                          setRelNotes('');
+                          setRelUrl(app.downloadUrl);
+                          setRelFileName(app.fileName);
+                          setRelFileSize(app.fileSize);
+                          setRelFileSizeBytes(app.fileSizeBytes);
+                          setRelSha256('');
+                          setRelHostProgress(0);
+                          setRelError('');
+                        }}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:bg-white/10 dark:text-white"
+                      >
+                        <Tag className="h-3.5 w-3.5" />
+                        New release
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingApp(app)}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D91E18] px-4 text-xs font-semibold text-white hover:bg-[#B81D18]"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Edit
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </>
+      )}
 
       {/* Reports concerning developer's apps */}
       {myReports.length > 0 && (
@@ -700,32 +993,42 @@ export function DeveloperPortal({
               />
             </div>
             <div>
-              <div className="mb-1 flex items-center justify-between gap-2">
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400">
-                  Upload APK to Google Drive (15 GB free)
+                  {driveConnected
+                    ? `Upload APK to ${driveStatus?.userEmail || getDriveAccountEmail() || 'your Google Drive'}`
+                    : 'Upload APK to your own Google Drive'}
                 </label>
-                {!driveConnected && (
-                  <button
-                    type="button"
-                    disabled={connectingDrive || relUploadingHost}
-                    onClick={async () => {
-                      setRelError('');
-                      setConnectingDrive(true);
-                      try {
-                        await connectGoogleDrive();
-                      } catch (err) {
-                        setRelError(
-                          getReadableErrorMessage(err, 'Could not connect Google Drive.')
-                        );
-                      } finally {
-                        setConnectingDrive(false);
-                      }
-                    }}
-                    className="text-[11px] font-semibold text-[#D91E18] hover:underline disabled:opacity-50"
-                  >
-                    {connectingDrive ? 'Connecting…' : 'Connect Google Drive'}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={connectingDrive || relUploadingHost}
+                  onClick={async () => {
+                    setRelError('');
+                    setConnectingDrive(true);
+                    try {
+                      const res = await connectGoogleDrive({ forcePrompt: true, chooseAccount: true });
+                      const status = await fetchGoogleDriveStorageStatus({ interactive: false });
+                      setDriveStatus(status.connected ? status : null);
+                      onNotify(
+                        `Connected Google Drive (${status.userEmail || res.driveEmail || 'your account'}).`,
+                        'success'
+                      );
+                    } catch (err) {
+                      setRelError(
+                        getReadableErrorMessage(err, 'Could not connect Google Drive.')
+                      );
+                    } finally {
+                      setConnectingDrive(false);
+                    }
+                  }}
+                  className="text-[11px] font-semibold text-[#D91E18] hover:underline disabled:opacity-50"
+                >
+                  {connectingDrive
+                    ? 'Connecting…'
+                    : driveConnected
+                    ? 'Switch account'
+                    : 'Connect Google Drive'}
+                </button>
               </div>
               <FilePickerButton
                 accept={getApkFileAccept()}
@@ -751,7 +1054,14 @@ export function DeveloperPortal({
                     setRelFileSize(formatBytes(uploaded.sizeBytes));
                     setRelFileSizeBytes(Math.floor(uploaded.sizeBytes));
                     if (scan?.sha256) setRelSha256(scan.sha256);
-                    onNotify(`Uploaded ${uploaded.fileName} to Google Drive.`, 'success');
+                    fetchGoogleDriveStorageStatus({ interactive: false })
+                      .then((s) => setDriveStatus(s.connected ? s : null))
+                      .catch(() => {});
+                    const targetEmail = driveStatus?.userEmail || getDriveAccountEmail();
+                    onNotify(
+                      `Uploaded ${uploaded.fileName} to ${targetEmail ? `${targetEmail}'s` : 'your'} Google Drive.`,
+                      'success'
+                    );
                   } catch (err) {
                     setRelError(
                       getReadableErrorMessage(err, 'Could not upload APK to Google Drive.')

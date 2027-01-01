@@ -14,6 +14,7 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
   type DocumentData,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase.ts';
@@ -24,6 +25,7 @@ import {
   LISTING_CATEGORY_IDS,
   type AdminEmailRecord,
   type AppCategory,
+  type AppDailyStat,
   type AppReport,
   type AppReview,
   type AppStatus,
@@ -150,6 +152,7 @@ function docToStoreApp(data: DocumentData, docId: string): StoreApp {
     coverUrl: typeof data.coverUrl === 'string' ? data.coverUrl : '',
     coverPreset: typeof data.coverPreset === 'string' ? data.coverPreset : 'minimal-slate',
     featuredBgUrl: typeof data.featuredBgUrl === 'string' ? data.featuredBgUrl : '',
+    promoVideoUrl: typeof data.promoVideoUrl === 'string' ? data.promoVideoUrl : '',
     featuredGradient: typeof data.featuredGradient === 'string' ? data.featuredGradient : '',
     featuredOrder:
       typeof data.featuredOrder === 'number' ? Math.max(0, Math.floor(data.featuredOrder)) : 0,
@@ -175,6 +178,8 @@ function docToStoreApp(data: DocumentData, docId: string): StoreApp {
       typeof data.downloadRewardDiamonds === 'number'
         ? Math.max(0, Math.min(50000, Math.floor(data.downloadRewardDiamonds)))
         : 0,
+    inStudioPass: Boolean(data.inStudioPass),
+    passExclusive: Boolean(data.passExclusive),
     createdAt: toIsoString(data.createdAt),
     updatedAt: toIsoString(data.updatedAt),
   };
@@ -206,6 +211,7 @@ function docToReview(data: DocumentData, appId: string, docId: string): AppRevie
     rating:
       typeof data.rating === 'number' ? Math.max(1, Math.min(5, Math.round(data.rating))) : 5,
     comment: typeof data.comment === 'string' ? data.comment : '',
+    isPassSubscriber: Boolean(data.isPassSubscriber),
     createdAt: toIsoString(data.createdAt),
     updatedAt: toIsoString(data.updatedAt),
   };
@@ -599,11 +605,11 @@ function findAppRuleViolations(
       'releaseAvailability', 'countryMode', 'countries', 'authorName',
       'ownerId', 'currentVersion', 'releaseDate', 'fileName', 'fileSize',
       'fileSizeBytes', 'license', 'platforms', 'downloadUrl', 'githubRepoUrl',
-      'coverUrl', 'coverPreset', 'featuredBgUrl', 'featuredGradient',
+      'coverUrl', 'coverPreset', 'featuredBgUrl', 'promoVideoUrl', 'featuredGradient',
       'featuredOrder', 'sha256', 'featured', 'status',
       'downloadCount', 'changelog', 'packageName', 'minAndroid', 'apkArch',
       'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
-      'reviewNote', 'diamondPrice', 'downloadRewardDiamonds', 'createdAt', 'updatedAt',
+      'reviewNote', 'diamondPrice', 'downloadRewardDiamonds', 'inStudioPass', 'passExclusive', 'createdAt', 'updatedAt',
     ]);
     for (const k of requiredKeys) {
       if (!(k in payload)) issues.push(`missingKey:${k}`);
@@ -882,6 +888,9 @@ export async function upsertCloudApp(
       coverUrl: isValidCoverForRules(app.coverUrl || ''),
       coverPreset: (app.coverPreset || 'minimal-slate').slice(0, 64),
       featuredBgUrl: isValidCoverForRules(app.featuredBgUrl || ''),
+      ...(app.promoVideoUrl?.trim()
+        ? { promoVideoUrl: isValidUrlForRules(app.promoVideoUrl.trim()) }
+        : { promoVideoUrl: '' }),
       sha256: validSha,
       status: ['published', 'draft', 'pending_review', 'unpublished'].includes(app.status)
         ? app.status
@@ -906,6 +915,8 @@ export async function upsertCloudApp(
       editableFields.reviewNote = (app.reviewNote || '').slice(0, 500);
       editableFields.diamondPrice = toSafeInt(app.diamondPrice, 0, 10000);
       editableFields.downloadRewardDiamonds = toSafeInt(app.downloadRewardDiamonds, 0, 50000);
+      editableFields.inStudioPass = Boolean(app.inStudioPass || app.passExclusive);
+      editableFields.passExclusive = Boolean(app.passExclusive);
     }
 
     const createPayload: Record<string, unknown> = {
@@ -917,6 +928,8 @@ export async function upsertCloudApp(
       reviewNote: '',
       diamondPrice: isStaffWrite ? toSafeInt(app.diamondPrice, 0, 10000) : 0,
       downloadRewardDiamonds: isStaffWrite ? toSafeInt(app.downloadRewardDiamonds, 0, 50000) : 0,
+      inStudioPass: isStaffWrite ? Boolean(app.inStudioPass || app.passExclusive) : false,
+      passExclusive: isStaffWrite ? Boolean(app.passExclusive) : false,
       ownerId: currentUser.uid,
       downloadCount: 0,
       createdAt: writeTimestamp(useClientNow),
@@ -1126,6 +1139,77 @@ export async function updateCloudAppFeatured(
   }
 }
 
+export async function updateCloudAppStudioPass(
+  appId: string,
+  inStudioPass: boolean,
+  passExclusive?: boolean
+): Promise<void> {
+  const firestore = requireCloudWriteSession('update Studio Store Pass inclusion');
+  const path = `apps/${appId}`;
+  const buildPatch = (useClientNow: boolean) => {
+    const patch: Record<string, unknown> = {
+      inStudioPass: Boolean(inStudioPass || passExclusive),
+      updatedAt: writeTimestamp(useClientNow),
+    };
+    if (typeof passExclusive === 'boolean') {
+      patch.passExclusive = passExclusive;
+    } else if (!inStudioPass) {
+      patch.passExclusive = false;
+    }
+    return patch;
+  };
+  try {
+    await updateDoc(doc(firestore, 'apps', appId), buildPatch(false));
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        await auth?.currentUser?.getIdTokenResult(true).catch(() => null);
+        await updateDoc(doc(firestore, 'apps', appId), buildPatch(true));
+        return;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.UPDATE, path);
+      }
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchCloudStudioPass(uid: string): Promise<string | null> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== uid) return null;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'rewards', 'studioPass'));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return data.expiresAt ? toIsoString(data.expiresAt) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertCloudStudioPass(uid: string, expiresAtIso: string): Promise<void> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== uid) return;
+  const parsed = new Date(expiresAtIso);
+  if (Number.isNaN(parsed.getTime())) return;
+  const ref = doc(db, 'users', uid, 'rewards', 'studioPass');
+  try {
+    await setDoc(ref, {
+      userId: uid,
+      expiresAt: Timestamp.fromDate(parsed),
+      updatedAt: writeTimestamp(false),
+    });
+  } catch {
+    try {
+      await setDoc(ref, {
+        userId: uid,
+        expiresAt: Timestamp.fromDate(parsed),
+        updatedAt: writeTimestamp(true),
+      });
+    } catch {
+      // Non-fatal; local SQLite subscription state remains active
+    }
+  }
+}
+
 export async function updateCloudAppStatus(
   appId: string,
   status: AppStatus,
@@ -1180,27 +1264,96 @@ export async function deleteCloudApp(appId: string): Promise<void> {
   }
 }
 
+function getUtcDateKey(date = new Date()): string {
+  return date.toISOString().slice(0, 10);
+}
+
 export async function incrementCloudDownloadCount(appId: string): Promise<void> {
   if (!isOnlineWithDb() || !db || !auth?.currentUser?.emailVerified) return;
+  const safeAppId = (appId || '').trim();
+  if (!safeAppId || safeAppId.length > 80 || !/^[a-zA-Z0-9_-]+$/.test(safeAppId)) return;
   const firestore = db;
-  const ref = doc(firestore, 'apps', appId);
-  try {
-    await updateDoc(ref, {
+  const dateKey = getUtcDateKey();
+  const appRef = doc(firestore, 'apps', safeAppId);
+  const statRef = doc(firestore, 'apps', safeAppId, 'dailyStats', dateKey);
+
+  const commitBatch = async (useClientNow: boolean): Promise<void> => {
+    const ts = writeTimestamp(useClientNow);
+    const batch = writeBatch(firestore);
+    batch.update(appRef, {
       downloadCount: increment(1),
-      updatedAt: writeTimestamp(false),
+      updatedAt: ts,
     });
+    batch.set(
+      statRef,
+      {
+        date: dateKey,
+        appId: safeAppId,
+        count: increment(1),
+        updatedAt: ts,
+      },
+      { merge: true }
+    );
+    await batch.commit();
+  };
+
+  try {
+    await commitBatch(false);
+    return;
   } catch (error) {
     if (isPermissionDeniedError(error)) {
       try {
         await auth.currentUser.getIdTokenResult(true).catch(() => null);
-        await updateDoc(ref, {
-          downloadCount: increment(1),
-          updatedAt: writeTimestamp(true),
-        });
+        await commitBatch(true);
+        return;
       } catch {
-        // Non-critical online telemetry increment
+        // Fallback below keeps legacy downloadCount increment working if dailyStats fails
       }
     }
+  }
+
+  try {
+    await updateDoc(appRef, {
+      downloadCount: increment(1),
+      updatedAt: writeTimestamp(false),
+    });
+  } catch {
+    try {
+      await updateDoc(appRef, {
+        downloadCount: increment(1),
+        updatedAt: writeTimestamp(true),
+      });
+    } catch {
+      // Non-critical online telemetry increment
+    }
+  }
+}
+
+export async function fetchCloudDailyStats(
+  appId: string,
+  maxDays = 30
+): Promise<AppDailyStat[] | null> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser) return null;
+  const safeAppId = (appId || '').trim();
+  if (!safeAppId || safeAppId.length > 80 || !/^[a-zA-Z0-9_-]+$/.test(safeAppId)) return null;
+  try {
+    const q = query(
+      collection(db, 'apps', safeAppId, 'dailyStats'),
+      orderBy('date', 'desc'),
+      limit(Math.max(1, Math.min(90, Math.floor(maxDays))))
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        date: typeof data.date === 'string' ? data.date : d.id,
+        appId: typeof data.appId === 'string' ? data.appId : safeAppId,
+        count: typeof data.count === 'number' ? Math.max(0, Math.floor(data.count)) : 0,
+        updatedAt: data.updatedAt,
+      };
+    });
+  } catch {
+    return null;
   }
 }
 
@@ -1338,7 +1491,8 @@ export async function upsertCloudReview(
   rating: number,
   comment: string,
   userName: string,
-  userPhoto: string
+  userPhoto: string,
+  isPassSubscriber = false
 ): Promise<void> {
   if (!isOnlineWithDb() || !db || !auth?.currentUser?.emailVerified) return;
   const currentUser = auth.currentUser;
@@ -1352,6 +1506,7 @@ export async function upsertCloudReview(
         userPhoto: isValidUrlForRules(userPhoto),
         rating: Math.max(1, Math.min(5, Math.round(rating))),
         comment: (comment || '').slice(0, 1200),
+        isPassSubscriber: Boolean(isPassSubscriber),
         updatedAt: writeTimestamp(useClientNow),
       });
     } else {
@@ -1363,6 +1518,7 @@ export async function upsertCloudReview(
         userPhoto: isValidUrlForRules(userPhoto),
         rating: Math.max(1, Math.min(5, Math.round(rating))),
         comment: (comment || '').slice(0, 1200),
+        isPassSubscriber: Boolean(isPassSubscriber),
         createdAt: writeTimestamp(useClientNow),
         updatedAt: writeTimestamp(useClientNow),
       });

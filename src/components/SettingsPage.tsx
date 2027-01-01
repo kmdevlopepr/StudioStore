@@ -413,6 +413,12 @@ export function SettingsPage({
             onChange={(val) => onUpdateSettings({ autoInstallUpdates: val })}
           />
           <ToggleRow
+            label="Auto-open app after install"
+            description="Show a 5-second countdown after installing so you can open the app automatically or tap Stop."
+            checked={settings.autoOpenAfterInstall}
+            onChange={(val) => onUpdateSettings({ autoOpenAfterInstall: val })}
+          />
+          <ToggleRow
             label={t.backgroundAccess}
             description={t.backgroundAccessDesc}
             checked={settings.backgroundKeepAlive}

@@ -15,10 +15,13 @@ import { getAppPackageName, type DeviceUpdateMatch } from '../utils/deviceUpdate
 import { getAppListingCategory } from '../utils/countryAvailability.ts';
 import { AppIconTile } from './AppIconTile.tsx';
 import {
+  DownloadMilestoneBadge,
   LISTING_CATEGORY_VISUALS,
   M3Badge,
+  PassExclusiveBadge,
+  PegiBadge,
   SectionIconBadge,
-  formatDownloads,
+  StudioPassBadge,
   MetaItem,
   type M3Tone,
 } from './StoreIcons.tsx';
@@ -47,9 +50,9 @@ export function AppCard({
       onClick={() => onOpen(app)}
       aria-label={`${app.title}, version ${app.currentVersion}, ${app.fileSize}`}
       title={`${app.title} · v${app.currentVersion} · ${app.fileSize}`}
-      className="group flex flex-col items-start text-left w-full shrink-0 rounded-[20px] p-2 -m-2 transition-colors hover:bg-[var(--md-surface-container)] active:scale-[0.97]"
+      className="group flex flex-col items-start text-left w-full h-full shrink-0 rounded-[22px] bg-[var(--md-surface-container)] ring-1 ring-[var(--md-outline-variant)]/25 p-2.5 sm:p-3 transition-all hover:bg-[var(--md-surface-container-high)] hover:ring-[var(--md-outline-variant)]/45 active:scale-[0.97]"
     >
-      <div className="relative w-full aspect-square transition-transform duration-200 ease-out group-hover:-translate-y-0.5 group-hover:scale-[1.035]">
+      <div className="relative w-full aspect-square rounded-[18px] bg-[var(--md-surface-container-lowest)]/90 dark:bg-white/[0.04] p-1 shadow-xs ring-1 ring-black/[0.04] dark:ring-white/[0.06] transition-transform duration-200 ease-out group-hover:-translate-y-0.5 group-hover:scale-[1.03]">
         <AppIconTile
           title={app.title}
           category={app.category}
@@ -57,6 +60,15 @@ export function AppCard({
           coverPreset={app.coverPreset}
           sizeClass="w-full h-full"
         />
+        {(app.passExclusive || app.inStudioPass) && (
+          <span className="pointer-events-none absolute top-1.5 start-1.5">
+            {app.passExclusive ? (
+              <PassExclusiveBadge label="Exclusive" />
+            ) : (
+              <StudioPassBadge label="Pass" />
+            )}
+          </span>
+        )}
       </div>
       <span className="mt-2.5 text-[12.5px] sm:text-[13px] font-semibold text-[var(--md-on-surface)] leading-[1.28] line-clamp-2 w-full">
         {app.title}
@@ -482,7 +494,6 @@ export function AppGroupedShelf({
               const reward = Math.max(0, Math.floor(app.downloadRewardDiamonds || 0));
               const isUnlocked = Boolean(unlockedMap?.[app.id]);
               const needsUnlock = price > 0 && !isUnlocked && !isInstalled;
-              const ageBadge = `${app.ageRatingSystem || 'PEGI'} ${app.ageRatingValue || '3'}`;
               return (
                 <div
                   key={app.id}
@@ -512,6 +523,11 @@ export function AppGroupedShelf({
                       {catLabel}
                     </p>
                     <div className="flex flex-wrap items-center gap-1">
+                      {app.passExclusive ? (
+                        <PassExclusiveBadge label="Exclusive" />
+                      ) : app.inStudioPass ? (
+                        <StudioPassBadge label="Pass" />
+                      ) : null}
                       {isInstalled && <M3Badge kind="installed" label={t.installedBadge} />}
                       {reward > 0 && (
                         <M3Badge
@@ -527,8 +543,8 @@ export function AppGroupedShelf({
                       )}
                       <M3Badge kind="version" label={`v${app.currentVersion}`} />
                       <M3Badge kind="size" label={app.fileSize} />
-                      <M3Badge kind="age" label={ageBadge} />
-                      <M3Badge kind="downloads" label={formatDownloads(app.downloadCount)} />
+                      <PegiBadge system={app.ageRatingSystem} value={app.ageRatingValue} />
+                      <DownloadMilestoneBadge count={app.downloadCount} />
                     </div>
                   </div>
                   <PlayDownloadButton
@@ -593,11 +609,11 @@ export function AppShelf({
         )}
       </div>
 
-      <div className="flex lg:grid lg:grid-cols-6 xl:grid-cols-7 gap-4 sm:gap-5 overflow-x-auto lg:overflow-visible no-scrollbar overscroll-x-contain px-4 sm:px-6 lg:px-8 pb-1 snap-x snap-mandatory scroll-pl-4 sm:scroll-pl-6">
+      <div className="flex lg:grid lg:grid-cols-6 xl:grid-cols-7 gap-3 sm:gap-3.5 overflow-x-auto lg:overflow-visible no-scrollbar overscroll-x-contain px-4 sm:px-6 lg:px-8 pb-1 snap-x snap-mandatory scroll-pl-4 sm:scroll-pl-6">
         {apps.map((app) => (
           <div
             key={app.id}
-            className="w-[82px] sm:w-[96px] lg:w-auto shrink-0 snap-start"
+            className="w-[104px] sm:w-[118px] lg:w-auto shrink-0 snap-start flex"
           >
             <AppCard app={app} onOpen={onOpenApp} isUnlocked={Boolean(unlockedMap?.[app.id])} />
           </div>
@@ -680,6 +696,11 @@ export function AppChartRow({
           {catLabel}
         </p>
         <div className="flex flex-wrap items-center gap-1">
+          {app.passExclusive ? (
+            <PassExclusiveBadge label="Exclusive" />
+          ) : app.inStudioPass ? (
+            <StudioPassBadge label="Pass" />
+          ) : null}
           {isInstalled && <M3Badge kind="installed" label={t.installedBadge} />}
           {reward > 0 && (
             <M3Badge
@@ -695,8 +716,8 @@ export function AppChartRow({
           )}
           <M3Badge kind="version" label={`v${app.currentVersion}`} />
           <M3Badge kind="size" label={app.fileSize} />
-          <M3Badge kind="age" label={`${app.ageRatingSystem || 'PEGI'} ${app.ageRatingValue || '3'}`} />
-          <M3Badge kind="downloads" label={formatDownloads(app.downloadCount)} className="hidden sm:inline-flex" />
+          <PegiBadge system={app.ageRatingSystem} value={app.ageRatingValue} />
+          <DownloadMilestoneBadge count={app.downloadCount} className="hidden sm:inline-flex" />
         </div>
       </div>
 
@@ -836,12 +857,16 @@ export function AppUpdateRow({
   deviceMatch,
   isNativeInstalled,
   nativeAvailable,
+  installState,
+  onOpenNativeApp,
   onOpen,
   onQuickDownload,
 }: AppCardProps & {
   deviceMatch?: DeviceUpdateMatch;
   isNativeInstalled?: boolean;
   nativeAvailable?: boolean;
+  installState?: PlayInstallState;
+  onOpenNativeApp?: (app: StoreApp) => void;
 }) {
   const { t } = useLanguage();
   const hasUpdate = Boolean(nativeAvailable && deviceMatch?.status === 'update_available');
@@ -895,38 +920,18 @@ export function AppUpdateRow({
               <M3Badge kind="date" label={app.releaseDate} />
             </div>
           </div>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
+          <PlayDownloadButton
+            phase={installState?.phase || 'idle'}
+            progress={installState?.progress || 0}
+            isInstalled={isUpToDate}
+            hasUpdate={hasUpdate}
+            onAction={() => {
               if (onQuickDownload) onQuickDownload(app);
               else onOpen(app);
             }}
-            className={`shrink-0 min-h-[38px] px-4 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap ${
-              hasUpdate
-                ? 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
-                : isUpToDate
-                ? 'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)]'
-                : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)]'
-            }`}
-          >
-            {hasUpdate ? (
-              <>
-                <RefreshCw className="w-3.5 h-3.5" strokeWidth={2.2} />
-                {t.update}
-              </>
-            ) : isUpToDate ? (
-              <>
-                <Check className="w-3.5 h-3.5" strokeWidth={2.4} />
-                {t.open}
-              </>
-            ) : (
-              <>
-                <Download className="w-3.5 h-3.5" strokeWidth={2.2} />
-                {t.install}
-              </>
-            )}
-          </button>
+            onOpenApp={onOpenNativeApp ? () => onOpenNativeApp(app) : undefined}
+            size="md"
+          />
         </div>
         <p className="mt-1.5 text-xs text-[var(--md-on-surface-variant)] line-clamp-2 leading-relaxed">
           {app.changelog || app.tagline}
@@ -1038,9 +1043,14 @@ export function AppBannerCard({
           {app.title}
         </p>
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          {app.passExclusive ? (
+            <PassExclusiveBadge label="Exclusive" />
+          ) : app.inStudioPass ? (
+            <StudioPassBadge label="Pass" />
+          ) : null}
           <M3Badge kind="version" label={`v${app.currentVersion}`} />
           <M3Badge kind="size" label={app.fileSize} />
-          <M3Badge kind="age" label={`${app.ageRatingSystem || 'PEGI'} ${app.ageRatingValue || '3'}`} />
+          <PegiBadge system={app.ageRatingSystem} value={app.ageRatingValue} />
         </div>
       </div>
       <PlayDownloadButton

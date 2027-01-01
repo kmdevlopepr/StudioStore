@@ -1,6 +1,17 @@
-import { DIAMONDS_DAILY_BONUS, DIAMONDS_PER_DOWNLOAD, type DiamondClaim } from '../types.ts';
+import {
+  DIAMONDS_DAILY_BONUS,
+  DIAMONDS_PER_DOWNLOAD,
+  STUDIO_PASS_DAILY_BONUS,
+  STUDIO_PASS_DIAMOND_PRICE,
+  STUDIO_PASS_DOWNLOAD_MULTIPLIER,
+  STUDIO_PASS_DURATION_DAYS,
+  STUDIO_PASS_MONTHLY_GIFT,
+  type DiamondClaim,
+} from '../types.ts';
 
 const GUEST_DIAMONDS_KEY = 'buildshelf-diamonds-guest-v1';
+const GUEST_STUDIO_PASS_KEY = 'buildshelf-studio-pass-guest-v1';
+const PASS_GOLD_BADGE_KEY = 'buildshelf-pass-gold-badge-v1';
 
 export interface GuestDiamondState {
   diamonds: number;
@@ -40,6 +51,22 @@ export function buildDailyClaimId(dateKey = getTodayDateKey()): string {
 export function hasClaimedDailyToday(claims: DiamondClaim[]): boolean {
   const todayId = buildDailyClaimId();
   return claims.some((c) => c.id === todayId);
+}
+
+export function getCurrentMonthKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+export function buildPassMonthlyGiftClaimId(monthKey = getCurrentMonthKey()): string {
+  return buildDiamondClaimId('pass-monthly-gift', monthKey);
+}
+
+export function hasClaimedPassGiftThisMonth(claims: DiamondClaim[]): boolean {
+  const giftId = buildPassMonthlyGiftClaimId();
+  return claims.some((c) => c.id === giftId);
 }
 
 export function buildDiamondClaimId(appId: string, version: string): string {
@@ -97,10 +124,18 @@ function saveGuestDiamonds(next: GuestDiamondState): void {
   }
 }
 
-export function getAppDownloadReward(app?: { downloadRewardDiamonds?: number } | null): number {
+export function getAppDownloadReward(
+  app?: { downloadRewardDiamonds?: number } | null,
+  passActive = false
+): number {
   const custom = Math.floor(Number(app?.downloadRewardDiamonds || 0));
-  if (custom > 0) return Math.min(50000, custom);
-  return DIAMONDS_PER_DOWNLOAD;
+  const base = custom > 0 ? Math.min(50000, custom) : DIAMONDS_PER_DOWNLOAD;
+  if (!passActive) return base;
+  return Math.min(50000, Math.round(base * STUDIO_PASS_DOWNLOAD_MULTIPLIER));
+}
+
+export function getEffectiveDailyBonus(passActive = false): number {
+  return passActive ? STUDIO_PASS_DAILY_BONUS : DIAMONDS_DAILY_BONUS;
 }
 
 export function awardGuestDiamonds(
@@ -137,9 +172,33 @@ export function awardGuestDiamonds(
   return { state: next, awarded: true };
 }
 
-export function awardGuestDailyDiamonds(): { state: GuestDiamondState; awarded: boolean } {
+export function awardGuestDailyDiamonds(
+  passActive = false
+): { state: GuestDiamondState; awarded: boolean; amount: number } {
   const dateKey = getTodayDateKey();
-  return awardGuestDiamonds('daily-bonus', 'Daily Diamond Check-in', dateKey, DIAMONDS_DAILY_BONUS);
+  const amount = getEffectiveDailyBonus(passActive);
+  const res = awardGuestDiamonds(
+    'daily-bonus',
+    passActive ? 'Pass 2× Daily Check-in' : 'Daily Diamond Check-in',
+    dateKey,
+    amount
+  );
+  return { ...res, amount };
+}
+
+export function awardGuestPassMonthlyGift(): {
+  state: GuestDiamondState;
+  awarded: boolean;
+  amount: number;
+} {
+  const monthKey = getCurrentMonthKey();
+  const res = awardGuestDiamonds(
+    'pass-monthly-gift',
+    'Studio Pass Monthly Gift',
+    monthKey,
+    STUDIO_PASS_MONTHLY_GIFT
+  );
+  return { ...res, amount: STUDIO_PASS_MONTHLY_GIFT };
 }
 
 export function spendGuestDiamonds(
@@ -172,4 +231,86 @@ export function spendGuestDiamonds(
 
   saveGuestDiamonds(next);
   return { state: next, spent: true };
+}
+
+export function isStudioPassActive(expiresAt: string | null | undefined): boolean {
+  if (!expiresAt) return false;
+  const ms = new Date(expiresAt).getTime();
+  return Number.isFinite(ms) && ms > Date.now();
+}
+
+export function getStudioPassDaysRemaining(expiresAt: string | null | undefined): number {
+  if (!expiresAt) return 0;
+  const ms = new Date(expiresAt).getTime();
+  if (!Number.isFinite(ms) || ms <= Date.now()) return 0;
+  return Math.max(1, Math.ceil((ms - Date.now()) / 86_400_000));
+}
+
+export function computeExtendedPassExpiry(currentExpiresAt: string | null | undefined): string {
+  const now = Date.now();
+  const existingMs = currentExpiresAt ? new Date(currentExpiresAt).getTime() : 0;
+  const baseMs = Number.isFinite(existingMs) && existingMs > now ? existingMs : now;
+  const nextMs = baseMs + STUDIO_PASS_DURATION_DAYS * 86_400_000;
+  return new Date(nextMs).toISOString();
+}
+
+export function loadGuestStudioPassExpiry(): string | null {
+  try {
+    const raw = localStorage.getItem(GUEST_STUDIO_PASS_KEY);
+    if (!raw) return null;
+    return isStudioPassActive(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function purchaseGuestStudioPass(): {
+  state: GuestDiamondState;
+  purchased: boolean;
+  expiresAt: string | null;
+} {
+  const current = loadGuestDiamonds();
+  if (current.diamonds < STUDIO_PASS_DIAMOND_PRICE) {
+    return { state: current, purchased: false, expiresAt: loadGuestStudioPassExpiry() };
+  }
+  const expiresAt = computeExtendedPassExpiry(loadGuestStudioPassExpiry());
+  const spendClaim: DiamondClaim = {
+    id: `studio-pass-${Date.now()}`.slice(0, 128),
+    userId: 'guest',
+    appId: 'studio-store-pass',
+    appTitle: 'Studio Store Pass (1 month)',
+    version: 'pass',
+    amount: -STUDIO_PASS_DIAMOND_PRICE,
+    claimedAt: new Date().toISOString(),
+  };
+  const next: GuestDiamondState = {
+    diamonds: current.diamonds - STUDIO_PASS_DIAMOND_PRICE,
+    totalEarned: current.totalEarned,
+    downloadsRewarded: current.downloadsRewarded,
+    claims: [spendClaim, ...current.claims].slice(0, 80),
+  };
+  saveGuestDiamonds(next);
+  try {
+    localStorage.setItem(GUEST_STUDIO_PASS_KEY, expiresAt);
+  } catch {
+    // Ignore storage quota errors
+  }
+  return { state: next, purchased: true, expiresAt };
+}
+
+export function loadPassGoldBadgeEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(PASS_GOLD_BADGE_KEY);
+    return raw === null ? true : raw === '1';
+  } catch {
+    return true;
+  }
+}
+
+export function savePassGoldBadgeEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(PASS_GOLD_BADGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage errors
+  }
 }

@@ -1,8 +1,11 @@
 import {
+  Award,
   BookOpen,
   Briefcase,
   Car,
   Clapperboard,
+  Crown,
+  Flame,
   GraduationCap,
   Grid2x2,
   HeartPulse,
@@ -10,6 +13,9 @@ import {
   MessageCircle,
   Music2,
   Palette,
+  Star,
+  TrendingUp,
+  Trophy,
   Users,
   Wrench,
   Gamepad2,
@@ -392,6 +398,7 @@ export type M3BadgeKind =
   | 'android'
   | 'diamond_price'
   | 'reward_diamonds'
+  | 'studio_pass'
   | 'unlocked'
   | 'unavailable'
   | 'neutral';
@@ -417,6 +424,8 @@ export function M3Badge({
       'bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] ring-1 ring-inset ring-[var(--md-tertiary)]/25',
     reward_diamonds:
       'bg-amber-500/15 text-amber-800 dark:bg-amber-400/20 dark:text-amber-200 ring-1 ring-inset ring-amber-600/25 dark:ring-amber-400/30',
+    studio_pass:
+      'bg-gradient-to-r from-amber-500 via-orange-500 to-[#D91E18] text-white shadow-xs',
     update:
       'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]',
     age:
@@ -445,6 +454,8 @@ export function M3Badge({
         <UiInstalledIcon className="w-[12px] h-[12px]" />
       ) : kind === 'diamond_price' || kind === 'reward_diamonds' ? (
         <UiDiamondIcon className="w-[12px] h-[12px]" />
+      ) : kind === 'studio_pass' ? (
+        <Crown className="w-[11px] h-[11px]" strokeWidth={2.3} />
       ) : kind === 'version' || kind === 'update' ? (
         <UiVersionIcon className="w-[12px] h-[12px]" />
       ) : kind === 'size' ? (
@@ -458,6 +469,251 @@ export function M3Badge({
       ) : kind === 'date' ? (
         <UiDateIcon className="w-[12px] h-[12px]" />
       ) : null}
+      <span>{label}</span>
+    </span>
+  );
+}
+
+/** Authentic color-coded PEGI / ESRB / IARC age rating badge */
+export function PegiBadge({
+  system = 'PEGI',
+  value = '3',
+  size = 'sm',
+  className = '',
+}: {
+  system?: string;
+  value?: string;
+  size?: 'sm' | 'lg';
+  className?: string;
+}) {
+  const sys = (system || 'PEGI').trim().toUpperCase();
+  const val = (value || '3').trim();
+  const isUnrated = !val || val.toLowerCase() === 'unrated';
+
+  let bg = 'bg-[#65B32E] text-white';
+  let shortCode = val;
+
+  if (isUnrated) {
+    bg = 'bg-slate-500 text-white';
+    shortCode = '?';
+  } else if (sys === 'PEGI') {
+    if (val === '3' || val === '7') bg = 'bg-[#65B32E] text-white';
+    else if (val === '12') bg = 'bg-[#F59C00] text-white';
+    else if (val === '16') bg = 'bg-[#EA6A00] text-white';
+    else if (val === '18') bg = 'bg-[#E30613] text-white';
+    else bg = 'bg-[#1D232A] text-white';
+  } else {
+    bg = 'bg-[#181B20] text-white';
+    if (val === 'Everyone') shortCode = 'E';
+    else if (val === 'Everyone 10+') shortCode = 'E10+';
+    else if (val === 'Teen') shortCode = 'T';
+    else if (val === 'Mature 17+') shortCode = 'M';
+  }
+
+  if (size === 'lg') {
+    return (
+      <span
+        title={`${sys} ${val}`}
+        className={`inline-flex flex-col items-center justify-center rounded-md border border-black/15 shadow-xs overflow-hidden leading-none select-none ${className}`}
+      >
+        <span className={`px-2.5 pt-1 pb-0.5 text-[9px] font-black tracking-wider uppercase w-full text-center ${bg}`}>
+          {sys}
+        </span>
+        <span className={`px-2.5 pb-1.5 pt-0.5 text-lg font-black tabular-nums w-full text-center ${bg}`}>
+          {shortCode}
+        </span>
+      </span>
+    );
+  }
+
+  return (
+    <span
+      title={`${sys} ${val}`}
+      className={`inline-flex items-stretch rounded-[5px] overflow-hidden border border-black/15 leading-none select-none whitespace-nowrap ${className}`}
+    >
+      <span className="bg-black/85 text-white px-1 py-[3px] text-[8.5px] font-black tracking-wider uppercase flex items-center">
+        {sys}
+      </span>
+      <span className={`px-1.5 py-[3px] text-[10px] font-black tabular-nums flex items-center ${bg}`}>
+        {shortCode}
+      </span>
+    </span>
+  );
+}
+
+/** Play-Store-style download milestone icon badge (1K+, 10K+, 100K+, 1M+, 10M+) */
+export function DownloadMilestoneBadge({
+  count,
+  size = 'sm',
+  className = '',
+}: {
+  count: number;
+  size?: 'sm' | 'lg';
+  className?: string;
+}) {
+  const safeCount = Math.max(0, Math.floor(count || 0));
+  let label = formatDownloads(safeCount);
+  let style =
+    'bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)]';
+  let Icon: LucideIcon | null = null;
+  let tierTitle = `${safeCount.toLocaleString()} downloads`;
+
+  if (safeCount >= 10_000_000) {
+    label = '10M+';
+    style =
+      'bg-gradient-to-r from-violet-600 via-fuchsia-600 to-indigo-600 text-white shadow-xs';
+    Icon = Crown;
+    tierTitle = '10M+ Downloads Milestone';
+  } else if (safeCount >= 1_000_000) {
+    label = '1M+';
+    style =
+      'bg-gradient-to-r from-amber-500 via-yellow-500 to-orange-500 text-slate-950 shadow-xs';
+    Icon = Trophy;
+    tierTitle = '1M+ Downloads Milestone';
+  } else if (safeCount >= 100_000) {
+    label = '100K+';
+    style =
+      'bg-gradient-to-r from-emerald-600 to-teal-500 text-white shadow-xs';
+    Icon = Award;
+    tierTitle = '100K+ Downloads Milestone';
+  } else if (safeCount >= 10_000) {
+    label = '10K+';
+    style =
+      'bg-gradient-to-r from-sky-600 to-blue-600 text-white shadow-xs';
+    Icon = Flame;
+    tierTitle = '10K+ Downloads Milestone';
+  } else if (safeCount >= 1_000) {
+    label = '1K+';
+    style =
+      'bg-[#D91E18]/14 text-[#B31410] dark:bg-[#D91E18]/25 dark:text-[#FF8A85] ring-1 ring-inset ring-[#D91E18]/30';
+    Icon = TrendingUp;
+    tierTitle = '1K+ Downloads Milestone';
+  }
+
+  const sizeCls =
+    size === 'lg'
+      ? 'px-2.5 py-1 rounded-[10px] text-xs gap-1.5 font-extrabold'
+      : 'px-1.5 py-[2.5px] rounded-[7px] text-[10.5px] gap-1 font-bold';
+
+  return (
+    <span
+      title={tierTitle}
+      className={`inline-flex items-center whitespace-nowrap tabular-nums leading-[1.3] ${sizeCls} ${style} ${className}`}
+    >
+      {Icon ? (
+        <Icon className={size === 'lg' ? 'w-3.5 h-3.5' : 'w-3 h-3'} strokeWidth={2.4} />
+      ) : (
+        <UiDownloadIcon className={size === 'lg' ? 'w-3.5 h-3.5' : 'w-3 h-3'} />
+      )}
+      <span>{label}</span>
+    </span>
+  );
+}
+
+/** Crisp Star Rating & Reviews badge */
+export function StarRatingBadge({
+  rating,
+  reviewCount,
+  size = 'sm',
+  className = '',
+}: {
+  rating: number;
+  reviewCount?: number;
+  size?: 'sm' | 'lg';
+  className?: string;
+}) {
+  const safeRating = Math.max(0, Math.min(5, rating || 0));
+  const sizeCls =
+    size === 'lg'
+      ? 'px-2.5 py-1 rounded-[10px] text-xs gap-1'
+      : 'px-1.5 py-[2.5px] rounded-[7px] text-[10.5px] gap-0.5';
+
+  return (
+    <span
+      className={`inline-flex items-center whitespace-nowrap font-bold tabular-nums bg-amber-500/14 text-amber-800 dark:bg-amber-400/18 dark:text-amber-200 ring-1 ring-inset ring-amber-500/25 ${sizeCls} ${className}`}
+    >
+      <Star
+        className={size === 'lg' ? 'w-3.5 h-3.5 text-amber-500' : 'w-3 h-3 text-amber-500'}
+        fill="currentColor"
+      />
+      <span>{safeRating > 0 ? safeRating.toFixed(1) : '—'}</span>
+      {typeof reviewCount === 'number' && reviewCount > 0 && (
+        <span className="font-normal opacity-75">({reviewCount})</span>
+      )}
+    </span>
+  );
+}
+
+/** Special Studio Store Pass crown badge */
+export function StudioPassBadge({
+  label = 'Pass',
+  size = 'sm',
+  className = '',
+}: {
+  label?: string;
+  size?: 'sm' | 'lg';
+  className?: string;
+}) {
+  const sizeCls =
+    size === 'lg'
+      ? 'px-3 py-1 rounded-full text-xs gap-1.5 font-extrabold'
+      : 'px-1.5 py-[2.5px] rounded-[7px] text-[10px] gap-1 font-extrabold tracking-wide uppercase';
+  return (
+    <span
+      title="Included with Studio Store Pass"
+      className={`inline-flex items-center whitespace-nowrap leading-none bg-gradient-to-r from-amber-500 via-orange-500 to-[#D91E18] text-white shadow-xs ${sizeCls} ${className}`}
+    >
+      <Crown className={size === 'lg' ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} strokeWidth={2.5} />
+      <span>{label}</span>
+    </span>
+  );
+}
+
+/** Special golden verified badge shown on Studio Store Pass subscribers */
+export function PassMemberBadge({
+  label = 'Pass Member',
+  size = 'sm',
+  className = '',
+}: {
+  label?: string;
+  size?: 'sm' | 'md';
+  className?: string;
+}) {
+  const sizeCls =
+    size === 'md'
+      ? 'px-2.5 py-0.5 text-[11px] gap-1 font-extrabold'
+      : 'px-1.5 py-[2px] text-[9.5px] gap-1 font-extrabold';
+  return (
+    <span
+      title="Verified Studio Store Pass Subscriber"
+      className={`inline-flex items-center whitespace-nowrap rounded-full leading-none tracking-wide uppercase bg-gradient-to-r from-amber-400 via-yellow-300 to-orange-400 text-slate-950 shadow-xs ring-1 ring-inset ring-amber-700/20 ${sizeCls} ${className}`}
+    >
+      <Crown className={size === 'md' ? 'w-3 h-3' : 'w-2.5 h-2.5'} strokeWidth={2.6} />
+      <span>{label}</span>
+    </span>
+  );
+}
+
+/** Badge marking apps available exclusively to active Studio Store Pass subscribers */
+export function PassExclusiveBadge({
+  label = 'Subscribers Only',
+  size = 'sm',
+  className = '',
+}: {
+  label?: string;
+  size?: 'sm' | 'lg';
+  className?: string;
+}) {
+  const sizeCls =
+    size === 'lg'
+      ? 'px-3 py-1 rounded-full text-xs gap-1.5 font-extrabold'
+      : 'px-1.5 py-[2.5px] rounded-[7px] text-[10px] gap-1 font-extrabold tracking-wide uppercase';
+  return (
+    <span
+      title="Exclusive to Studio Store Pass subscribers"
+      className={`inline-flex items-center whitespace-nowrap leading-none bg-gradient-to-r from-purple-700 via-fuchsia-600 to-amber-500 text-white shadow-xs ${sizeCls} ${className}`}
+    >
+      <Crown className={size === 'lg' ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} strokeWidth={2.5} />
       <span>{label}</span>
     </span>
   );

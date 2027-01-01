@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Crown,
   Download,
   ExternalLink,
   Flag,
@@ -40,7 +41,16 @@ import {
 } from '../services/storeService.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
 import { SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
-import { formatDownloads, M3Badge } from './StoreIcons.tsx';
+import {
+  DownloadMilestoneBadge,
+  M3Badge,
+  PassExclusiveBadge,
+  PassMemberBadge,
+  PegiBadge,
+  StarRatingBadge,
+  StudioPassBadge,
+} from './StoreIcons.tsx';
+import { TopCommentsSlider } from './TopCommentsSlider.tsx';
 import { getAppDownloadReward } from '../utils/diamonds.ts';
 import { AppIconTile } from './AppIconTile.tsx';
 import {
@@ -52,6 +62,8 @@ import { isSafeGithubUrl } from '../utils/sqlExport.ts';
 import { getAppPackageName, type DeviceUpdateMatch } from '../utils/deviceUpdates.ts';
 import { evaluateAppAvailability } from '../utils/countryAvailability.ts';
 import { resolveImageUrl } from '../utils/imageUrl.ts';
+import { extractYouTubeVideoId } from '../utils/youtube.ts';
+import { RawYouTubeBackground } from './RawYouTubeBackground.tsx';
 import { useLanguage } from '../i18n.tsx';
 
 interface AppDetailModalProps {
@@ -71,10 +83,17 @@ interface AppDetailModalProps {
   onSignIn: () => void;
   hasEarnedDiamonds?: boolean;
   isUnlocked?: boolean;
+  passActive?: boolean;
+  onOpenStudioPass?: () => void;
   onSearchTag?: (tag: string) => void;
   onOpenApp?: (app: StoreApp) => void;
   onNotify?: (msg: string, type?: 'info' | 'success' | 'error') => void;
   userCountry?: string;
+  autoOpenSeconds?: number | null;
+  onStopAutoOpen?: () => void;
+  onDisableAutoOpen?: () => void;
+  canEdit?: boolean;
+  onEditApp?: (app: StoreApp) => void;
 }
 
 export function AppDetailModal({
@@ -94,10 +113,17 @@ export function AppDetailModal({
   onSignIn,
   hasEarnedDiamonds = false,
   isUnlocked = false,
+  passActive = false,
+  onOpenStudioPass,
   onSearchTag,
   onOpenApp,
   onNotify,
   userCountry = '',
+  autoOpenSeconds = null,
+  onStopAutoOpen,
+  onDisableAutoOpen,
+  canEdit = false,
+  onEditApp,
 }: AppDetailModalProps) {
   const { t } = useLanguage();
   const [releases, setReleases] = useState<Release[]>([]);
@@ -128,6 +154,8 @@ export function AppDetailModal({
   const [reviewsLoadFailed, setReviewsLoadFailed] = useState(false);
   const [failedAvatars, setFailedAvatars] = useState<Record<string, boolean>>({});
   const [failedShots, setFailedShots] = useState<Record<number, boolean>>({});
+  const [heroSlideIdx, setHeroSlideIdx] = useState(0);
+  const [failedHeroUrls, setFailedHeroUrls] = useState<Record<string, boolean>>({});
 
   const loadReviews = (targetApp: StoreApp, isActive?: () => boolean) => {
     if (targetApp.isSamplePreview) {
@@ -166,6 +194,8 @@ export function AppDetailModal({
     setPromoImgFailed(false);
     setFailedAvatars({});
     setFailedShots({});
+    setHeroSlideIdx(0);
+    setFailedHeroUrls({});
 
     if (app.isSamplePreview) {
       setReleases(SHOWCASE_RELEASES[app.id] || []);
@@ -227,6 +257,18 @@ export function AppDetailModal({
     return { avg, total, counts };
   }, [reviews]);
 
+  const topAppReviews = useMemo(
+    () =>
+      [...reviews]
+        .filter((r) => (r.comment || '').trim().length > 0)
+        .sort(
+          (a, b) =>
+            b.rating - a.rating || (b.comment || '').length - (a.comment || '').length
+        )
+        .slice(0, 8),
+    [reviews]
+  );
+
   const relatedApps = useMemo(() => {
     if (!app) return [];
     const appTags = new Set(app.tags || []);
@@ -246,6 +288,44 @@ export function AppDetailModal({
       .map((x) => x.app);
   }, [app, allApps]);
 
+  const promoVideoId = useMemo(
+    () => (app ? extractYouTubeVideoId(app.promoVideoUrl) : null),
+    [app]
+  );
+
+  const heroSlides = useMemo(() => {
+    if (!app) return [] as { url: string; screenshotIdx: number | null }[];
+    const list: { url: string; screenshotIdx: number | null }[] = [];
+    const seen = new Set<string>();
+    const addSlide = (raw: string | undefined, screenshotIdx: number | null) => {
+      const trimmed = (raw || '').trim();
+      if (!trimmed || seen.has(trimmed) || failedHeroUrls[trimmed]) return;
+      seen.add(trimmed);
+      list.push({ url: trimmed, screenshotIdx });
+    };
+    if (!promoImgFailed && app.featuredBgUrl) {
+      addSlide(app.featuredBgUrl, null);
+    }
+    (app.screenshots || []).forEach((shot, idx) => {
+      addSlide(shot, idx);
+    });
+    return list;
+  }, [app, promoImgFailed, failedHeroUrls]);
+
+  useEffect(() => {
+    if (heroSlides.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setHeroSlideIdx((prev) => (prev + 1) % heroSlides.length);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [heroSlides.length]);
+
+  useEffect(() => {
+    if (heroSlideIdx >= heroSlides.length) {
+      setHeroSlideIdx(0);
+    }
+  }, [heroSlideIdx, heroSlides.length]);
+
   if (!app) return null;
 
   const screenshots = (app.screenshots || []).filter(Boolean);
@@ -262,8 +342,12 @@ export function AppDetailModal({
   const isInstalledOnDevice = Boolean(isNativeInstalled || deviceMatch);
   const diamondPrice = Math.max(0, Math.floor(app.diamondPrice || 0));
   const customDownloadReward = Math.max(0, Math.floor(app.downloadRewardDiamonds || 0));
-  const downloadReward = getAppDownloadReward(app);
-  const requiresDiamondUnlock = diamondPrice > 0 && !isUnlocked && !isInstalledOnDevice;
+  const downloadReward = getAppDownloadReward(app, passActive);
+  const includedByPass = Boolean((app.inStudioPass || app.passExclusive) && passActive);
+  const isPassExclusiveLocked = Boolean(app.passExclusive && !passActive && !isInstalledOnDevice);
+  const effectivelyUnlocked = isUnlocked || includedByPass;
+  const requiresDiamondUnlock =
+    !isPassExclusiveLocked && diamondPrice > 0 && !effectivelyUnlocked && !isInstalledOnDevice;
   const availability = evaluateAppAvailability(app, userCountry, {
     notAvailable: t.notAvailable,
     notPublishedYet: t.notPublishedYet,
@@ -384,7 +468,19 @@ export function AppDetailModal({
           {app.title}
         </span>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
+          {Boolean(user && canEdit && onEditApp && !app.isSamplePreview) && (
+            <button
+              type="button"
+              onClick={() => onEditApp?.(app)}
+              aria-label={`Edit ${app.title}`}
+              title={`Edit ${app.title}`}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--md-primary-container)] px-3.5 text-xs font-semibold text-[var(--md-on-primary-container)] transition hover:brightness-95 active:scale-[0.97]"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              <span>Edit</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onToggleBookmark(app)}
@@ -419,204 +515,321 @@ export function AppDetailModal({
       </header>
 
       <main className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6 lg:px-8 pb-16">
-        {/* Hero Header */}
-        <section className="flex flex-col gap-5 sm:flex-row sm:items-start">
-          <PlayIconProgressRing
-            phase={effectiveInstallState.phase}
-            progress={effectiveInstallState.progress}
-            isUpdate={hasUpdate}
-          >
-            <AppIconTile
-              title={app.title}
-              category={app.category}
-              coverUrl={app.coverUrl}
-              coverPreset={app.coverPreset}
-              sizeClass="w-20 h-20 sm:w-24 sm:h-24"
-            />
-          </PlayIconProgressRing>
+        {/* Full-Bleed Hero Header with Raw YouTube Background Video & Image Fallback */}
+        <section className="relative -mx-4 -mt-6 overflow-hidden sm:mx-0 sm:mt-0 sm:rounded-[28px] shadow-xl ring-1 ring-black/10 dark:ring-white/10">
+          <RawYouTubeBackground
+            videoId={promoVideoId}
+            fallbackImageUrl={heroSlides[0]?.url || null}
+            fallbackBlurImageUrl={app.coverUrl || null}
+            gradientClass={
+              app.featuredGradient ||
+              (app.category === 'tools'
+                ? 'from-[#0F172A] via-[#1E293B] to-[#334155]'
+                : app.category === 'games'
+                ? 'from-[#7C2D12] via-[#B45309] to-[#451A03]'
+                : 'from-[#9E1410] via-[#B81D18] to-[#3F0B09]')
+            }
+            alt={app.title}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0D0F13] via-[#0D0F13]/72 to-[#0D0F13]/25"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0D0F13]/55 via-transparent to-transparent"
+          />
 
-          <div className="min-w-0 flex-1">
-            <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--md-on-surface)] sm:text-3xl">
-              {app.title}
-            </h1>
-            <p className="mt-1 text-sm font-semibold text-[#B81D18] dark:text-[#FF8A80]">
-              {app.authorName}
-            </p>
-            <p className="mt-1.5 text-sm text-[var(--md-on-surface-variant)]">
-              {app.tagline}
-            </p>
-
-            {/* Material Design 3 Tonal Badges */}
-            <div className="mt-3 flex flex-wrap items-center gap-1.5">
-              {!availability.available && (
-                <M3Badge kind="unavailable" label={availability.badge} />
-              )}
-              {availability.available && hasUpdate && (
-                <M3Badge kind="update" label={t.updateAvailable} />
-              )}
-              {availability.available && !hasUpdate && isUpToDate && (
-                <M3Badge kind="installed" label={t.installedBadge} />
-              )}
-              {diamondPrice > 0 && (
-                <M3Badge
-                  kind={isUnlocked || isInstalledOnDevice ? 'unlocked' : 'diamond_price'}
-                  label={
-                    isUnlocked || isInstalledOnDevice
-                      ? t.unlockedBadge
-                      : `${diamondPrice} ${t.diamonds}`
-                  }
+          <div className="relative z-10 flex flex-col gap-5 px-5 pb-6 pt-28 sm:flex-row sm:items-end sm:px-7 sm:pb-7 sm:pt-36">
+            <div className="shrink-0 self-start sm:self-end drop-shadow-2xl">
+              <PlayIconProgressRing
+                phase={effectiveInstallState.phase}
+                progress={effectiveInstallState.progress}
+                isUpdate={hasUpdate}
+              >
+                <AppIconTile
+                  title={app.title}
+                  category={app.category}
+                  coverUrl={app.coverUrl}
+                  coverPreset={app.coverPreset}
+                  sizeClass="w-20 h-20 sm:w-24 sm:h-24 ring-2 ring-white/25 shadow-2xl"
                 />
-              )}
-              {customDownloadReward > 0 && availability.available && (
-                <M3Badge
-                  kind={hasEarnedDiamonds ? 'unlocked' : 'reward_diamonds'}
-                  label={
-                    hasEarnedDiamonds
-                      ? t.rewardClaimed
-                      : `${t.bonusRewardLabel} +${downloadReward.toLocaleString()}`
-                  }
-                />
-              )}
-              <M3Badge kind="age" label={ageLabel} />
-              <M3Badge kind="version" label={`v${app.currentVersion}`} />
-              <M3Badge kind="size" label={app.fileSize} />
-              <M3Badge kind="downloads" label={formatDownloads(app.downloadCount)} />
+              </PlayIconProgressRing>
             </div>
 
-            {/* Primary Actions */}
-            <div className="mt-4 flex flex-wrap items-center gap-2.5">
-              {!availability.available ? (
-                <button
-                  type="button"
-                  disabled
-                  className="inline-flex h-11 min-w-[170px] cursor-not-allowed items-center justify-center gap-2 rounded-full bg-[var(--md-surface-container-highest)] px-6 text-sm font-semibold text-[var(--md-on-surface-variant)]"
-                >
-                  {availability.badge}
-                </button>
-              ) : isInstalling ? (
-                <button
-                  type="button"
-                  disabled
-                  className="inline-flex h-11 min-w-[160px] cursor-wait items-center justify-center gap-2 rounded-full bg-emerald-600/90 px-6 text-sm font-semibold text-white"
-                >
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  {hasUpdate ? 'Updating…' : 'Installing…'}
-                </button>
-              ) : effectiveInstallState.phase === 'downloading' ? (
-                <div className="inline-flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <h1 className="font-display text-2xl font-bold tracking-tight text-white drop-shadow-sm sm:text-3xl">
+                {app.title}
+              </h1>
+              <p className="mt-1 text-sm font-semibold text-[#FF8A80]">
+                {app.authorName}
+              </p>
+              <p className="mt-1.5 text-sm text-white/85">
+                {app.tagline}
+              </p>
+
+              {/* Material Design 3 Tonal Badges */}
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                {app.passExclusive ? (
+                  onOpenStudioPass ? (
+                    <button
+                      type="button"
+                      onClick={onOpenStudioPass}
+                      className="transition hover:brightness-105 active:scale-[0.98]"
+                    >
+                      <PassExclusiveBadge label="Subscribers Only" size="sm" />
+                    </button>
+                  ) : (
+                    <PassExclusiveBadge label="Subscribers Only" size="sm" />
+                  )
+                ) : (
+                  app.inStudioPass &&
+                  (onOpenStudioPass ? (
+                    <button
+                      type="button"
+                      onClick={onOpenStudioPass}
+                      className="transition hover:brightness-105 active:scale-[0.98]"
+                    >
+                      <StudioPassBadge label="Studio Pass" size="sm" />
+                    </button>
+                  ) : (
+                    <StudioPassBadge label="Studio Pass" size="sm" />
+                  ))
+                )}
+                {!availability.available && (
+                  <M3Badge kind="unavailable" label={availability.badge} />
+                )}
+                {availability.available && hasUpdate && (
+                  <M3Badge kind="update" label={t.updateAvailable} />
+                )}
+                {availability.available && !hasUpdate && isUpToDate && (
+                  <M3Badge kind="installed" label={t.installedBadge} />
+                )}
+                {diamondPrice > 0 && (
+                  <M3Badge
+                    kind={effectivelyUnlocked || isInstalledOnDevice ? 'unlocked' : 'diamond_price'}
+                    label={
+                      includedByPass
+                        ? 'Included in Pass'
+                        : effectivelyUnlocked || isInstalledOnDevice
+                        ? t.unlockedBadge
+                        : `${diamondPrice} ${t.diamonds}`
+                    }
+                  />
+                )}
+                {customDownloadReward > 0 && availability.available && (
+                  <M3Badge
+                    kind={hasEarnedDiamonds ? 'unlocked' : 'reward_diamonds'}
+                    label={
+                      hasEarnedDiamonds
+                        ? t.rewardClaimed
+                        : `${t.bonusRewardLabel} +${downloadReward.toLocaleString()}`
+                    }
+                  />
+                )}
+                <PegiBadge system={app.ageRatingSystem} value={app.ageRatingValue} size="sm" />
+                <M3Badge kind="version" label={`v${app.currentVersion}`} />
+                <M3Badge kind="size" label={app.fileSize} />
+                <DownloadMilestoneBadge count={app.downloadCount} size="sm" />
+                {ratingStats.total > 0 && (
+                  <StarRatingBadge
+                    rating={ratingStats.avg}
+                    reviewCount={ratingStats.total}
+                    size="sm"
+                  />
+                )}
+              </div>
+
+              {/* Primary Actions */}
+              <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                {!availability.available ? (
                   <button
                     type="button"
                     disabled
-                    className={`inline-flex h-11 min-w-[150px] items-center justify-center gap-2 rounded-full px-6 text-sm font-semibold text-white tabular-nums ${
-                      hasUpdate ? 'bg-[#00658E]' : 'bg-[#D91E18]'
-                    }`}
+                    className="inline-flex h-11 min-w-[170px] cursor-not-allowed items-center justify-center gap-2 rounded-full bg-white/15 backdrop-blur-md px-6 text-sm font-semibold text-white/80"
                   >
-                    {Math.round(effectiveInstallState.progress)}%
+                    {availability.badge}
                   </button>
-                  {activeDownload && onCancelDownload && (
+                ) : isInstalling ? (
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex h-11 min-w-[160px] cursor-wait items-center justify-center gap-2 rounded-full bg-emerald-600/90 px-6 text-sm font-semibold text-white"
+                  >
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {hasUpdate ? 'Updating…' : 'Installing…'}
+                  </button>
+                ) : effectiveInstallState.phase === 'downloading' ? (
+                  <div className="inline-flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => onCancelDownload(activeDownload)}
-                      className="inline-flex h-11 items-center justify-center rounded-full border border-[var(--md-outline-variant)]/60 px-5 text-sm font-semibold text-[var(--md-on-surface)] transition hover:bg-[var(--md-surface-container-high)]"
+                      disabled
+                      className={`inline-flex h-11 min-w-[150px] items-center justify-center gap-2 rounded-full px-6 text-sm font-semibold text-white tabular-nums ${
+                        hasUpdate ? 'bg-[#00658E]' : 'bg-[#D91E18]'
+                      }`}
                     >
-                      {t.cancel}
+                      {Math.round(effectiveInstallState.progress)}%
                     </button>
-                  )}
+                    {activeDownload && onCancelDownload && (
+                      <button
+                        type="button"
+                        onClick={() => onCancelDownload(activeDownload)}
+                        className="inline-flex h-11 items-center justify-center rounded-full border border-white/35 bg-black/35 backdrop-blur-md px-5 text-sm font-semibold text-white transition hover:bg-black/55"
+                      >
+                        {t.cancel}
+                      </button>
+                    )}
+                  </div>
+                ) : (isInstalledOnDevice || isJustInstalled) && !hasUpdate && onOpenNativeApp ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenNativeApp(app)}
+                    className={`inline-flex h-11 min-w-[140px] items-center justify-center gap-2 rounded-full bg-emerald-600 px-6 text-sm font-semibold text-white shadow-lg transition hover:bg-emerald-700 ${
+                      isJustInstalled ? 'animate-play-check-pop' : ''
+                    }`}
+                  >
+                    {isJustInstalled && <Check className="h-4 w-4" strokeWidth={2.8} />}
+                    {t.open}
+                  </button>
+                ) : isJustInstalled ? (
+                  <button
+                    type="button"
+                    onClick={() => onDownload(app)}
+                    className="inline-flex h-11 min-w-[150px] items-center justify-center gap-2 rounded-full bg-emerald-600 px-6 text-sm font-semibold text-white shadow-lg transition hover:bg-emerald-700 animate-play-check-pop"
+                  >
+                    <Check className="h-4 w-4" strokeWidth={2.8} />
+                    {t.latest}
+                  </button>
+                ) : isPassExclusiveLocked ? (
+                  <button
+                    type="button"
+                    onClick={() => (onOpenStudioPass ? onOpenStudioPass() : onDownload(app))}
+                    className="inline-flex h-11 min-w-[190px] items-center justify-center gap-2 rounded-full bg-gradient-to-r from-purple-700 via-fuchsia-600 to-amber-500 text-white px-6 text-sm font-bold shadow-lg transition hover:brightness-105 active:scale-[0.98]"
+                  >
+                    <Crown className="h-4 w-4" />
+                    Unlock with Studio Pass
+                  </button>
+                ) : requiresDiamondUnlock ? (
+                  <button
+                    type="button"
+                    onClick={() => onDownload(app)}
+                    className="inline-flex h-11 min-w-[170px] items-center justify-center gap-2 rounded-full bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] px-6 text-sm font-semibold shadow-lg transition hover:brightness-95 active:scale-[0.98]"
+                  >
+                    <Gem className="h-4 w-4" />
+                    {t.unlockWithDiamonds} · {diamondPrice} {t.diamonds}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onDownload(app)}
+                    className="inline-flex h-11 min-w-[150px] items-center justify-center gap-2 rounded-full bg-[#D91E18] px-6 text-sm font-semibold text-white shadow-lg transition hover:bg-[#B81D18] active:scale-[0.98]"
+                  >
+                    {hasUpdate ? (
+                      <>
+                        <RefreshCw className="h-4 w-4" />
+                        {t.update}
+                      </>
+                    ) : isUpToDate ? (
+                      <>
+                        <Check className="h-4 w-4" />
+                        {t.latest}
+                      </>
+                    ) : (
+                      <>
+                        <Download className="h-4 w-4" />
+                        {t.install}
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {app.githubRepoUrl && isSafeGithubUrl(app.githubRepoUrl) && !isBusyInstall && (
+                  <a
+                    href={app.githubRepoUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-11 items-center gap-2 rounded-full bg-white/15 backdrop-blur-md px-5 text-sm font-semibold text-white ring-1 ring-white/20 transition hover:bg-white/25"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                    {t.source}
+                  </a>
+                )}
+
+                {availability.available && diamondPrice === 0 && !isPassExclusiveLocked && !hasEarnedDiamonds && !isBusyInstall && (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold tabular-nums backdrop-blur-md ${
+                      customDownloadReward > 0
+                        ? 'bg-amber-400/25 text-amber-100 ring-1 ring-amber-300/35'
+                        : 'bg-[#D91E18]/30 text-white ring-1 ring-white/20'
+                    }`}
+                  >
+                    <Gem className="h-3.5 w-3.5" />+{downloadReward.toLocaleString()}
+                    {passActive && (
+                      <span className="ms-0.5 rounded-full bg-amber-300/90 px-1.5 py-0.5 text-[9px] font-extrabold text-slate-950 leading-none">
+                        1.5×
+                      </span>
+                    )}
+                  </span>
+                )}
+              </div>
+
+              {!availability.available && (
+                <p className="mt-3 max-w-md rounded-2xl border border-amber-300/40 bg-amber-950/60 backdrop-blur-md px-4 py-2.5 text-xs font-medium text-amber-100">
+                  {availability.message}
+                </p>
+              )}
+
+              {autoOpenSeconds !== null && autoOpenSeconds > 0 && onOpenNativeApp && (
+                <div className="mt-3 rounded-2xl border border-emerald-400/40 bg-emerald-950/75 backdrop-blur-md px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-emerald-100 tabular-nums">
+                      Opening {app.title} in {autoOpenSeconds}…
+                    </p>
+                    {onDisableAutoOpen && (
+                      <button
+                        type="button"
+                        onClick={onDisableAutoOpen}
+                        className="mt-0.5 text-[11px] font-semibold text-emerald-200/85 underline hover:text-white"
+                      >
+                        Don&apos;t auto-open after install
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {onStopAutoOpen && (
+                      <button
+                        type="button"
+                        onClick={onStopAutoOpen}
+                        className="h-9 rounded-full border border-emerald-400/40 bg-black/30 px-4 text-xs font-semibold text-emerald-100 hover:bg-emerald-900/60 transition"
+                      >
+                        Stop
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onStopAutoOpen?.();
+                        onOpenNativeApp(app);
+                      }}
+                      className="h-9 rounded-full bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 transition"
+                    >
+                      {t.open}
+                    </button>
+                  </div>
                 </div>
-              ) : (isInstalledOnDevice || isJustInstalled) && !hasUpdate && onOpenNativeApp ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenNativeApp(app)}
-                  className={`inline-flex h-11 min-w-[140px] items-center justify-center gap-2 rounded-full bg-emerald-600 px-6 text-sm font-semibold text-white transition hover:bg-emerald-700 ${
-                    isJustInstalled ? 'animate-play-check-pop' : ''
-                  }`}
-                >
-                  {isJustInstalled && <Check className="h-4 w-4" strokeWidth={2.8} />}
-                  {t.open}
-                </button>
-              ) : isJustInstalled ? (
-                <button
-                  type="button"
-                  onClick={() => onDownload(app)}
-                  className="inline-flex h-11 min-w-[150px] items-center justify-center gap-2 rounded-full bg-emerald-600 px-6 text-sm font-semibold text-white transition hover:bg-emerald-700 animate-play-check-pop"
-                >
-                  <Check className="h-4 w-4" strokeWidth={2.8} />
-                  {t.latest}
-                </button>
-              ) : requiresDiamondUnlock ? (
-                <button
-                  type="button"
-                  onClick={() => onDownload(app)}
-                  className="inline-flex h-11 min-w-[170px] items-center justify-center gap-2 rounded-full bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] px-6 text-sm font-semibold transition hover:brightness-95 active:scale-[0.98]"
-                >
-                  <Gem className="h-4 w-4" />
-                  {t.unlockWithDiamonds} · {diamondPrice} {t.diamonds}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onDownload(app)}
-                  className="inline-flex h-11 min-w-[150px] items-center justify-center gap-2 rounded-full bg-[#D91E18] px-6 text-sm font-semibold text-white transition hover:bg-[#B81D18] active:scale-[0.98]"
-                >
-                  {hasUpdate ? (
-                    <>
-                      <RefreshCw className="h-4 w-4" />
-                      {t.update}
-                    </>
-                  ) : isUpToDate ? (
-                    <>
-                      <Check className="h-4 w-4" />
-                      {t.latest}
-                    </>
-                  ) : (
-                    <>
-                      <Download className="h-4 w-4" />
-                      {t.install}
-                    </>
-                  )}
-                </button>
               )}
 
-              {app.githubRepoUrl && isSafeGithubUrl(app.githubRepoUrl) && !isBusyInstall && (
-                <a
-                  href={app.githubRepoUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-11 items-center gap-2 rounded-full bg-[var(--md-surface-container-high)] px-5 text-sm font-semibold text-[var(--md-on-surface)] transition hover:bg-[var(--md-surface-container-highest)]"
-                >
-                  <ExternalLink className="h-4 w-4" />
-                  {t.source}
-                </a>
-              )}
-
-              {availability.available && diamondPrice === 0 && !hasEarnedDiamonds && !isBusyInstall && (
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold tabular-nums ${
-                    customDownloadReward > 0
-                      ? 'bg-amber-500/15 text-amber-800 dark:bg-amber-400/20 dark:text-amber-200'
-                      : 'bg-[#FCE8E6] text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A85]'
-                  }`}
-                >
-                  <Gem className="h-3.5 w-3.5" />+{downloadReward.toLocaleString()}
-                </span>
-              )}
+              <PlayStatusStrip
+                state={effectiveInstallState}
+                isUpdate={hasUpdate}
+                fileSize={app.fileSize}
+              />
             </div>
-
-            {!availability.available && (
-              <p className="mt-3 max-w-md rounded-2xl border border-amber-300/70 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/35 dark:text-amber-200">
-                {availability.message}
-              </p>
-            )}
-
-            <PlayStatusStrip
-              state={effectiveInstallState}
-              isUpdate={hasUpdate}
-              fileSize={app.fileSize}
-            />
           </div>
         </section>
 
-        {/* Large Promotional Artwork Banner (separate from screenshot gallery) */}
+        {/* Promotional Artwork & Screenshots Slider (when images exist) */}
+        {heroSlides.length > 0 && (
         <section
           className={`relative aspect-[16/9] w-full overflow-hidden rounded-[24px] bg-gradient-to-br ${
             app.featuredGradient ||
@@ -627,36 +840,60 @@ export function AppDetailModal({
               : 'from-[#9E1410] via-[#B81D18] to-[#3F0B09]')
           } ring-1 ring-black/5 dark:ring-white/10`}
         >
-          {app.featuredBgUrl && !promoImgFailed ? (
-            <img
-              src={resolveImageUrl(app.featuredBgUrl)}
-              alt={`${app.title} promotional artwork`}
-              referrerPolicy="no-referrer"
-              onError={() => setPromoImgFailed(true)}
-              className="h-full w-full object-cover object-center"
-            />
-          ) : (
-            <div className="flex h-full w-full flex-col items-start justify-end p-6 sm:p-8 text-white">
-              <div className="flex items-center gap-3.5">
-                <AppIconTile
-                  title={app.title}
-                  category={app.category}
-                  coverUrl={app.coverUrl}
-                  coverPreset={app.coverPreset}
-                  sizeClass="w-14 h-14 ring-white/25"
-                />
-                <div className="min-w-0">
-                  <p className="font-display text-lg sm:text-2xl font-bold leading-tight">
-                    {app.title}
-                  </p>
-                  <p className="mt-0.5 text-xs sm:text-sm text-white/85 line-clamp-2 max-w-lg">
-                    {app.tagline}
-                  </p>
-                </div>
-              </div>
+          {heroSlides.map((slide, idx) => {
+                const isActive = idx === heroSlideIdx;
+                return (
+                  <button
+                    key={`${slide.url.slice(0, 28)}-${idx}`}
+                    type="button"
+                    onClick={() => {
+                      if (slide.screenshotIdx !== null) {
+                        setLightboxIdx(slide.screenshotIdx);
+                      }
+                    }}
+                    aria-label={
+                      slide.screenshotIdx !== null
+                        ? `View screenshot ${slide.screenshotIdx + 1}`
+                        : `${app.title} promotional artwork`
+                    }
+                    className={`absolute inset-0 h-full w-full transition-opacity duration-700 ${
+                      isActive ? 'opacity-100 z-10' : 'opacity-0 pointer-events-none z-0'
+                    } ${slide.screenshotIdx !== null ? 'cursor-zoom-in' : 'cursor-default'}`}
+                  >
+                    <img
+                      src={resolveImageUrl(slide.url)}
+                      alt={`${app.title} preview ${idx + 1}`}
+                      referrerPolicy="no-referrer"
+                      onError={() => {
+                        if (slide.screenshotIdx === null) {
+                          setPromoImgFailed(true);
+                        }
+                        setFailedHeroUrls((prev) => ({ ...prev, [slide.url]: true }));
+                      }}
+                      className="h-full w-full object-cover object-center"
+                    />
+                  </button>
+                );
+              })}
+              {heroSlides.length > 1 && (
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-center gap-1.5 bg-gradient-to-t from-black/45 via-black/15 to-transparent pb-3 pt-6">
+                  {heroSlides.map((slide, idx) => (
+                    <button
+                      key={`dot-${slide.url.slice(0, 20)}-${idx}`}
+                      type="button"
+                      onClick={() => setHeroSlideIdx(idx)}
+                      aria-label={`Show preview slide ${idx + 1}`}
+                      className={`pointer-events-auto h-1.5 rounded-full transition-all duration-300 ${
+                        idx === heroSlideIdx
+                          ? 'w-6 bg-white'
+                          : 'w-1.5 bg-white/55 hover:bg-white/80'
+                      }`}
+                    />
+                  ))}
             </div>
           )}
         </section>
+        )}
 
         {/* Key Stats Strip */}
         <section className="grid grid-cols-2 divide-x divide-[var(--md-outline-variant)]/30 overflow-hidden rounded-[22px] bg-[var(--md-surface-container)] sm:grid-cols-4 rtl:divide-x-reverse">
@@ -670,17 +907,15 @@ export function AppDetailModal({
             </span>
           </div>
           <div className="flex flex-col items-center justify-center px-3 py-4 text-center">
-            <span className="text-base font-bold text-[var(--md-on-surface)] tabular-nums">
-              {formatDownloads(app.downloadCount)}
-            </span>
-            <span className="mt-0.5 text-[11px] text-[var(--md-on-surface-variant)]">
+            <DownloadMilestoneBadge count={app.downloadCount} size="lg" />
+            <span className="mt-1.5 text-[11px] text-[var(--md-on-surface-variant)]">
               {t.completedCount}
             </span>
           </div>
           <div className="flex flex-col items-center justify-center border-t border-[var(--md-outline-variant)]/30 px-3 py-4 text-center sm:border-t-0">
-            <M3Badge kind="age" label={ageLabel} className="px-2.5 py-1 text-xs" />
-            <span className="mt-1 text-[11px] text-[var(--md-on-surface-variant)]">
-              {t.ageRating}
+            <PegiBadge system={app.ageRatingSystem} value={app.ageRatingValue} size="lg" />
+            <span className="mt-1.5 text-[11px] text-[var(--md-on-surface-variant)]">
+              {ageLabel}
             </span>
           </div>
           <div className="flex flex-col items-center justify-center border-t border-[var(--md-outline-variant)]/30 px-3 py-4 text-center sm:border-t-0">
@@ -989,6 +1224,15 @@ export function AppDetailModal({
             </div>
           )}
 
+          {/* Top Comments Slider */}
+          {topAppReviews.length > 0 && (
+            <TopCommentsSlider
+              variant="app"
+              title="Top comments"
+              items={topAppReviews.map((review) => ({ review }))}
+            />
+          )}
+
           {/* Review List */}
           {loadingReviews ? (
             <p className="text-xs text-[var(--md-on-surface-variant)]">Loading reviews…</p>
@@ -1029,9 +1273,14 @@ export function AppDetailModal({
                             {rev.userName.charAt(0).toUpperCase()}
                           </div>
                         )}
-                        <span className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
-                          {rev.userName}
-                        </span>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
+                            {rev.userName}
+                          </span>
+                          {rev.isPassSubscriber && (
+                            <PassMemberBadge label="Pass" className="shrink-0" />
+                          )}
+                        </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <div className="flex items-center gap-0.5 text-amber-500">

@@ -1,5 +1,5 @@
 import { DEFAULT_USER_SETTINGS, type ThemePreference, type UserSettings } from '../types.ts';
-import { hasNativeFolderPicker } from './nativeInstalledApps.ts';
+import { getNativeSystemTheme, hasNativeFolderPicker } from './nativeInstalledApps.ts';
 
 const SETTINGS_KEY = 'buildshelf-settings-v2';
 
@@ -59,6 +59,10 @@ export function loadUserSettings(): UserSettings {
         typeof parsed.requireFingerprintBeforeDownload === 'boolean'
           ? parsed.requireFingerprintBeforeDownload
           : DEFAULT_USER_SETTINGS.requireFingerprintBeforeDownload,
+      autoOpenAfterInstall:
+        typeof parsed.autoOpenAfterInstall === 'boolean'
+          ? parsed.autoOpenAfterInstall
+          : DEFAULT_USER_SETTINGS.autoOpenAfterInstall,
     };
   } catch {
     return { ...DEFAULT_USER_SETTINGS };
@@ -77,6 +81,9 @@ export function saveUserSettings(settings: UserSettings): void {
 export function resolveEffectiveTheme(theme: ThemePreference): 'light' | 'dark' {
   if (theme === 'dark') return 'dark';
   if (theme === 'light') return 'light';
+  // Prefer Android's live Configuration.uiMode when inside the native shell so System theme is always accurate
+  const nativeTheme = getNativeSystemTheme();
+  if (nativeTheme) return nativeTheme;
   if (typeof window !== 'undefined' && window.matchMedia) {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }
@@ -91,6 +98,7 @@ export function applyThemeToDocument(theme: ThemePreference): 'light' | 'dark' {
   } else {
     root.classList.remove('dark');
   }
+  root.style.colorScheme = effective;
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
     metaTheme.setAttribute('content', effective === 'dark' ? '#0F1115' : '#D91E18');

@@ -7,6 +7,7 @@ import {
   CloudUpload,
   Code2,
   Copy,
+  Crown,
   Database,
   Eye,
   EyeOff,
@@ -70,6 +71,7 @@ import {
   saveApp,
   syncLocalAppsToCloud,
   toggleAppStatus,
+  toggleAppStudioPass,
   updateAdminEmailRole,
   updateAdminRole,
 } from '../services/storeService.ts';
@@ -98,6 +100,7 @@ import { AdminAnalyticsPanel } from './AdminAnalyticsPanel.tsx';
 import { GitHubSqlExportPanel } from './GitHubSqlExportPanel.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
 import { FilePickerButton } from './FilePickerButton.tsx';
+import { PassExclusiveBadge, StudioPassBadge } from './StoreIcons.tsx';
 import {
   AdminOffersAlertsTab,
   DeveloperApprovalsTab,
@@ -547,6 +550,36 @@ export function AdminStudio({
       );
     } catch (err) {
       onNotify(getReadableErrorMessage(err, 'Could not update app visibility.'));
+    }
+  };
+
+  const handleToggleStudioPass = async (app: StoreApp) => {
+    try {
+      const next = !app.inStudioPass;
+      await toggleAppStudioPass(app.id, next, next ? Boolean(app.passExclusive) : false);
+      await onRefresh();
+      onNotify(
+        next
+          ? `${app.title} added to Studio Store Pass.`
+          : `${app.title} removed from Studio Store Pass.`
+      );
+    } catch (err) {
+      onNotify(getReadableErrorMessage(err, 'Could not update Studio Store Pass.'));
+    }
+  };
+
+  const handleTogglePassExclusive = async (app: StoreApp) => {
+    try {
+      const nextExclusive = !app.passExclusive;
+      await toggleAppStudioPass(app.id, true, nextExclusive);
+      await onRefresh();
+      onNotify(
+        nextExclusive
+          ? `${app.title} is now exclusive to Pass subscribers.`
+          : `${app.title} is now open to all users (still included in Pass).`
+      );
+    } catch (err) {
+      onNotify(getReadableErrorMessage(err, 'Could not update Pass Exclusive status.'));
     }
   };
 
@@ -1301,9 +1334,16 @@ export function AdminStudio({
                                   sizeClass="w-9 h-9"
                                 />
                                 <div className="min-w-0">
-                                  <p className="font-semibold text-sm text-[#111318] dark:text-white truncate max-w-[180px]">
-                                    {app.title}
-                                  </p>
+                                  <div className="flex items-center gap-1.5">
+                                    <p className="font-semibold text-sm text-[#111318] dark:text-white truncate max-w-[160px]">
+                                      {app.title}
+                                    </p>
+                                    {app.passExclusive ? (
+                                      <PassExclusiveBadge label="Exclusive" />
+                                    ) : app.inStudioPass ? (
+                                      <StudioPassBadge label="Pass" />
+                                    ) : null}
+                                  </div>
                                   {app.packageName && (
                                     <p className="text-[10.5px] font-mono text-slate-400 truncate max-w-[180px]">
                                       {app.packageName}
@@ -1389,6 +1429,50 @@ export function AdminStudio({
                             </td>
                             <td className="py-3 px-4 text-right whitespace-nowrap">
                               <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleStudioPass(app)}
+                                  title={
+                                    app.inStudioPass
+                                      ? 'Remove from Studio Store Pass'
+                                      : 'Add to Studio Store Pass'
+                                  }
+                                  aria-label={
+                                    app.inStudioPass
+                                      ? `Remove ${app.title} from Studio Store Pass`
+                                      : `Add ${app.title} to Studio Store Pass`
+                                  }
+                                  className={`p-2 rounded-lg transition-colors ${
+                                    app.inStudioPass
+                                      ? 'text-amber-600 bg-amber-500/15 hover:bg-amber-500/25 dark:text-amber-300'
+                                      : 'text-slate-500 hover:text-amber-600 hover:bg-amber-500/10 dark:hover:text-amber-300'
+                                  }`}
+                                >
+                                  <Crown className="w-4 h-4" />
+                                </button>
+                                {app.inStudioPass && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleTogglePassExclusive(app)}
+                                    title={
+                                      app.passExclusive
+                                        ? 'Remove Subscribers-Only lock'
+                                        : 'Make Subscribers-Only (Pass Exclusive)'
+                                    }
+                                    aria-label={
+                                      app.passExclusive
+                                        ? `Remove Subscribers-Only lock from ${app.title}`
+                                        : `Make ${app.title} exclusive to Pass subscribers`
+                                    }
+                                    className={`p-2 rounded-lg transition-colors ${
+                                      app.passExclusive
+                                        ? 'text-fuchsia-600 bg-fuchsia-500/15 hover:bg-fuchsia-500/25 dark:text-fuchsia-300'
+                                        : 'text-slate-500 hover:text-fuchsia-600 hover:bg-fuchsia-500/10 dark:hover:text-fuchsia-300'
+                                    }`}
+                                  >
+                                    <Lock className="w-4 h-4" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => openReleaseDialog(app)}
@@ -1560,7 +1644,7 @@ export function AdminStudio({
           )}
 
           {tab === 'analytics' && (
-            <AdminAnalyticsPanel apps={apps} hasCloudApps={hasCloudApps} />
+            <AdminAnalyticsPanel apps={apps} hasCloudApps={hasCloudApps} onNotify={onNotify} />
           )}
 
           {tab === 'sql' && (

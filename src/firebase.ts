@@ -1,13 +1,15 @@
-import { initializeApp, type FirebaseApp } from 'firebase/app';
+import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   createUserWithEmailAndPassword,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
+  inMemoryPersistence,
   onAuthStateChanged,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -85,21 +87,40 @@ const DRIVE_TOKEN_LIFETIME_MS = 50 * 60 * 1000; // Refresh proactively before Go
 
 let cachedDriveAccessToken: string | null = null;
 let cachedDriveExpiresAt = 0;
+let cachedDriveEmail: string | null = null;
+let cachedDriveOwnerUid: string | null = null;
 const driveTokenListeners = new Set<(connected: boolean) => void>();
 
-function readStoredDriveSession(storage: Storage | undefined): { token: string; expiresAt: number } | null {
+interface StoredDriveSession {
+  token: string;
+  expiresAt: number;
+  email?: string;
+  ownerUid?: string;
+}
+
+function readStoredDriveSession(storage: Storage | undefined): StoredDriveSession | null {
   if (!storage) return null;
   try {
     const raw = storage.getItem(DRIVE_SESSION_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { token?: unknown; expiresAt?: unknown };
+    const parsed = JSON.parse(raw) as Partial<StoredDriveSession>;
     if (
       typeof parsed.token === 'string' &&
       parsed.token.length > 10 &&
       typeof parsed.expiresAt === 'number' &&
       parsed.expiresAt > Date.now() + 60_000
     ) {
-      return { token: parsed.token, expiresAt: parsed.expiresAt };
+      const currentUid = firebaseAuth?.currentUser?.uid;
+      if (parsed.ownerUid && currentUid && parsed.ownerUid !== currentUid) {
+        storage.removeItem(DRIVE_SESSION_KEY);
+        return null;
+      }
+      return {
+        token: parsed.token,
+        expiresAt: parsed.expiresAt,
+        email: typeof parsed.email === 'string' ? parsed.email : undefined,
+        ownerUid: typeof parsed.ownerUid === 'string' ? parsed.ownerUid : undefined,
+      };
     }
     storage.removeItem(DRIVE_SESSION_KEY);
   } catch {
@@ -108,7 +129,7 @@ function readStoredDriveSession(storage: Storage | undefined): { token: string; 
   return null;
 }
 
-function loadPersistedDriveToken(): { token: string; expiresAt: number } | null {
+function loadPersistedDriveToken(): StoredDriveSession | null {
   if (typeof window === 'undefined') return null;
   return (
     readStoredDriveSession(window.sessionStorage) ||
@@ -120,6 +141,8 @@ const initialDriveSession = loadPersistedDriveToken();
 if (initialDriveSession) {
   cachedDriveAccessToken = initialDriveSession.token;
   cachedDriveExpiresAt = initialDriveSession.expiresAt;
+  cachedDriveEmail = initialDriveSession.email || null;
+  cachedDriveOwnerUid = initialDriveSession.ownerUid || null;
 }
 
 function getSavedDriveHint(): string {
@@ -167,10 +190,19 @@ export function setDriveAccessToken(
 ): void {
   if (token) {
     const ttlMs = Math.max(120_000, Math.min(expiresInSeconds * 1000 - 120_000, DRIVE_TOKEN_LIFETIME_MS));
+    const resolvedEmail = (accountEmail || firebaseAuth?.currentUser?.email || '').trim().toLowerCase() || null;
+    const ownerUid = firebaseAuth?.currentUser?.uid || '';
     cachedDriveAccessToken = token;
     cachedDriveExpiresAt = Date.now() + ttlMs;
+    cachedDriveEmail = resolvedEmail;
+    cachedDriveOwnerUid = ownerUid || null;
     if (typeof window !== 'undefined') {
-      const payload = JSON.stringify({ token, expiresAt: cachedDriveExpiresAt });
+      const payload = JSON.stringify({
+        token,
+        expiresAt: cachedDriveExpiresAt,
+        email: resolvedEmail || undefined,
+        ownerUid: ownerUid || undefined,
+      });
       try {
         sessionStorage.setItem(DRIVE_SESSION_KEY, payload);
       } catch {
@@ -182,10 +214,12 @@ export function setDriveAccessToken(
         // Ignore storage quota errors
       }
     }
-    saveDriveHint(accountEmail || firebaseAuth?.currentUser?.email);
+    saveDriveHint(resolvedEmail);
   } else {
     cachedDriveAccessToken = null;
     cachedDriveExpiresAt = 0;
+    cachedDriveEmail = null;
+    cachedDriveOwnerUid = null;
     if (typeof window !== 'undefined') {
       try {
         sessionStorage.removeItem(DRIVE_SESSION_KEY);
@@ -203,6 +237,11 @@ export function setDriveAccessToken(
 }
 
 export function getDriveAccessToken(): string | null {
+  const currentUid = firebaseAuth?.currentUser?.uid;
+  if (cachedDriveOwnerUid && currentUid && cachedDriveOwnerUid !== currentUid) {
+    clearDriveAccessToken(true);
+    return null;
+  }
   if (cachedDriveAccessToken && cachedDriveExpiresAt > Date.now() + 30_000) {
     return cachedDriveAccessToken;
   }
@@ -210,13 +249,22 @@ export function getDriveAccessToken(): string | null {
   if (persisted) {
     cachedDriveAccessToken = persisted.token;
     cachedDriveExpiresAt = persisted.expiresAt;
+    cachedDriveEmail = persisted.email || null;
+    cachedDriveOwnerUid = persisted.ownerUid || null;
     return cachedDriveAccessToken;
   }
   if (cachedDriveAccessToken !== null) {
     cachedDriveAccessToken = null;
     cachedDriveExpiresAt = 0;
+    cachedDriveEmail = null;
+    cachedDriveOwnerUid = null;
   }
   return null;
+}
+
+export function getDriveAccountEmail(): string {
+  if (!getDriveAccessToken()) return '';
+  return cachedDriveEmail || getSavedDriveHint();
 }
 
 export function hasDriveAccessToken(): boolean {
@@ -227,6 +275,8 @@ export function clearDriveAccessToken(clearHint = false): void {
   const hadToken = cachedDriveAccessToken !== null;
   cachedDriveAccessToken = null;
   cachedDriveExpiresAt = 0;
+  cachedDriveEmail = null;
+  cachedDriveOwnerUid = null;
   if (typeof window !== 'undefined') {
     try {
       sessionStorage.removeItem(DRIVE_SESSION_KEY);
@@ -245,6 +295,10 @@ export function clearDriveAccessToken(clearHint = false): void {
   if (hadToken) {
     notifyDriveTokenListeners();
   }
+}
+
+export function disconnectGoogleDrive(): void {
+  clearDriveAccessToken(true);
 }
 
 export function subscribeDriveConnection(listener: (connected: boolean) => void): () => void {
@@ -540,33 +594,75 @@ export async function signInWithGoogle(): Promise<User> {
   }
 }
 
+const SECONDARY_DRIVE_APP_NAME = 'studiostore-drive-oauth';
+let secondaryDriveAuth: Auth | null = null;
+
+async function getSecondaryDriveAuth(): Promise<Auth> {
+  if (!secondaryDriveAuth) {
+    const existing = getApps().find((a) => a.name === SECONDARY_DRIVE_APP_NAME);
+    const driveApp = existing || initializeApp(firebaseConfig, SECONDARY_DRIVE_APP_NAME);
+    secondaryDriveAuth = getAuth(driveApp);
+    try {
+      await setPersistence(secondaryDriveAuth, inMemoryPersistence);
+    } catch {
+      // Proceed even if persistence override is unsupported
+    }
+  }
+  return secondaryDriveAuth;
+}
+
 export async function connectGoogleDrive(options?: {
   forcePrompt?: boolean;
-}): Promise<{ user: User | null; accessToken: string }> {
+  chooseAccount?: boolean;
+}): Promise<{ user: User | null; accessToken: string; driveEmail?: string }> {
   if (!firebaseAuth) {
     throw new Error('Google Drive sign-in is unavailable in this session.');
   }
-  if (!options?.forcePrompt) {
+  if (!options?.forcePrompt && !options?.chooseAccount) {
     const silentToken = await ensureSilentDriveToken();
     if (silentToken) {
-      return { user: firebaseAuth.currentUser, accessToken: silentToken };
+      return {
+        user: firebaseAuth.currentUser,
+        accessToken: silentToken,
+        driveEmail: getDriveAccountEmail() || undefined,
+      };
     }
   }
-  const emailHint = firebaseAuth.currentUser?.email || getSavedDriveHint();
+
   const provider = new GoogleAuthProvider();
   GOOGLE_DRIVE_SCOPES.forEach((scope) => provider.addScope(scope));
+  const shouldSelectAccount = Boolean(options?.chooseAccount || !firebaseAuth.currentUser?.email);
+  const emailHint = !shouldSelectAccount
+    ? getSavedDriveHint() || firebaseAuth.currentUser?.email || ''
+    : '';
   provider.setCustomParameters(
-    emailHint
-      ? { login_hint: emailHint }
-      : { prompt: 'select_account' }
+    emailHint ? { login_hint: emailHint } : { prompt: 'select_account' }
   );
-  const result = await signInWithPopup(firebaseAuth, provider);
-  const credential = GoogleAuthProvider.credentialFromResult(result);
-  if (!credential?.accessToken) {
-    throw new Error('Google Drive permission was not granted. Please try again and allow Drive access.');
+
+  // Use an isolated in-memory Firebase Auth instance when connecting/switching Drive
+  // so every developer can pick their OWN Google Drive account without being signed out
+  // of their Studio Store developer account.
+  const useIsolatedAuth = Boolean(firebaseAuth.currentUser);
+  const targetAuth = useIsolatedAuth ? await getSecondaryDriveAuth() : firebaseAuth;
+
+  try {
+    const result = await signInWithPopup(targetAuth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Google Drive permission was not granted. Please try again and allow Drive access.');
+    }
+    const driveEmail = result.user?.email || emailHint || undefined;
+    setDriveAccessToken(credential.accessToken, 3500, driveEmail);
+    return {
+      user: firebaseAuth.currentUser || result.user,
+      accessToken: credential.accessToken,
+      driveEmail,
+    };
+  } finally {
+    if (useIsolatedAuth) {
+      firebaseSignOut(targetAuth).catch(() => {});
+    }
   }
-  setDriveAccessToken(credential.accessToken, 3500, result.user?.email || emailHint);
-  return { user: result.user, accessToken: credential.accessToken };
 }
 
 export async function signOutUser(): Promise<void> {
