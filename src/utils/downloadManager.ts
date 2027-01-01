@@ -158,11 +158,38 @@ export function triggerBrowserSave(blob: Blob, fileName: string, folderPath?: st
 const LARGE_STREAM_TO_DISK_BYTES = 350 * 1024 * 1024; // Avoid buffering >350 MB files in JS RAM
 const PROXY_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB chunks stay well under Cloud Run's 32 MiB HTTP/1.1 cap
 
-function resolveAbsoluteDownloadUrl(url: string): string {
-  if (url.startsWith('/') && typeof window !== 'undefined' && window.location?.origin) {
+const HOSTED_API_ORIGIN =
+  (typeof import.meta !== 'undefined' &&
+    (import.meta as { env?: { VITE_API_ORIGIN?: string } }).env?.VITE_API_ORIGIN) ||
+  'https://ais-pre-xxlwquuwrvf7yhsr6qnh6v-734966080533.europe-west2.run.app';
+
+export function resolveHostedApiUrl(url: string): string {
+  if (!url.startsWith('/')) return url;
+  if (typeof window === 'undefined') return url;
+  const proto = window.location?.protocol || '';
+  const host = window.location?.hostname || '';
+  const win = window as unknown as {
+    StudioStoreNative?: unknown;
+    BuildShelfNative?: unknown;
+    Capacitor?: { isNativePlatform?: () => boolean };
+  };
+  const isCapacitorOrLocalShell =
+    proto === 'capacitor:' ||
+    proto === 'file:' ||
+    ((host === 'localhost' || host === '127.0.0.1') &&
+      (proto === 'https:' ||
+        Boolean(win.StudioStoreNative || win.BuildShelfNative || win.Capacitor?.isNativePlatform?.())));
+  if (isCapacitorOrLocalShell) {
+    return `${HOSTED_API_ORIGIN.replace(/\/+$/, '')}${url}`;
+  }
+  if (window.location?.origin) {
     return `${window.location.origin}${url}`;
   }
   return url;
+}
+
+function isEphemeralDriveCdnUrl(url: string): boolean {
+  return /\.googleusercontent\.com\/.*(?:securesc|download)/i.test(url);
 }
 
 function parseTotalFromContentRange(header: string | null): number {
@@ -176,16 +203,21 @@ async function resolveDirectDriveInfo(
   fileName: string,
   signal: AbortSignal
 ): Promise<{ directUrl: string; sizeBytes: number }> {
-  const resolvePath = `/api/drive/resolve/${encodeURIComponent(fileId)}?filename=${encodeURIComponent(fileName)}`;
-  const res = await fetch(resolvePath, { signal });
+  const statelessDirect = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
+  const resolveUrl = resolveHostedApiUrl(
+    `/api/drive/resolve/${encodeURIComponent(fileId)}?filename=${encodeURIComponent(fileName)}`
+  );
+  const res = await fetch(resolveUrl, { signal });
   if (res.ok) {
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       directUrl?: string;
       sizeBytes?: number;
     };
-    if (data.ok && data.directUrl) {
-      return { directUrl: data.directUrl, sizeBytes: data.sizeBytes || 0 };
+    const candidate = data.directUrl || '';
+    const safeUrl = candidate && !isEphemeralDriveCdnUrl(candidate) ? candidate : statelessDirect;
+    if (data.ok) {
+      return { directUrl: safeUrl, sizeBytes: data.sizeBytes || 0 };
     }
   } else if (res.status === 403 || res.status === 404) {
     const errBody = (await res.json().catch(() => ({}))) as { error?: string };
@@ -194,7 +226,7 @@ async function resolveDirectDriveInfo(
     }
   }
   return {
-    directUrl: `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`,
+    directUrl: statelessDirect,
     sizeBytes: 0,
   };
 }
@@ -398,7 +430,7 @@ export async function runManagedTransfer(options: {
   // PackageInstaller.Session (Play-Store-style direct install/update), falling back
   // to DownloadManager if PackageInstaller isn't available.
   if (record.isApk) {
-    let nativeTargetUrl = resolveAbsoluteDownloadUrl(record.downloadUrl);
+    let nativeTargetUrl = resolveHostedApiUrl(record.downloadUrl);
     if (isSameOriginProxy && driveFileId) {
       try {
         const resolved = await resolveDirectDriveInfo(driveFileId, record.fileName, signal);
@@ -586,7 +618,7 @@ export async function runManagedTransfer(options: {
     };
 
     try {
-      return await downloadChunkedFromUrl(record.downloadUrl, false);
+      return await downloadChunkedFromUrl(resolveHostedApiUrl(record.downloadUrl), false);
     } catch (err) {
       if ((err as DOMException)?.name === 'AbortError') throw err;
       const status = (err as { status?: number })?.status;

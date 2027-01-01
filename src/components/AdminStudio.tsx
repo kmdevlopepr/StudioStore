@@ -4,6 +4,7 @@ import {
   BarChart3,
   Bell,
   CheckCircle2,
+  Clock,
   CloudUpload,
   Code2,
   Copy,
@@ -69,6 +70,7 @@ import {
   removeAdminEmailRecord,
   removeAdminRecord,
   saveApp,
+  setAppReleaseAvailability,
   syncLocalAppsToCloud,
   toggleAppStatus,
   toggleAppStudioPass,
@@ -550,6 +552,22 @@ export function AdminStudio({
       );
     } catch (err) {
       onNotify(getReadableErrorMessage(err, 'Could not update app visibility.'));
+    }
+  };
+
+  const handleToggleComingSoon = async (app: StoreApp) => {
+    try {
+      const nextAvailability =
+        app.releaseAvailability === 'coming_soon' ? 'available' : 'coming_soon';
+      await setAppReleaseAvailability(app.id, nextAvailability);
+      await onRefresh();
+      onNotify(
+        nextAvailability === 'coming_soon'
+          ? `${app.title} marked as Coming Soon (users can pre-register).`
+          : `${app.title} is now Available now.`
+      );
+    } catch (err) {
+      onNotify(getReadableErrorMessage(err, 'Could not update Coming Soon state.'));
     }
   };
 
@@ -1410,19 +1428,27 @@ export function AdminStudio({
                               )}
                             </td>
                             <td className="py-3 px-4 whitespace-nowrap">
-                              <span
-                                className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                                  app.status === 'published'
-                                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                                    : app.status === 'pending_review'
-                                    ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                                    : app.status === 'unpublished'
-                                    ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                                    : 'bg-slate-200 dark:bg-zinc-700 text-slate-700 dark:text-zinc-300'
-                                }`}
-                              >
-                                {APP_STATUS_LABELS[app.status]}
-                              </span>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                                    app.status === 'published'
+                                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                      : app.status === 'pending_review'
+                                      ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                      : app.status === 'unpublished'
+                                      ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                                      : 'bg-slate-200 dark:bg-zinc-700 text-slate-700 dark:text-zinc-300'
+                                  }`}
+                                >
+                                  {APP_STATUS_LABELS[app.status]}
+                                </span>
+                                {app.releaseAvailability === 'coming_soon' && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-sky-500/12 text-sky-700 dark:text-sky-300">
+                                    <Clock className="w-3 h-3" />
+                                    Coming soon
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-zinc-300 whitespace-nowrap">
                               {app.downloadCount.toLocaleString()}
@@ -1493,6 +1519,27 @@ export function AdminStudio({
                                   className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
                                 >
                                   <Pencil className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleComingSoon(app)}
+                                  title={
+                                    app.releaseAvailability === 'coming_soon'
+                                      ? 'Set Available now'
+                                      : 'Mark as Coming Soon'
+                                  }
+                                  aria-label={
+                                    app.releaseAvailability === 'coming_soon'
+                                      ? `Set ${app.title} as Available now`
+                                      : `Mark ${app.title} as Coming Soon`
+                                  }
+                                  className={`p-2 rounded-lg transition-colors ${
+                                    app.releaseAvailability === 'coming_soon'
+                                      ? 'text-sky-600 bg-sky-500/15 hover:bg-sky-500/25 dark:text-sky-300'
+                                      : 'text-slate-500 hover:text-sky-600 hover:bg-sky-500/10 dark:hover:text-sky-300'
+                                  }`}
+                                >
+                                  <Clock className="w-4 h-4" />
                                 </button>
                                 <button
                                   type="button"

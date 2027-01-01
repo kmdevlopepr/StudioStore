@@ -27,6 +27,7 @@ export interface BuildShelfNativeBridge {
   notifyNewApp?: (appId: string, title: string, body: string) => boolean;
   requestNotificationPermission?: () => void;
   getSystemTheme?: () => string;
+  getNetworkType?: () => string;
   getPermissionsStatus?: () => string;
   requestAllPermissions?: () => void;
   openInstallUnknownAppsSettings?: () => boolean;
@@ -425,6 +426,18 @@ export function getNativeSystemTheme(): 'dark' | 'light' | null {
   try {
     const val = bridge.getSystemTheme()?.trim().toLowerCase();
     return val === 'dark' ? 'dark' : val === 'light' ? 'light' : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getNativeNetworkType(): 'wifi' | 'cellular' | 'none' | null {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.getNetworkType !== 'function') return null;
+  try {
+    const val = bridge.getNetworkType()?.trim().toLowerCase();
+    if (val === 'wifi' || val === 'cellular' || val === 'none') return val;
+    return null;
   } catch {
     return null;
   }

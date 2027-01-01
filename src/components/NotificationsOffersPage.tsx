@@ -4,10 +4,12 @@ import {
   BellOff,
   Check,
   CheckCheck,
+  Clock,
   EyeOff,
   Gem,
   Gift,
   HardDrive,
+  Lock,
   MoreVertical,
   Package,
   RotateCcw,
@@ -19,6 +21,7 @@ import { useLanguage } from '../i18n.tsx';
 import { resolveImageUrl } from '../utils/imageUrl.ts';
 import { evaluateAppAvailability } from '../utils/countryAvailability.ts';
 import { getAppPackageName } from '../utils/deviceUpdates.ts';
+import { formatDurationRemaining, isOfferExpired } from '../utils/offerCountdown.ts';
 import { AppChartRow } from './AppCard.tsx';
 import { AppIconTile } from './AppIconTile.tsx';
 import { NOTIFICATION_ICON_SRC } from './SplashScreen.tsx';
@@ -30,6 +33,8 @@ interface NotificationsOffersPageProps {
   apps: StoreApp[];
   installedMap?: Record<string, boolean>;
   userCountry: string;
+  isSignedIn: boolean;
+  onRequireAuth: () => void;
   initialOfferId?: string | null;
   onClearInitialOffer?: () => void;
   onBack: () => void;
@@ -40,6 +45,8 @@ interface NotificationsOffersPageProps {
   onOpenApp: (app: StoreApp) => void;
   onQuickDownload: (app: StoreApp) => void;
   onNavigateSection: (section: NavSection) => void;
+  preRegisteredMap?: Record<string, boolean>;
+  onTogglePreRegister?: (app: StoreApp) => void;
 }
 
 function formatRelativeTime(isoDate: string, lang: 'en' | 'ar'): string {
@@ -74,7 +81,7 @@ function OfferLeadingBadge({
   badgeKind: OfferBadgeKind;
   linkedApp?: StoreApp;
 }) {
-  if (badgeKind === 'app' && linkedApp) {
+  if (linkedApp) {
     return (
       <AppIconTile
         title={linkedApp.title}
@@ -135,6 +142,8 @@ export function NotificationsOffersPage({
   apps,
   installedMap,
   userCountry,
+  isSignedIn,
+  onRequireAuth,
   initialOfferId,
   onClearInitialOffer,
   onBack,
@@ -145,6 +154,8 @@ export function NotificationsOffersPage({
   onOpenApp,
   onQuickDownload,
   onNavigateSection,
+  preRegisteredMap,
+  onTogglePreRegister,
 }: NotificationsOffersPageProps) {
   const { t, lang } = useLanguage();
   const [selectedOfferId, setSelectedOfferId] = useState<string | null>(initialOfferId || null);
@@ -152,7 +163,16 @@ export function NotificationsOffersPage({
   const [termsExpanded, setTermsExpanded] = useState(false);
   const [bannerFailed, setBannerFailed] = useState(false);
   const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(
+      () => setNowMs(Date.now()),
+      selectedOfferId ? 1000 : 15000
+    );
+    return () => window.clearInterval(id);
+  }, [selectedOfferId]);
 
   useEffect(() => {
     if (initialOfferId) {
@@ -223,6 +243,11 @@ export function NotificationsOffersPage({
   };
 
   const handleClaim = async (offer: StoreOfferItem) => {
+    if (!isSignedIn) {
+      onRequireAuth();
+      return;
+    }
+    if (isOfferExpired(offer, nowMs)) return;
     setClaimingId(offer.id);
     try {
       await onClaimOffer(offer);
@@ -233,7 +258,10 @@ export function NotificationsOffersPage({
 
   if (selectedOffer) {
     const state = offerStates[selectedOffer.id];
-    const isSaved = Boolean(state?.saved);
+    const isSaved = Boolean(isSignedIn && state?.saved);
+    const countdown = formatDurationRemaining(selectedOffer.endsAt, nowMs, lang);
+    const expired = countdown.expired;
+    const deadlineText = countdown.hasDeadline ? countdown.label : selectedOffer.endsAtLabel;
     const eligibleIds = Array.from(
       new Set([
         ...(selectedOffer.eligibleAppIds || []),
@@ -294,9 +322,18 @@ export function NotificationsOffersPage({
                     <Check className="w-4 h-4" strokeWidth={2.6} />
                     {t.savedOffer}
                   </span>
-                  {selectedOffer.endsAtLabel && (
-                    <span className="text-[var(--md-on-surface-variant)]">
-                      · {selectedOffer.endsAtLabel}
+                  {deadlineText && (
+                    <span
+                      className={`inline-flex items-center gap-1 tabular-nums ${
+                        expired
+                          ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                          : countdown.urgent
+                          ? 'text-amber-600 dark:text-amber-300 font-semibold'
+                          : 'text-[var(--md-on-surface-variant)]'
+                      }`}
+                    >
+                      · <Clock className="w-3.5 h-3.5" />
+                      {deadlineText}
                     </span>
                   )}
                   {selectedOffer.rewardDiamonds > 0 && (
@@ -308,34 +345,65 @@ export function NotificationsOffersPage({
                 </div>
               ) : selectedOffer.kind === 'offer' || selectedOffer.rewardDiamonds > 0 ? (
                 <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    disabled={claimingId === selectedOffer.id}
-                    onClick={() => handleClaim(selectedOffer)}
-                    className="min-h-[42px] px-5 rounded-full bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)] text-sm font-semibold inline-flex items-center gap-2 transition-all active:scale-[0.98] disabled:opacity-60"
-                  >
-                    {selectedOffer.rewardDiamonds > 0 ? (
-                      <>
-                        <Gem className="w-4 h-4" strokeWidth={2.2} />
-                        {t.claimOffer} (+{selectedOffer.rewardDiamonds} {t.diamonds})
-                      </>
-                    ) : (
-                      <>
-                        <Check className="w-4 h-4" strokeWidth={2.2} />
-                        {t.saveOffer}
-                      </>
-                    )}
-                  </button>
-                  {selectedOffer.endsAtLabel && (
-                    <span className="text-xs font-medium text-[var(--md-on-surface-variant)]">
-                      {selectedOffer.endsAtLabel}
+                  {!isSignedIn ? (
+                    <button
+                      type="button"
+                      onClick={onRequireAuth}
+                      className="min-h-[42px] px-5 rounded-full bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)] text-sm font-semibold inline-flex items-center gap-2 transition-all active:scale-[0.98]"
+                    >
+                      <Lock className="w-4 h-4" strokeWidth={2.2} />
+                      {t.signInToClaimOffer}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={expired || claimingId === selectedOffer.id}
+                      onClick={() => handleClaim(selectedOffer)}
+                      className="min-h-[42px] px-5 rounded-full bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)] text-sm font-semibold inline-flex items-center gap-2 transition-all active:scale-[0.98] disabled:opacity-55 disabled:cursor-not-allowed"
+                    >
+                      {expired ? (
+                        t.offerExpired
+                      ) : selectedOffer.rewardDiamonds > 0 ? (
+                        <>
+                          <Gem className="w-4 h-4" strokeWidth={2.2} />
+                          {t.claimOffer} (+{selectedOffer.rewardDiamonds} {t.diamonds})
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-4 h-4" strokeWidth={2.2} />
+                          {t.saveOffer}
+                        </>
+                      )}
+                    </button>
+                  )}
+                  {deadlineText && (
+                    <span
+                      className={`inline-flex items-center gap-1 text-xs font-semibold tabular-nums ${
+                        expired
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : countdown.urgent
+                          ? 'text-amber-600 dark:text-amber-300'
+                          : 'text-[var(--md-on-surface-variant)]'
+                      }`}
+                    >
+                      <Clock className="w-3.5 h-3.5" />
+                      {deadlineText}
                     </span>
                   )}
                 </div>
               ) : (
-                selectedOffer.endsAtLabel && (
-                  <p className="text-xs font-medium text-[var(--md-on-surface-variant)]">
-                    {selectedOffer.endsAtLabel}
+                deadlineText && (
+                  <p
+                    className={`inline-flex items-center gap-1 text-xs font-semibold tabular-nums ${
+                      expired
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : countdown.urgent
+                        ? 'text-amber-600 dark:text-amber-300'
+                        : 'text-[var(--md-on-surface-variant)]'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    {deadlineText}
                   </p>
                 )
               )}
@@ -383,6 +451,7 @@ export function NotificationsOffersPage({
                 {eligibleApps.map((app, idx) => {
                   const avail = evaluateAppAvailability(app, userCountry, {
                     notAvailable: t.notAvailable,
+                    comingSoon: t.comingSoon,
                     notPublishedYet: t.notPublishedYet,
                     notAvailableInCountry: t.notAvailableInCountry,
                   });
@@ -394,7 +463,12 @@ export function NotificationsOffersPage({
                       onOpen={onOpenApp}
                       onQuickDownload={onQuickDownload}
                       isInstalled={Boolean(installedMap?.[getAppPackageName(app)])}
-                      unavailableLabel={avail.available ? undefined : avail.badge}
+                      isComingSoon={avail.comingSoon}
+                      isPreRegistered={Boolean(preRegisteredMap?.[app.id])}
+                      onPreRegister={onTogglePreRegister}
+                      unavailableLabel={
+                        avail.available || avail.comingSoon ? undefined : avail.badge
+                      }
                     />
                   );
                 })}
@@ -481,10 +555,13 @@ export function NotificationsOffersPage({
             {visibleOffers.map((offer) => {
               const state = offerStates[offer.id];
               const isRead = Boolean(state?.read);
-              const isSaved = Boolean(state?.saved);
+              const isSaved = Boolean(isSignedIn && state?.saved);
               const isMenuOpen = openMenuId === offer.id;
               const linkedApp = offer.appId ? apps.find((a) => a.id === offer.appId) : undefined;
               const relativeTime = formatRelativeTime(offer.createdAt, lang);
+              const countdown = formatDurationRemaining(offer.endsAt, nowMs, lang);
+              const expired = countdown.expired;
+              const deadlineText = countdown.hasDeadline ? countdown.label : offer.endsAtLabel;
 
               return (
                 <div
@@ -529,7 +606,21 @@ export function NotificationsOffersPage({
 
                       <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-[var(--md-on-surface-variant)]/85">
                         {relativeTime && <span>{relativeTime}</span>}
-                        {offer.rewardDiamonds > 0 && !isSaved && (
+                        {deadlineText && (
+                          <span
+                            className={`inline-flex items-center gap-1 font-semibold tabular-nums ${
+                              expired
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : countdown.urgent
+                                ? 'text-amber-600 dark:text-amber-300'
+                                : ''
+                            }`}
+                          >
+                            · <Clock className="w-3 h-3" />
+                            {deadlineText}
+                          </span>
+                        )}
+                        {offer.rewardDiamonds > 0 && !isSaved && !expired && (
                           <span className="inline-flex items-center gap-1 font-semibold text-[var(--md-tertiary)] tabular-nums">
                             · <Gem className="w-3 h-3" strokeWidth={2.2} />+{offer.rewardDiamonds}
                           </span>
@@ -569,24 +660,32 @@ export function NotificationsOffersPage({
                         >
                           {t.openDetails}
                         </button>
-                        {(offer.kind === 'offer' || offer.rewardDiamonds > 0) && !isSaved && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setOpenMenuId(null);
-                              handleClaim(offer);
-                            }}
-                            className="w-full px-4 py-2.5 text-start text-sm font-semibold text-[var(--md-primary)] hover:bg-[var(--md-surface-container-highest)] flex items-center gap-2"
-                          >
-                            <Gem className="w-4 h-4 shrink-0" />
-                            <span>
-                              {offer.rewardDiamonds > 0
-                                ? `${t.claimOffer} (+${offer.rewardDiamonds})`
-                                : t.saveOffer}
-                            </span>
-                          </button>
-                        )}
+                        {(offer.kind === 'offer' || offer.rewardDiamonds > 0) &&
+                          !isSaved &&
+                          !expired && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                handleClaim(offer);
+                              }}
+                              className="w-full px-4 py-2.5 text-start text-sm font-semibold text-[var(--md-primary)] hover:bg-[var(--md-surface-container-highest)] flex items-center gap-2"
+                            >
+                              {isSignedIn ? (
+                                <Gem className="w-4 h-4 shrink-0" />
+                              ) : (
+                                <Lock className="w-4 h-4 shrink-0" />
+                              )}
+                              <span>
+                                {!isSignedIn
+                                  ? t.signInGoogle
+                                  : offer.rewardDiamonds > 0
+                                  ? `${t.claimOffer} (+${offer.rewardDiamonds})`
+                                  : t.saveOffer}
+                              </span>
+                            </button>
+                          )}
                         <button
                           type="button"
                           role="menuitem"

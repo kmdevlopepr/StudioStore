@@ -19,6 +19,12 @@ export function loadUserSettings(): UserSettings {
       parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system'
         ? parsed.theme
         : DEFAULT_USER_SETTINGS.theme;
+    const downloadNetworkMode =
+      parsed.downloadNetworkMode === 'wifi_and_data' ||
+      parsed.downloadNetworkMode === 'wifi_only' ||
+      parsed.downloadNetworkMode === 'ask'
+        ? parsed.downloadNetworkMode
+        : DEFAULT_USER_SETTINGS.downloadNetworkMode;
     return {
       theme,
       downloadFolderLabel:
@@ -26,6 +32,7 @@ export function loadUserSettings(): UserSettings {
           ? parsed.downloadFolderLabel.trim().slice(0, 120)
           : DEFAULT_USER_SETTINGS.downloadFolderLabel,
       askFolderPerDownload: Boolean(parsed.askFolderPerDownload),
+      downloadNetworkMode,
       downloadNotifications:
         typeof parsed.downloadNotifications === 'boolean'
           ? parsed.downloadNotifications

@@ -1,20 +1,39 @@
 const YOUTUBE_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
 
 /**
+ * Normalizes a pasted YouTube or promo video URL so scheme-less links like
+ * "youtu.be/..." or "youtube.com/watch?v=..." work cleanly with both embeds and Firestore rules.
+ */
+export function normalizePromoVideoUrl(rawUrl?: string | null): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (YOUTUBE_ID_REGEX.test(trimmed)) {
+    return `https://www.youtube.com/watch?v=${trimmed}`;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed.replace(/^https?:\/\//i, (m) => m.toLowerCase());
+  }
+  if (/^(www\.|m\.|music\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be)\//i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
+
+/**
  * Extracts an 11-character YouTube video ID from common watch, share, shorts, or embed URLs.
  * Returns null for non-YouTube URLs or empty strings.
  */
 export function extractYouTubeVideoId(rawUrl?: string | null): string | null {
-  const trimmed = (rawUrl || '').trim();
-  if (!trimmed) return null;
+  const normalized = normalizePromoVideoUrl(rawUrl);
+  if (!normalized) return null;
 
-  if (YOUTUBE_ID_REGEX.test(trimmed)) {
-    return trimmed;
+  if (YOUTUBE_ID_REGEX.test(normalized)) {
+    return normalized;
   }
 
   let parsed: URL;
   try {
-    parsed = new URL(trimmed);
+    parsed = new URL(normalized);
   } catch {
     return null;
   }

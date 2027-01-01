@@ -1,12 +1,14 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Bookmark,
   CheckCircle2,
   ChevronRight,
+  Clock,
   Crown,
   Download,
   Gem,
   Gift,
+  Lock,
   Sparkles,
   Trophy,
   X,
@@ -28,6 +30,7 @@ import {
   hasClaimedDailyToday,
   isStudioPassActive,
 } from '../utils/diamonds.ts';
+import { formatDurationRemaining, getNextDailyResetIso } from '../utils/offerCountdown.ts';
 import { useLanguage } from '../i18n.tsx';
 import { CategoryIconBadge, MetaItem, PassMemberBadge } from './StoreIcons.tsx';
 
@@ -81,6 +84,7 @@ export function LibraryDrawer({
   onOpenStudioPass,
 }: LibraryDrawerProps) {
   const { t, lang } = useLanguage();
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -90,15 +94,22 @@ export function LibraryDrawer({
     return () => document.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
+  useEffect(() => {
+    if (!open) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [open]);
+
   if (!open) return null;
 
   const findApp = (id: string) => apps.find((a) => a.id === id);
   const tier = getDiamondTier(totalEarned);
-  const dailyClaimed = hasClaimedDailyToday(diamondClaims);
+  const dailyClaimed = isSignedIn && hasClaimedDailyToday(diamondClaims);
   const currentRankEntry = leaderboard.find((e) => e.isCurrentUser);
-  const passActive = isStudioPassActive(passExpiresAt);
-  const passDaysLeft = getStudioPassDaysRemaining(passExpiresAt);
+  const passActive = isSignedIn && isStudioPassActive(passExpiresAt);
+  const passDaysLeft = passActive ? getStudioPassDaysRemaining(passExpiresAt) : 0;
   const dailyBonusAmount = getEffectiveDailyBonus(passActive);
+  const resetCountdown = formatDurationRemaining(getNextDailyResetIso(nowMs), nowMs, lang);
 
   return (
     <div
@@ -186,31 +197,52 @@ export function LibraryDrawer({
                     </span>
                   )}
                 </p>
-                <p className="mt-0.5 text-[11px] text-[var(--md-on-surface-variant)] leading-snug">
-                  {t.dailyDiamondsDesc}
+                <p className="mt-0.5 text-[11px] text-[var(--md-on-surface-variant)] leading-snug inline-flex items-center gap-1 tabular-nums">
+                  <Clock className="w-3 h-3 shrink-0" />
+                  <span>
+                    {!isSignedIn
+                      ? t.signInToEarnDiamonds
+                      : dailyClaimed
+                      ? `${t.resetsIn}: ${resetCountdown.label.replace(/^Ends in |^ينتهي خلال /, '')}`
+                      : t.dailyDiamondsDesc}
+                  </span>
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={dailyClaimed || claimingDaily}
-                onClick={() => void onClaimDaily()}
-                className={`shrink-0 min-h-[36px] px-3.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition-all tabular-nums ${
-                  dailyClaimed
-                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 cursor-default'
-                    : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)] active:scale-[0.97]'
-                }`}
-              >
-                {dailyClaimed ? (
-                  <>
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    {t.dailyClaimedToday}
-                  </>
-                ) : (
-                  <>
-                    <Gem className="w-3.5 h-3.5" />+{dailyBonusAmount}
-                  </>
-                )}
-              </button>
+              {!isSignedIn ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onSignIn();
+                  }}
+                  className="shrink-0 min-h-[36px] px-3.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)] active:scale-[0.97]"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  {t.signInGoogle}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={dailyClaimed || claimingDaily}
+                  onClick={() => void onClaimDaily()}
+                  className={`shrink-0 min-h-[36px] px-3.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition-all tabular-nums ${
+                    dailyClaimed
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 cursor-default'
+                      : 'bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)] active:scale-[0.97]'
+                  }`}
+                >
+                  {dailyClaimed ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {t.dailyClaimedToday}
+                    </>
+                  ) : (
+                    <>
+                      <Gem className="w-3.5 h-3.5" />+{dailyBonusAmount}
+                    </>
+                  )}
+                </button>
+              )}
             </div>
 
             <p className="text-xs opacity-85 leading-relaxed">{t.diamondsHint}</p>

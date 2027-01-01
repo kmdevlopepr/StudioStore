@@ -19,7 +19,9 @@ export const LISTING_CATEGORY_IDS = [
 
 export type ListingCategoryId = (typeof LISTING_CATEGORY_IDS)[number];
 
-export type ReleaseAvailability = 'available' | 'not_published';
+export type ReleaseAvailability = 'available' | 'coming_soon' | 'not_published';
+
+export type DownloadNetworkMode = 'ask' | 'wifi_and_data' | 'wifi_only';
 
 export type CountryRuleMode = 'all' | 'allow' | 'deny';
 
@@ -198,6 +200,7 @@ export const FIELD_LIMITS = {
   offerSummaryMax: 240,
   offerDescMax: 1000,
   offerTermsMax: 1000,
+  isoTimestampMax: 48,
 } as const;
 
 export const FIELD_PATTERNS = {
@@ -205,7 +208,7 @@ export const FIELD_PATTERNS = {
   version: /^[0-9a-zA-Z._+-]+$/,
   date: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/,
   sha256: /^$|^[a-fA-F0-9]{64}$/,
-  httpOrEmpty: /^$|^https?:\/\/[^\s]+$|^\.?\/[a-zA-Z0-9_./-]+$/,
+  httpOrEmpty: /^$|^https?:\/\/[^\s]+$|^\.?\/[a-zA-Z0-9_./?&=+%~-]+$/,
   githubOrEmpty: /^$|^https:\/\/github\.com\/[^\s]+$/,
   packageName: /^$|^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/,
   emailId: /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/,
@@ -403,6 +406,7 @@ export interface StoreOfferItem {
   terms: string;
   howToUse: string[];
   endsAtLabel: string;
+  endsAt?: string;
   createdAt: string;
   appId: string;
   eligibleAppIds: string[];
@@ -418,6 +422,22 @@ export interface UserOfferState {
   read: boolean;
   dismissed: boolean;
   updatedAt: string;
+}
+
+export interface PreRegistration {
+  appId: string;
+  appTitle: string;
+  packageName: string;
+  userId: string;
+  createdAt: string;
+  autoTriggeredAt?: string;
+  notified?: boolean;
+}
+
+export interface PendingWifiDownload {
+  appId: string;
+  appTitle: string;
+  addedAt: number;
 }
 
 export interface StoreConfig {
@@ -614,6 +634,7 @@ export interface UserSettings {
   theme: ThemePreference;
   downloadFolderLabel: string;
   askFolderPerDownload: boolean;
+  downloadNetworkMode: DownloadNetworkMode;
   downloadNotifications: boolean;
   updateNotifications: boolean;
   autoUpdateCheck: boolean;
@@ -630,6 +651,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   theme: 'system',
   downloadFolderLabel: 'Downloads/StudioStore',
   askFolderPerDownload: false,
+  downloadNetworkMode: 'ask',
   downloadNotifications: true,
   updateNotifications: true,
   autoUpdateCheck: true,

@@ -5,6 +5,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Download,
   Gem,
   RefreshCw,
@@ -73,7 +74,12 @@ export function AppCard({
       <span className="mt-2.5 text-[12.5px] sm:text-[13px] font-semibold text-[var(--md-on-surface)] leading-[1.28] line-clamp-2 w-full">
         {app.title}
       </span>
-      {reward > 0 ? (
+      {app.releaseAvailability === 'coming_soon' ? (
+        <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-sky-600 dark:text-sky-400 truncate w-full">
+          <Clock className="w-3 h-3 shrink-0" />
+          {t.comingSoon}
+        </span>
+      ) : reward > 0 ? (
         <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300 tabular-nums truncate w-full">
           <Gem className="w-3 h-3 shrink-0" />
           +{reward.toLocaleString()}
@@ -103,8 +109,10 @@ export function AppCarouselBanner({
   installedMap,
   updatesMap,
   unlockedMap,
+  preRegisteredMap,
   installStates,
   onOpenNativeApp,
+  onTogglePreRegister,
 }: {
   apps: StoreApp[];
   onOpen: (app: StoreApp) => void;
@@ -112,8 +120,10 @@ export function AppCarouselBanner({
   installedMap?: Record<string, boolean>;
   updatesMap?: Record<string, boolean>;
   unlockedMap?: Record<string, boolean>;
+  preRegisteredMap?: Record<string, boolean>;
   installStates?: Record<string, PlayInstallState>;
   onOpenNativeApp?: (app: StoreApp) => void;
+  onTogglePreRegister?: (app: StoreApp) => void;
 }) {
   const { isRtl, t } = useLanguage();
   const slides = apps.slice(0, 5);
@@ -357,6 +367,11 @@ export function AppCarouselBanner({
                     hasUpdate={hasUpdate}
                     needsUnlock={needsUnlock}
                     price={price}
+                    comingSoon={app.releaseAvailability === 'coming_soon'}
+                    isPreRegistered={Boolean(preRegisteredMap?.[app.id])}
+                    onPreRegister={
+                      onTogglePreRegister ? () => onTogglePreRegister(app) : undefined
+                    }
                     onAction={() => onQuickDownload(app)}
                     onOpenApp={onOpenNativeApp ? () => onOpenNativeApp(app) : undefined}
                     variant="white"
@@ -434,8 +449,10 @@ export function AppGroupedShelf({
   installedMap,
   updatesMap,
   unlockedMap,
+  preRegisteredMap,
   installStates,
   onOpenNativeApp,
+  onTogglePreRegister,
 }: {
   title: string;
   icon?: LucideIcon;
@@ -447,8 +464,10 @@ export function AppGroupedShelf({
   installedMap?: Record<string, boolean>;
   updatesMap?: Record<string, boolean>;
   unlockedMap?: Record<string, boolean>;
+  preRegisteredMap?: Record<string, boolean>;
   installStates?: Record<string, PlayInstallState>;
   onOpenNativeApp?: (app: StoreApp) => void;
+  onTogglePreRegister?: (app: StoreApp) => void;
 }) {
   const { isRtl, t } = useLanguage();
   if (apps.length === 0) return null;
@@ -554,6 +573,11 @@ export function AppGroupedShelf({
                     hasUpdate={Boolean(updatesMap?.[app.id])}
                     needsUnlock={needsUnlock}
                     price={price}
+                    comingSoon={app.releaseAvailability === 'coming_soon'}
+                    isPreRegistered={Boolean(preRegisteredMap?.[app.id])}
+                    onPreRegister={
+                      onTogglePreRegister ? () => onTogglePreRegister(app) : undefined
+                    }
                     onAction={() => onQuickDownload(app)}
                     onOpenApp={onOpenNativeApp ? () => onOpenNativeApp(app) : undefined}
                     size="sm"
@@ -635,6 +659,9 @@ export function AppChartRow({
   installState,
   onOpenNativeApp,
   unavailableLabel,
+  isComingSoon,
+  isPreRegistered,
+  onPreRegister,
 }: AppCardProps & {
   rank: number;
   isInstalled?: boolean;
@@ -643,6 +670,9 @@ export function AppChartRow({
   installState?: PlayInstallState;
   onOpenNativeApp?: (app: StoreApp) => void;
   unavailableLabel?: string;
+  isComingSoon?: boolean;
+  isPreRegistered?: boolean;
+  onPreRegister?: (app: StoreApp) => void;
 }) {
   const { isRtl, t } = useLanguage();
   const listingCat = getAppListingCategory(app);
@@ -721,7 +751,18 @@ export function AppChartRow({
         </div>
       </div>
 
-      {unavailableLabel ? (
+      {app.releaseAvailability === 'coming_soon' || isComingSoon ? (
+        <PlayDownloadButton
+          comingSoon
+          isPreRegistered={isPreRegistered}
+          onPreRegister={() => {
+            if (onPreRegister) onPreRegister(app);
+            else if (onQuickDownload) onQuickDownload(app);
+            else onOpen(app);
+          }}
+          size="md"
+        />
+      ) : unavailableLabel ? (
         <span className="shrink-0 max-w-[140px] truncate px-3 py-1.5 rounded-full bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] text-[11px] font-semibold">
           {unavailableLabel}
         </span>

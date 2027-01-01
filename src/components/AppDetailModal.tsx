@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
   Bookmark,
   Check,
   ChevronLeft,
@@ -64,6 +65,7 @@ import { evaluateAppAvailability } from '../utils/countryAvailability.ts';
 import { resolveImageUrl } from '../utils/imageUrl.ts';
 import { extractYouTubeVideoId } from '../utils/youtube.ts';
 import { RawYouTubeBackground } from './RawYouTubeBackground.tsx';
+import { DeveloperAppsModal } from './DeveloperAppsModal.tsx';
 import { useLanguage } from '../i18n.tsx';
 
 interface AppDetailModalProps {
@@ -94,6 +96,8 @@ interface AppDetailModalProps {
   onDisableAutoOpen?: () => void;
   canEdit?: boolean;
   onEditApp?: (app: StoreApp) => void;
+  isPreRegistered?: boolean;
+  onTogglePreRegister?: (app: StoreApp) => void;
 }
 
 export function AppDetailModal({
@@ -124,6 +128,8 @@ export function AppDetailModal({
   onDisableAutoOpen,
   canEdit = false,
   onEditApp,
+  isPreRegistered = false,
+  onTogglePreRegister,
 }: AppDetailModalProps) {
   const { t } = useLanguage();
   const [releases, setReleases] = useState<Release[]>([]);
@@ -156,6 +162,7 @@ export function AppDetailModal({
   const [failedShots, setFailedShots] = useState<Record<number, boolean>>({});
   const [heroSlideIdx, setHeroSlideIdx] = useState(0);
   const [failedHeroUrls, setFailedHeroUrls] = useState<Record<string, boolean>>({});
+  const [developerModalOpen, setDeveloperModalOpen] = useState(false);
 
   const loadReviews = (targetApp: StoreApp, isActive?: () => boolean) => {
     if (targetApp.isSamplePreview) {
@@ -350,6 +357,7 @@ export function AppDetailModal({
     !isPassExclusiveLocked && diamondPrice > 0 && !effectivelyUnlocked && !isInstalledOnDevice;
   const availability = evaluateAppAvailability(app, userCountry, {
     notAvailable: t.notAvailable,
+    comingSoon: t.comingSoon,
     notPublishedYet: t.notPublishedYet,
     notAvailableInCountry: t.notAvailableInCountry,
   });
@@ -454,7 +462,7 @@ export function AppDetailModal({
       aria-label={app.title}
     >
       {/* Top Sticky App Bar */}
-      <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-[var(--md-outline-variant)]/25 bg-[var(--md-surface)]/92 px-3 backdrop-blur-md sm:px-6">
+      <header className="sticky top-0 z-20 flex min-h-[calc(env(safe-area-inset-top,0px)+74px)] items-center justify-between gap-3 border-b border-[var(--md-outline-variant)]/25 bg-[var(--md-surface)]/92 px-3 pt-[calc(env(safe-area-inset-top,0px)+14px)] pb-2.5 backdrop-blur-md sm:px-6">
         <button
           type="button"
           onClick={onClose}
@@ -540,7 +548,7 @@ export function AppDetailModal({
             className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0D0F13]/55 via-transparent to-transparent"
           />
 
-          <div className="relative z-10 flex flex-col gap-5 px-5 pb-6 pt-28 sm:flex-row sm:items-end sm:px-7 sm:pb-7 sm:pt-36">
+          <div className="relative z-10 flex flex-col gap-5 px-5 pb-6 pt-20 sm:flex-row sm:items-end sm:px-7 sm:pb-7 sm:pt-28">
             <div className="shrink-0 self-start sm:self-end drop-shadow-2xl">
               <PlayIconProgressRing
                 phase={effectiveInstallState.phase}
@@ -561,9 +569,13 @@ export function AppDetailModal({
               <h1 className="font-display text-2xl font-bold tracking-tight text-white drop-shadow-sm sm:text-3xl">
                 {app.title}
               </h1>
-              <p className="mt-1 text-sm font-semibold text-[#FF8A80]">
+              <button
+                type="button"
+                onClick={() => setDeveloperModalOpen(true)}
+                className="mt-1 text-sm font-semibold text-[#FF8A80] hover:underline text-left transition"
+              >
                 {app.authorName}
-              </p>
+              </button>
               <p className="mt-1.5 text-sm text-white/85">
                 {app.tagline}
               </p>
@@ -643,13 +655,32 @@ export function AppDetailModal({
               {/* Primary Actions */}
               <div className="mt-4 flex flex-wrap items-center gap-2.5">
                 {!availability.available ? (
-                  <button
-                    type="button"
-                    disabled
-                    className="inline-flex h-11 min-w-[170px] cursor-not-allowed items-center justify-center gap-2 rounded-full bg-white/15 backdrop-blur-md px-6 text-sm font-semibold text-white/80"
-                  >
-                    {availability.badge}
-                  </button>
+                  availability.comingSoon ? (
+                    <button
+                      type="button"
+                      onClick={() => onTogglePreRegister?.(app)}
+                      className={`inline-flex h-11 min-w-[175px] items-center justify-center gap-2 rounded-full px-6 text-sm font-semibold shadow-lg transition active:scale-[0.98] ${
+                        isPreRegistered
+                          ? 'bg-emerald-600/90 text-white hover:bg-emerald-600'
+                          : 'bg-sky-600 text-white hover:bg-sky-700'
+                      }`}
+                    >
+                      {isPreRegistered ? (
+                        <Check className="h-4 w-4" strokeWidth={2.5} />
+                      ) : (
+                        <Bell className="h-4 w-4" />
+                      )}
+                      {isPreRegistered ? t.preRegistered : t.preRegister}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled
+                      className="inline-flex h-11 min-w-[170px] cursor-not-allowed items-center justify-center gap-2 rounded-full bg-white/15 backdrop-blur-md px-6 text-sm font-semibold text-white/80"
+                    >
+                      {availability.badge}
+                    </button>
+                  )
                 ) : isInstalling ? (
                   <button
                     type="button"
@@ -774,8 +805,16 @@ export function AppDetailModal({
               </div>
 
               {!availability.available && (
-                <p className="mt-3 max-w-md rounded-2xl border border-amber-300/40 bg-amber-950/60 backdrop-blur-md px-4 py-2.5 text-xs font-medium text-amber-100">
-                  {availability.message}
+                <p
+                  className={`mt-3 max-w-md rounded-2xl border backdrop-blur-md px-4 py-2.5 text-xs font-medium ${
+                    availability.comingSoon
+                      ? 'border-sky-300/40 bg-sky-950/60 text-sky-100'
+                      : 'border-amber-300/40 bg-amber-950/60 text-amber-100'
+                  }`}
+                >
+                  {availability.comingSoon && isPreRegistered
+                    ? `${t.preRegistered} · ${t.preRegisteredAutoHint}`
+                    : availability.message}
                 </p>
               )}
 
@@ -1549,6 +1588,19 @@ export function AppDetailModal({
           </div>
         </div>
       )}
+
+      {/* Developer Portfolio Modal */}
+      <DeveloperAppsModal
+        open={developerModalOpen}
+        developerName={app.authorName}
+        onClose={() => setDeveloperModalOpen(false)}
+        allApps={allApps}
+        onOpenApp={(targetApp) => {
+          onOpenApp?.(targetApp);
+          setDeveloperModalOpen(false);
+        }}
+        currentAppId={app.id}
+      />
     </div>
   );
 }

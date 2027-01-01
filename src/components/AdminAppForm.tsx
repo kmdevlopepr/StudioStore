@@ -55,6 +55,7 @@ import { AppIconTile } from './AppIconTile.tsx';
 import { FileDropzoneButton, FilePickerButton } from './FilePickerButton.tsx';
 import { CategoryIconBadge, PassExclusiveBadge, StudioPassBadge } from './StoreIcons.tsx';
 import { resolveImageUrl } from '../utils/imageUrl.ts';
+import { normalizePromoVideoUrl } from '../utils/youtube.ts';
 import {
   connectGoogleDrive,
   disconnectGoogleDrive,
@@ -128,7 +129,11 @@ export function AdminAppForm({
     initialApp ? getAppListingCategory(initialApp) : 'apps'
   );
   const [releaseAvailability, setReleaseAvailability] = useState<ReleaseAvailability>(
-    initialApp?.releaseAvailability === 'not_published' ? 'not_published' : 'available'
+    initialApp?.releaseAvailability === 'not_published'
+      ? 'not_published'
+      : initialApp?.releaseAvailability === 'coming_soon'
+      ? 'coming_soon'
+      : 'available'
   );
   const [countryMode, setCountryMode] = useState<CountryRuleMode>(
     initialApp?.countryMode === 'allow' || initialApp?.countryMode === 'deny'
@@ -555,7 +560,7 @@ export function AdminAppForm({
           coverUrl,
           coverPreset,
           featuredBgUrl,
-          promoVideoUrl: promoVideoUrl.trim(),
+          promoVideoUrl: normalizePromoVideoUrl(promoVideoUrl),
           featuredGradient,
           featuredOrder,
           sha256,
@@ -614,7 +619,7 @@ export function AdminAppForm({
     coverUrl,
     coverPreset,
     featuredBgUrl,
-    promoVideoUrl: promoVideoUrl.trim(),
+    promoVideoUrl: normalizePromoVideoUrl(promoVideoUrl),
     featuredGradient,
     featuredOrder,
     sha256,
@@ -1205,7 +1210,7 @@ export function AdminAppForm({
                 Mark as not published yet or restrict downloads by country.
               </p>
             </div>
-            <div className="inline-flex p-1 rounded-xl bg-slate-200/70 dark:bg-zinc-800/80 shrink-0">
+            <div className="inline-flex flex-wrap p-1 rounded-xl bg-slate-200/70 dark:bg-zinc-800/80 shrink-0">
               <button
                 type="button"
                 onClick={() => setReleaseAvailability('available')}
@@ -1216,6 +1221,17 @@ export function AdminAppForm({
                 }`}
               >
                 Available now
+              </button>
+              <button
+                type="button"
+                onClick={() => setReleaseAvailability('coming_soon')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                  releaseAvailability === 'coming_soon'
+                    ? 'bg-white dark:bg-[#1B1E23] text-sky-700 dark:text-sky-300 shadow-sm'
+                    : 'text-slate-600 dark:text-zinc-400'
+                }`}
+              >
+                Coming soon
               </button>
               <button
                 type="button"
@@ -1230,6 +1246,14 @@ export function AdminAppForm({
               </button>
             </div>
           </div>
+
+          {releaseAvailability === 'coming_soon' && (
+            <p className="rounded-xl bg-sky-50 dark:bg-sky-950/35 border border-sky-200/80 dark:border-sky-800/60 px-3.5 py-2.5 text-xs text-sky-800 dark:text-sky-200">
+              Users will see this app in <strong>Coming soon</strong> and can tap{' '}
+              <strong>Pre-register</strong>. When you switch it to <strong>Available now</strong>{' '}
+              with an APK link, pre-registered users automatically download and install it.
+            </p>
+          )}
 
           {releaseAvailability === 'not_published' && (
             <p className="rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-800/60 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">

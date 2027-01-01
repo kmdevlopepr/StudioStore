@@ -244,10 +244,11 @@ export async function detectCountryAsync(preferredCountry?: string): Promise<str
   return fallback;
 }
 
-export type AvailabilityReason = 'available' | 'not_published' | 'country_blocked';
+export type AvailabilityReason = 'available' | 'coming_soon' | 'not_published' | 'country_blocked';
 
 export interface AppAvailabilityResult {
   available: boolean;
+  comingSoon?: boolean;
   reason: AvailabilityReason;
   badge: string;
   message: string;
@@ -258,6 +259,7 @@ export interface AppAvailabilityResult {
 /**
  * Evaluate whether an app is available to download/install right now for the given country.
  * Handles:
+ *  - Coming soon -> pre-register CTA (auto-installs on release)
  *  - Not published yet -> "Not available"
  *  - All countries -> available everywhere
  *  - Allowlist ('allow') -> available ONLY in listed countries; otherwise "Not available for your country"
@@ -270,8 +272,14 @@ export function evaluateAppAvailability(
     notAvailable: string;
     notPublishedYet: string;
     notAvailableInCountry: string;
+    comingSoon?: string;
+    comingSoonMessage?: string;
   }
 ): AppAvailabilityResult {
+  const comingSoon = labels?.comingSoon || 'Coming soon';
+  const comingSoonMessage =
+    labels?.comingSoonMessage ||
+    'Coming soon — Pre-register to download and install automatically on release.';
   const notAvailable = labels?.notAvailable || 'Not available';
   const notPublishedYet =
     labels?.notPublishedYet || 'This app has not been published yet.';
@@ -282,6 +290,18 @@ export function evaluateAppAvailability(
   const mode: CountryRuleMode =
     app.countryMode === 'allow' || app.countryMode === 'deny' ? app.countryMode : 'all';
   const list = normalizeCountriesList(app.countries);
+
+  if (app.releaseAvailability === 'coming_soon') {
+    return {
+      available: false,
+      comingSoon: true,
+      reason: 'coming_soon',
+      badge: comingSoon,
+      message: comingSoonMessage,
+      userCountry: country,
+      countryMode: mode,
+    };
+  }
 
   if (app.releaseAvailability === 'not_published') {
     return {

@@ -18,6 +18,7 @@ import {
   Sparkles,
   TrendingUp,
   Trophy,
+  Wifi,
   WifiOff,
   Wrench,
   X,
@@ -32,6 +33,8 @@ import {
   type DiamondClaim,
   type DiamondRankEntry,
   type DownloadRecord,
+  type PendingWifiDownload,
+  type PreRegistration,
   type StaffAccess,
   type StoreApp,
   type StoreConfig,
@@ -57,16 +60,19 @@ import {
   fetchUserDiamonds,
   fetchUserLibrary,
   fetchUserOfferStates,
+  fetchUserPreRegistrations,
   fetchUserStudioPassExpiry,
   getCurrentSessionUser,
   getSessionProvider,
   hasCloudAuthSession,
   markAllOffersRead,
+  markPreRegistrationTriggered,
   purchaseAppWithDiamonds,
   purchaseStudioStorePass,
   readCachedPublicApps,
   readCachedStoreConfig,
   recordUserDownload,
+  setAppPreRegistered,
   setUserOfferState,
   signOutLocalAccount,
   subscribeToLiveCatalog,
@@ -82,17 +88,21 @@ import {
   reloadFirebaseUser,
 } from './firebase.ts';
 import {
-  awardGuestDiamonds,
   buildDiamondClaimId,
   getAppDownloadReward,
   getStudioPassDaysRemaining,
   getTodayDateKey,
   hasClaimedDailyToday,
   isStudioPassActive,
-  loadGuestDiamonds,
   loadPassGoldBadgeEnabled,
   savePassGoldBadgeEnabled,
 } from './utils/diamonds.ts';
+import {
+  addPendingWifiDownload,
+  getDeviceNetworkType,
+  loadPendingWifiQueue,
+  removePendingWifiDownload,
+} from './utils/networkPreference.ts';
 import { isSafeDownloadUrl } from './utils/sqlExport.ts';
 import {
   applyThemeToDocument,
@@ -213,15 +223,16 @@ function StudioStoreApp() {
   const [downloads, setDownloads] = useState<UserDownload[]>([]);
   const [libraryOpen, setLibraryOpen] = useState(false);
 
-  const [diamonds, setDiamonds] = useState<number>(() => loadGuestDiamonds().diamonds);
-  const [totalEarned, setTotalEarned] = useState<number>(() => loadGuestDiamonds().totalEarned);
-  const [downloadsRewarded, setDownloadsRewarded] = useState<number>(
-    () => loadGuestDiamonds().downloadsRewarded
-  );
-  const [diamondClaims, setDiamondClaims] = useState<DiamondClaim[]>(
-    () => loadGuestDiamonds().claims
-  );
+  const [diamonds, setDiamonds] = useState<number>(0);
+  const [totalEarned, setTotalEarned] = useState<number>(0);
+  const [downloadsRewarded, setDownloadsRewarded] = useState<number>(0);
+  const [diamondClaims, setDiamondClaims] = useState<DiamondClaim[]>([]);
   const [diamondPulse, setDiamondPulse] = useState(0);
+  const [preRegistrationsMap, setPreRegistrationsMap] = useState<Record<string, PreRegistration>>({});
+  const [pendingWifiQueue, setPendingWifiQueue] = useState<PendingWifiDownload[]>(() =>
+    loadPendingWifiQueue()
+  );
+  const [cellularPromptApp, setCellularPromptApp] = useState<StoreApp | null>(null);
 
   const [selectedApp, setSelectedApp] = useState<StoreApp | null>(null);
   const [adminEditApp, setAdminEditApp] = useState<StoreApp | null>(null);
@@ -292,7 +303,9 @@ function StudioStoreApp() {
   const handleOpenNativeAppRef = useRef<(app: StoreApp) => void>(() => {});
   const managedDownloadsRef = useRef<DownloadRecord[]>([]);
   managedDownloadsRef.current = managedDownloads;
-  const startManagedDownloadRef = useRef<(app: StoreApp) => Promise<void>>(async () => {});
+  const startManagedDownloadRef = useRef<
+    (app: StoreApp, options?: { forceMobileData?: boolean }) => Promise<void>
+  >(async () => {});
 
   const [detectedCountry, setDetectedCountry] = useState<string>(() =>
     detectCountrySync(loadUserSettings().preferredCountry)
@@ -457,17 +470,27 @@ function StudioStoreApp() {
             setDiamondClaims(rewards.claims);
           })
           .catch((err) => console.warn('Diamonds fetch skipped:', err));
+        fetchUserPreRegistrations(currentUser.uid)
+          .then((list) => {
+            if (gen !== authGenRef.current) return;
+            const next: Record<string, PreRegistration> = {};
+            for (const reg of list) {
+              next[reg.appId] = reg;
+            }
+            setPreRegistrationsMap(next);
+          })
+          .catch(() => {});
       } else {
         setStaffAccess(NO_STAFF_ACCESS);
         setDeveloperProfile(null);
         setActiveSection((prev) => (prev === 'admin' ? 'apps' : prev));
         setBookmarks([]);
         setDownloads([]);
-        const guest = loadGuestDiamonds();
-        setDiamonds(guest.diamonds);
-        setTotalEarned(guest.totalEarned);
-        setDownloadsRewarded(guest.downloadsRewarded);
-        setDiamondClaims(guest.claims);
+        setDiamonds(0);
+        setTotalEarned(0);
+        setDownloadsRewarded(0);
+        setDiamondClaims([]);
+        setPreRegistrationsMap({});
       }
       fetchUserOfferStates(currentUser?.uid ?? null)
         .then((states) => {
@@ -673,6 +696,14 @@ function StudioStoreApp() {
     }
     return next;
   }, [unlockedAppIds, passActive, passApps]);
+
+  const preRegisteredBooleanMap = useMemo(() => {
+    const out: Record<string, boolean> = {};
+    for (const appId of Object.keys(preRegistrationsMap)) {
+      if (preRegistrationsMap[appId]) out[appId] = true;
+    }
+    return out;
+  }, [preRegistrationsMap]);
 
   useEffect(() => {
     if (publicApps.length === 0) {
@@ -964,6 +995,136 @@ function StudioStoreApp() {
     showToast,
   ]);
 
+  // Auto-download & install Coming Soon apps once released as Available with a valid APK link
+  useEffect(() => {
+    if (!authReady || loadingApps || !isOnline || !user || publicApps.length === 0) return;
+
+    const toInstall: StoreApp[] = [];
+    for (const app of publicApps) {
+      const reg = preRegistrationsMap[app.id];
+      if (!reg || reg.autoTriggeredAt) continue;
+      if (app.releaseAvailability === 'coming_soon' || app.releaseAvailability === 'not_published') {
+        continue;
+      }
+      const avail = evaluateAppAvailability(app, userCountry, {
+        notAvailable: t.notAvailable,
+        comingSoon: t.comingSoon,
+        notPublishedYet: t.notPublishedYet,
+        notAvailableInCountry: t.notAvailableInCountry,
+      });
+      if (!avail.available) continue;
+      const safeUrl = normalizeApkDownloadUrl(app.downloadUrl, app.downloadUrl);
+      if (!isSafeDownloadUrl(safeUrl)) continue;
+
+      const pkg = getAppPackageName(app);
+      const realPkg = realPkgByAppId[app.id];
+      const isAlreadyInstalled = Boolean(
+        nativeInstalledMap[pkg] || (realPkg && nativeInstalledMap[realPkg])
+      );
+      const activeState = installStatesRef.current[app.id];
+      const isDownloading =
+        Boolean(activeState && (activeState.phase === 'downloading' || activeState.phase === 'installing')) ||
+        managedDownloadsRef.current.some(
+          (d) => d.appId === app.id && (d.status === 'downloading' || d.status === 'paused')
+        );
+      if (isAlreadyInstalled || isDownloading) {
+        const now = new Date().toISOString();
+        setPreRegistrationsMap((prev) =>
+          prev[app.id] ? { ...prev, [app.id]: { ...prev[app.id], autoTriggeredAt: now, notified: true } } : prev
+        );
+        void markPreRegistrationTriggered(user.uid, app.id);
+        continue;
+      }
+      toInstall.push(app);
+    }
+
+    if (toInstall.length > 0) {
+      const now = new Date().toISOString();
+      setPreRegistrationsMap((prev) => {
+        const next = { ...prev };
+        for (const app of toInstall) {
+          if (next[app.id]) {
+            next[app.id] = { ...next[app.id], autoTriggeredAt: now, notified: true };
+          }
+        }
+        return next;
+      });
+      for (const app of toInstall) {
+        void markPreRegistrationTriggered(user.uid, app.id);
+        const notifTitle = `${app.title} is now available!`;
+        const notifBody = 'Starting your pre-registered download and install automatically.';
+        if (nativeAvailable) {
+          requestNativeNotificationPermission();
+          notifyNativeNewApp(app.id, notifTitle, notifBody);
+        } else {
+          requestWebNotificationPermission();
+          showWebNotification(notifTitle, notifBody, NOTIFICATION_ICON_SRC, `prereg:${app.id}`);
+        }
+        showToast(`${app.title} released — starting pre-registered install…`);
+        void startManagedDownloadRef.current(app);
+      }
+    }
+  }, [
+    authReady,
+    loadingApps,
+    isOnline,
+    user,
+    publicApps,
+    preRegistrationsMap,
+    userCountry,
+    nativeAvailable,
+    nativeInstalledMap,
+    realPkgByAppId,
+    t.notAvailable,
+    t.comingSoon,
+    t.notPublishedYet,
+    t.notAvailableInCountry,
+    showToast,
+  ]);
+
+  // Auto-resume queued "Waiting for Wi-Fi" downloads when Wi-Fi connects
+  useEffect(() => {
+    if (pendingWifiQueue.length === 0 || !isOnline || publicApps.length === 0) return;
+
+    const tryResumeWifi = () => {
+      if (getDeviceNetworkType() !== 'wifi') return;
+      const queued = loadPendingWifiQueue();
+      if (queued.length === 0) return;
+      const matched: StoreApp[] = [];
+      for (const entry of queued) {
+        const found = publicApps.find((a) => a.id === entry.appId);
+        if (found) matched.push(found);
+      }
+      if (matched.length === 0) return;
+
+      for (const entry of queued) {
+        setPendingWifiQueue(removePendingWifiDownload(entry.appId));
+      }
+      for (const app of matched) {
+        showToast(`Wi-Fi connected — downloading ${app.title}…`);
+        void startManagedDownloadRef.current(app, { forceMobileData: true });
+      }
+    };
+
+    tryResumeWifi();
+    window.addEventListener('online', tryResumeWifi);
+    window.addEventListener('visibilitychange', tryResumeWifi);
+    const navConn = (
+      navigator as Navigator & {
+        connection?: { addEventListener?: (ev: string, fn: () => void) => void; removeEventListener?: (ev: string, fn: () => void) => void };
+      }
+    ).connection;
+    navConn?.addEventListener?.('change', tryResumeWifi);
+    const timer = window.setInterval(tryResumeWifi, 8000);
+
+    return () => {
+      window.removeEventListener('online', tryResumeWifi);
+      window.removeEventListener('visibilitychange', tryResumeWifi);
+      navConn?.removeEventListener?.('change', tryResumeWifi);
+      window.clearInterval(timer);
+    };
+  }, [pendingWifiQueue.length, isOnline, publicApps, showToast]);
+
   // Push notifications whenever a new published app is uploaded or becomes available
   useEffect(() => {
     if (!authReady || loadingApps || publicApps.length === 0) return;
@@ -1207,7 +1368,7 @@ function StudioStoreApp() {
     const ver = targetVersion || app.currentVersion;
     const rewardAmount = getAppDownloadReward(app, passActive);
 
-    // Award Diamonds once per unique appId + version (admin-configured amount or default +25)
+    // Award Diamonds once per unique appId + version ONLY when signed in
     if (user && user.emailVerified) {
       const claimPromise = awardDownloadDiamonds(app, ver, user);
       const gen = authGenRef.current;
@@ -1235,16 +1396,6 @@ function StudioStoreApp() {
           showToast(`+${earned.toLocaleString()} ${t.diamonds} · ${app.title}`);
         })
         .catch(() => {});
-    } else {
-      const { state, awarded } = awardGuestDiamonds(app.id, app.title, ver, rewardAmount);
-      if (awarded) {
-        setDiamonds(state.diamonds);
-        setTotalEarned(state.totalEarned);
-        setDownloadsRewarded(state.downloadsRewarded);
-        setDiamondClaims(state.claims);
-        setDiamondPulse((p) => p + 1);
-        showToast(`+${rewardAmount.toLocaleString()} ${t.diamonds} · ${app.title}`);
-      }
     }
 
     if (!app.isSamplePreview) {
@@ -1326,8 +1477,22 @@ function StudioStoreApp() {
 
   const handleClaimOffer = useCallback(
     async (offer: StoreOfferItem) => {
+      if (!user) {
+        showToast(t.signInToClaimOffer);
+        setAuthModalOpen(true);
+        return;
+      }
       try {
         const result = await claimOfferReward(offer, user);
+        if (result.requiresAuth) {
+          showToast(t.signInToClaimOffer);
+          setAuthModalOpen(true);
+          return;
+        }
+        if (result.expired) {
+          showToast(t.offerExpired);
+          return;
+        }
         setOfferStates((prev) => ({
           ...prev,
           [offer.id]: {
@@ -1358,7 +1523,7 @@ function StudioStoreApp() {
         showToast('Could not save this offer right now.');
       }
     },
-    [user, showToast, t.diamonds, t.savedOffer]
+    [user, showToast, t.diamonds, t.savedOffer, t.signInToClaimOffer, t.offerExpired]
   );
 
   const handleCloseOfferPopup = useCallback(() => {
@@ -1372,9 +1537,19 @@ function StudioStoreApp() {
 
   const handleClaimDailyDiamonds = useCallback(async () => {
     if (claimingDaily) return;
+    if (!user) {
+      showToast(t.signInToEarnDiamonds);
+      setAuthModalOpen(true);
+      return;
+    }
     setClaimingDaily(true);
     try {
       const res = await claimDailyDiamonds(user);
+      if (res.requiresAuth) {
+        showToast(t.signInToEarnDiamonds);
+        setAuthModalOpen(true);
+        return;
+      }
       setDiamonds(res.diamonds);
       setTotalEarned(res.totalEarned);
       if (res.awarded) {
@@ -1394,13 +1569,23 @@ function StudioStoreApp() {
     } finally {
       setClaimingDaily(false);
     }
-  }, [claimingDaily, user, showToast, t.diamonds, t.dailyDiamondsTitle, t.dailyClaimedToday]);
+  }, [claimingDaily, user, showToast, t.diamonds, t.dailyDiamondsTitle, t.dailyClaimedToday, t.signInToEarnDiamonds]);
 
   const handleClaimPassMonthlyGift = useCallback(async () => {
     if (claimingPassGift) return;
+    if (!user) {
+      showToast(t.signInToEarnDiamonds);
+      setAuthModalOpen(true);
+      return;
+    }
     setClaimingPassGift(true);
     try {
       const res = await claimStudioPassMonthlyGift(user);
+      if (res.requiresAuth) {
+        showToast(t.signInToEarnDiamonds);
+        setAuthModalOpen(true);
+        return;
+      }
       if (res.notSubscribed) {
         showToast('Activate Studio Store Pass to claim your monthly gift.');
         return;
@@ -1423,10 +1608,15 @@ function StudioStoreApp() {
     } finally {
       setClaimingPassGift(false);
     }
-  }, [claimingPassGift, user, showToast, t.diamonds]);
+  }, [claimingPassGift, user, showToast, t.diamonds, t.signInToEarnDiamonds]);
 
   const handlePurchaseStudioPass = useCallback(async () => {
     if (purchasingPass) return;
+    if (!user) {
+      showToast(t.signInToEarnDiamonds);
+      setAuthModalOpen(true);
+      return;
+    }
     const inAndroidApk = isCapacitorAndroidShell();
     const canPromptBiometric = hasNativeBiometric();
     if (inAndroidApk || canPromptBiometric) {
@@ -1445,6 +1635,11 @@ function StudioStoreApp() {
     try {
       const res = await purchaseStudioStorePass(user);
       if (!res.purchased) {
+        if (res.reason === 'auth_required') {
+          showToast(t.signInToEarnDiamonds);
+          setAuthModalOpen(true);
+          return;
+        }
         showToast(
           `You need ${STUDIO_PASS_DIAMOND_PRICE} Diamonds to activate Studio Store Pass.`
         );
@@ -1453,20 +1648,59 @@ function StudioStoreApp() {
       setDiamonds(res.diamonds);
       setStudioPassExpiresAt(res.expiresAt);
       setDiamondPulse((p) => p + 1);
-      if (user) {
-        fetchUserDiamonds(user.uid)
-          .then((rewards) => setDiamondClaims(rewards.claims))
-          .catch(() => {});
-      } else {
-        setDiamondClaims(loadGuestDiamonds().claims);
-      }
+      fetchUserDiamonds(user.uid)
+        .then((rewards) => setDiamondClaims(rewards.claims))
+        .catch(() => {});
       showToast('Studio Store Pass activated for 30 days!');
     } catch {
       showToast('Could not activate Studio Store Pass right now.');
     } finally {
       setPurchasingPass(false);
     }
-  }, [purchasingPass, user, showToast]);
+  }, [purchasingPass, user, showToast, t.signInToEarnDiamonds]);
+
+  const handleTogglePreRegister = useCallback(
+    async (app: StoreApp) => {
+      if (!user) {
+        showToast(t.signInToEarnDiamonds);
+        setAuthModalOpen(true);
+        return;
+      }
+      const currentlyRegistered = Boolean(preRegistrationsMap[app.id]);
+      try {
+        const res = await setAppPreRegistered(app, user, !currentlyRegistered);
+        if (res.requiresAuth) {
+          showToast(t.signInToEarnDiamonds);
+          setAuthModalOpen(true);
+          return;
+        }
+        setPreRegistrationsMap((prev) => {
+          const next = { ...prev };
+          if (res.registered && res.record) {
+            next[app.id] = res.record;
+          } else {
+            delete next[app.id];
+          }
+          return next;
+        });
+        showToast(
+          res.registered
+            ? `${app.title}: ${t.preRegistered} (${t.preRegisteredAutoHint})`
+            : `Removed pre-registration for ${app.title}.`
+        );
+      } catch {
+        showToast('Could not update pre-registration right now.');
+      }
+    },
+    [
+      user,
+      preRegistrationsMap,
+      showToast,
+      t.signInToEarnDiamonds,
+      t.preRegistered,
+      t.preRegisteredAutoHint,
+    ]
+  );
 
   const handleUpdateSettings = useCallback((patch: Partial<UserSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -1528,14 +1762,22 @@ function StudioStoreApp() {
     return () => window.clearTimeout(timer);
   }, [pendingAutoOpen]);
 
-  const startManagedDownload = async (app: StoreApp) => {
+  const startManagedDownload = async (
+    app: StoreApp,
+    options?: { forceMobileData?: boolean }
+  ) => {
     const availability = evaluateAppAvailability(app, userCountry, {
       notAvailable: t.notAvailable,
+      comingSoon: t.comingSoon,
       notPublishedYet: t.notPublishedYet,
       notAvailableInCountry: t.notAvailableInCountry,
     });
     if (!availability.available) {
-      showToast(availability.message);
+      if (availability.comingSoon) {
+        await handleTogglePreRegister(app);
+      } else {
+        showToast(availability.message);
+      }
       return;
     }
     const pkg = getAppPackageName(app);
@@ -1549,6 +1791,23 @@ function StudioStoreApp() {
       showToast(t.downloadFailed);
       return;
     }
+
+    if (!options?.forceMobileData) {
+      const netKind = getDeviceNetworkType();
+      if (netKind === 'cellular') {
+        if (settings.downloadNetworkMode === 'wifi_only') {
+          setPendingWifiQueue(addPendingWifiDownload(app));
+          showToast(`${app.title}: ${t.waitingForWifi}`);
+          return;
+        }
+        if (settings.downloadNetworkMode !== 'wifi_and_data') {
+          setCellularPromptApp(app);
+          return;
+        }
+      }
+    }
+
+    setPendingWifiQueue(removePendingWifiDownload(app.id));
 
     let targetFolder = settings.downloadFolderLabel || 'Downloads/StudioStore';
     let targetHandle = folderHandleRef.current;
@@ -1849,6 +2108,10 @@ function StudioStoreApp() {
   };
 
   const handleUnlockOrDownload = async (app: StoreApp) => {
+    if (app.releaseAvailability === 'coming_soon') {
+      await handleTogglePreRegister(app);
+      return;
+    }
     const price = Math.max(0, Math.floor(app.diamondPrice || 0));
     const pkg = getAppPackageName(app);
     const realPkg = realPkgByAppId[app.id];
@@ -1867,6 +2130,11 @@ function StudioStoreApp() {
     const canPromptBiometric = hasNativeBiometric();
 
     if (needsDiamondPurchase) {
+      if (!user) {
+        showToast(t.signInToEarnDiamonds);
+        setAuthModalOpen(true);
+        return;
+      }
       // Buying content with Diamonds ALWAYS requires fingerprint/device-credential verification on Android.
       if (inAndroidApk || canPromptBiometric) {
         const bio = await requestNativeBiometric(
@@ -1883,6 +2151,11 @@ function StudioStoreApp() {
 
       const res = await purchaseAppWithDiamonds(app, user);
       if (!res.unlocked) {
+        if (res.reason === 'auth_required') {
+          showToast(t.signInToEarnDiamonds);
+          setAuthModalOpen(true);
+          return;
+        }
         showToast(t.needMoreDiamonds);
         setOfferPopupOpen(true);
         return;
@@ -1891,13 +2164,9 @@ function StudioStoreApp() {
       if (res.reason !== 'already_unlocked') {
         setDiamonds(res.diamonds);
         setDiamondPulse((p) => p + 1);
-        if (user) {
-          fetchUserDiamonds(user.uid)
-            .then((rewards) => setDiamondClaims(rewards.claims))
-            .catch(() => {});
-        } else {
-          setDiamondClaims(loadGuestDiamonds().claims);
-        }
+        fetchUserDiamonds(user.uid)
+          .then((rewards) => setDiamondClaims(rewards.claims))
+          .catch(() => {});
         showToast(`${t.unlockSuccess}`);
       }
       setOfferPopupOpen(false);
@@ -2039,6 +2308,11 @@ function StudioStoreApp() {
   const suggestedForYou = useMemo(() => {
     return [...scopedApps].sort((a, b) => b.downloadCount - a.downloadCount).slice(0, 9);
   }, [scopedApps]);
+
+  const comingSoonApps = useMemo(
+    () => scopedApps.filter((a) => a.releaseAvailability === 'coming_soon'),
+    [scopedApps]
+  );
 
   const handleCheckUpdates = useCallback(async () => {
     setCheckingUpdates(true);
@@ -2359,6 +2633,18 @@ function StudioStoreApp() {
             onUpdateSettings={handleUpdateSettings}
             onSelectApp={(item) => setSelectedApp(item)}
             onDismissHighlight={() => setHighlightedDownloadId(null)}
+            pendingWifiQueue={pendingWifiQueue}
+            onDownloadPendingOnData={(queued) => {
+              const target = publicApps.find((a) => a.id === queued.appId);
+              if (!target) {
+                setPendingWifiQueue(removePendingWifiDownload(queued.appId));
+                return;
+              }
+              void startManagedDownload(target, { forceMobileData: true });
+            }}
+            onCancelPendingWifi={(appId) => {
+              setPendingWifiQueue(removePendingWifiDownload(appId));
+            }}
           />
         ) : activeSection === 'settings' ? (
           <SettingsPage
@@ -2433,6 +2719,8 @@ function StudioStoreApp() {
             apps={publicApps}
             installedMap={nativeInstalledMap}
             userCountry={userCountry}
+            isSignedIn={Boolean(user)}
+            onRequireAuth={() => setAuthModalOpen(true)}
             initialOfferId={selectedOfferId}
             onClearInitialOffer={() => setSelectedOfferId(null)}
             onBack={() => handleSelectSection('apps')}
@@ -2443,6 +2731,8 @@ function StudioStoreApp() {
             onOpenApp={(item) => setSelectedApp(item)}
             onQuickDownload={handleQuickDownload}
             onNavigateSection={handleSelectSection}
+            preRegisteredMap={preRegisteredBooleanMap}
+            onTogglePreRegister={handleTogglePreRegister}
           />
         ) : (
           <div>
@@ -2630,6 +2920,8 @@ function StudioStoreApp() {
                             installedMap={nativeInstalledMap}
                             updatesMap={updatesMap}
                             unlockedMap={effectiveUnlockedMap}
+                            preRegisteredMap={preRegisteredBooleanMap}
+                            onTogglePreRegister={handleTogglePreRegister}
                             installStates={installStates}
                             onOpenNativeApp={handleOpenNativeApp}
                           />
@@ -2645,9 +2937,21 @@ function StudioStoreApp() {
                           installedMap={nativeInstalledMap}
                           updatesMap={updatesMap}
                           unlockedMap={effectiveUnlockedMap}
+                          preRegisteredMap={preRegisteredBooleanMap}
+                          onTogglePreRegister={handleTogglePreRegister}
                           installStates={installStates}
                           onOpenNativeApp={handleOpenNativeApp}
                         />
+                        {comingSoonApps.length > 0 && (
+                          <AppShelf
+                            title={t.comingSoonSectionTitle}
+                            icon={Clock}
+                            tone="secondary"
+                            apps={comingSoonApps}
+                            onOpenApp={(item) => setSelectedApp(item)}
+                            unlockedMap={effectiveUnlockedMap}
+                          />
+                        )}
                         {shelves.map((shelf) => (
                           <AppShelf
                             key={shelf.title}
@@ -2686,6 +2990,8 @@ function StudioStoreApp() {
                                 installedMap={nativeInstalledMap}
                                 updatesMap={updatesMap}
                                 unlockedMap={effectiveUnlockedMap}
+                                preRegisteredMap={preRegisteredBooleanMap}
+                                onTogglePreRegister={handleTogglePreRegister}
                                 installStates={installStates}
                                 onOpenNativeApp={handleOpenNativeApp}
                               />
@@ -2763,9 +3069,21 @@ function StudioStoreApp() {
                                 installedMap={nativeInstalledMap}
                                 updatesMap={updatesMap}
                                 unlockedMap={effectiveUnlockedMap}
+                                preRegisteredMap={preRegisteredBooleanMap}
+                                onTogglePreRegister={handleTogglePreRegister}
                                 installStates={installStates}
                                 onOpenNativeApp={handleOpenNativeApp}
                               />
+                              {comingSoonApps.length > 0 && (
+                                <AppShelf
+                                  title={t.comingSoonSectionTitle}
+                                  icon={Clock}
+                                  tone="secondary"
+                                  apps={comingSoonApps}
+                                  onOpenApp={(item) => setSelectedApp(item)}
+                                  unlockedMap={effectiveUnlockedMap}
+                                />
+                              )}
                               {editorsShelf && (
                                 <AppShelf
                                   title={editorsShelf.title}
@@ -2859,6 +3177,7 @@ function StudioStoreApp() {
                     {sortedCharts.map((app, index) => {
                       const avail = evaluateAppAvailability(app, userCountry, {
                         notAvailable: t.notAvailable,
+                        comingSoon: t.comingSoon,
                         notPublishedYet: t.notPublishedYet,
                         notAvailableInCountry: t.notAvailableInCountry,
                       });
@@ -2876,9 +3195,14 @@ function StudioStoreApp() {
                             isInstalled={Boolean(nativeInstalledMap[getAppPackageName(app)])}
                             hasUpdate={Boolean(updatesMap[app.id])}
                             isUnlocked={Boolean(effectiveUnlockedMap[app.id])}
+                            isComingSoon={avail.comingSoon}
+                            isPreRegistered={Boolean(preRegisteredBooleanMap[app.id])}
+                            onPreRegister={handleTogglePreRegister}
                             installState={installStates[app.id]}
                             onOpenNativeApp={handleOpenNativeApp}
-                            unavailableLabel={avail.available ? undefined : avail.badge}
+                            unavailableLabel={
+                              avail.available || avail.comingSoon ? undefined : avail.badge
+                            }
                           />
                         </div>
                       );
@@ -2891,9 +3215,11 @@ function StudioStoreApp() {
                 apps={publicApps}
                 installedMap={nativeInstalledMap}
                 unlockedMap={effectiveUnlockedMap}
+                preRegisteredMap={preRegisteredBooleanMap}
                 userCountry={userCountry}
                 onOpenApp={(item) => setSelectedApp(item)}
                 onQuickDownload={handleQuickDownload}
+                onTogglePreRegister={handleTogglePreRegister}
               />
             )}
           </div>
@@ -2959,6 +3285,8 @@ function StudioStoreApp() {
           onDisableAutoOpen={handleDisableAutoOpen}
           canEdit={canEditApp(selectedApp)}
           onEditApp={canEditApp(selectedApp) ? handleEditAppFromStore : undefined}
+          isPreRegistered={Boolean(preRegisteredBooleanMap[selectedApp.id])}
+          onTogglePreRegister={handleTogglePreRegister}
         />
       )}
 
@@ -3010,6 +3338,11 @@ function StudioStoreApp() {
           setStudioPassOpen(false);
           setSelectedApp(app);
         }}
+        isSignedIn={Boolean(user)}
+        onRequireAuth={() => {
+          setStudioPassOpen(false);
+          setAuthModalOpen(true);
+        }}
       />
 
       <DiamondsOfferPopupModal
@@ -3024,6 +3357,12 @@ function StudioStoreApp() {
         installedMap={nativeInstalledMap}
         onUnlockOrInstallApp={handleQuickDownload}
         onInspectApp={(app) => setSelectedApp(app)}
+        isSignedIn={Boolean(user)}
+        onRequireAuth={() => {
+          setOfferPopupOpen(false);
+          setAuthModalOpen(true);
+        }}
+        passActive={passActive}
       />
 
       <StoreVersionModal
@@ -3040,6 +3379,70 @@ function StudioStoreApp() {
       />
 
       <FirstRunPermissionsModal />
+
+      {cellularPromptApp && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.mobileDataPromptTitle}
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
+          onClick={() => setCellularPromptApp(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-[28px] bg-[var(--md-surface)] p-6 shadow-2xl ring-1 ring-[var(--md-outline-variant)]/40 space-y-4"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                <Wifi className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="font-display text-base font-bold text-[var(--md-on-surface)]">
+                  {t.mobileDataPromptTitle}
+                </h3>
+                <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
+                  {cellularPromptApp.title} · {cellularPromptApp.fileSize}
+                </p>
+              </div>
+            </div>
+            <p className="text-sm text-[var(--md-on-surface-variant)] leading-relaxed">
+              {t.mobileDataPromptBody}
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = cellularPromptApp;
+                  setCellularPromptApp(null);
+                  void startManagedDownload(target, { forceMobileData: true });
+                }}
+                className="flex-1 min-h-[44px] px-4 rounded-full bg-[var(--md-primary)] hover:bg-[var(--md-primary-hover)] text-[var(--md-on-primary)] text-xs font-bold transition"
+              >
+                {t.downloadNowMobileData}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = cellularPromptApp;
+                  setPendingWifiQueue(addPendingWifiDownload(target));
+                  setCellularPromptApp(null);
+                  showToast(`${target.title}: ${t.waitingForWifi}`);
+                }}
+                className="flex-1 min-h-[44px] px-4 rounded-full bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] text-xs font-bold hover:brightness-95 transition"
+              >
+                {t.waitForWifi}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCellularPromptApp(null)}
+              className="w-full min-h-[38px] rounded-full text-xs font-semibold text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] transition"
+            >
+              {t.cancel}
+            </button>
+          </div>
+        </div>
+      )}
 
       {pendingAutoOpen && (!selectedApp || selectedApp.id !== pendingAutoOpen.app.id) && (
         <div

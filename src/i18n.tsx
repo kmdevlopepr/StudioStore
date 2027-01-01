@@ -186,6 +186,26 @@ interface Translations {
   earnDiamonds: string;
   bonusRewardLabel: string;
   rewardClaimed: string;
+  signInToEarnDiamonds: string;
+  signInToClaimOffer: string;
+  offerExpired: string;
+  resetsIn: string;
+  comingSoon: string;
+  preRegister: string;
+  preRegistered: string;
+  preRegisteredAutoHint: string;
+  comingSoonSectionTitle: string;
+  downloadNetworkTitle: string;
+  networkAsk: string;
+  networkWifiAndData: string;
+  networkWifiOnly: string;
+  mobileDataPromptTitle: string;
+  mobileDataPromptBody: string;
+  downloadNowMobileData: string;
+  waitForWifi: string;
+  waitingForWifi: string;
+  setComingSoon: string;
+  setAvailable: string;
 }
 
 const EN: Translations = {
@@ -365,6 +385,27 @@ const EN: Translations = {
   earnDiamonds: 'Earn',
   bonusRewardLabel: 'Download & earn',
   rewardClaimed: 'Claimed',
+  signInToEarnDiamonds: 'Sign in to earn Diamonds',
+  signInToClaimOffer: 'Sign in to claim offers & Diamonds',
+  offerExpired: 'Offer expired',
+  resetsIn: 'Resets in',
+  comingSoon: 'Coming soon',
+  preRegister: 'Pre-register',
+  preRegistered: 'Pre-registered',
+  preRegisteredAutoHint: 'Will auto-install when released',
+  comingSoonSectionTitle: 'Coming soon',
+  downloadNetworkTitle: 'Download network',
+  networkAsk: 'Ask when on mobile data',
+  networkWifiAndData: 'Over any network (Wi-Fi & data)',
+  networkWifiOnly: 'Over Wi-Fi only',
+  mobileDataPromptTitle: 'Download over mobile data?',
+  mobileDataPromptBody:
+    'You are currently on mobile data. Choose whether to download this app now or wait until Wi-Fi connects.',
+  downloadNowMobileData: 'Download now (Mobile data)',
+  waitForWifi: 'Wait for Wi-Fi',
+  waitingForWifi: 'Waiting for Wi-Fi',
+  setComingSoon: 'Coming Soon',
+  setAvailable: 'Set Available',
 };
 
 const AR: Translations = {
@@ -544,6 +585,27 @@ const AR: Translations = {
   earnDiamonds: 'اكسب',
   bonusRewardLabel: 'حمّل واكسب',
   rewardClaimed: 'تم الاستلام',
+  signInToEarnDiamonds: 'سجّل الدخول لكسب الألماس',
+  signInToClaimOffer: 'سجّل الدخول للمطالبة بالعروض والألماس',
+  offerExpired: 'انتهى العرض',
+  resetsIn: 'يتجدد خلال',
+  comingSoon: 'قريبًا',
+  preRegister: 'تسجيل مسبق',
+  preRegistered: 'مسجّل مسبقًا',
+  preRegisteredAutoHint: 'سيُنزّل ويثبّت تلقائيًا عند الإصدار',
+  comingSoonSectionTitle: 'قريبًا',
+  downloadNetworkTitle: 'شبكة التنزيل',
+  networkAsk: 'اسألني عند استخدام بيانات الهاتف',
+  networkWifiAndData: 'Wi-Fi وبيانات الهاتف',
+  networkWifiOnly: 'عبر Wi-Fi فقط',
+  mobileDataPromptTitle: 'التنزيل عبر بيانات الهاتف؟',
+  mobileDataPromptBody:
+    'أنت تستخدم بيانات الهاتف حاليًا. يمكنك التنزيل الآن أو الانتظار حتى يتصل الجهاز بشبكة Wi-Fi.',
+  downloadNowMobileData: 'تنزيل الآن (بيانات الهاتف)',
+  waitForWifi: 'الانتظار لشبكة Wi-Fi',
+  waitingForWifi: 'في انتظار Wi-Fi',
+  setComingSoon: 'قريبًا',
+  setAvailable: 'إتاحة الآن',
 };
 
 interface LanguageContextValue {

@@ -45,12 +45,17 @@ export function getTodayDateKey(): string {
 }
 
 export function buildDailyClaimId(dateKey = getTodayDateKey()): string {
-  return buildDiamondClaimId('daily-bonus', dateKey);
+  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(dateKey.trim())
+    ? dateKey.trim()
+    : getTodayDateKey();
+  return `daily_${safeDate}`;
 }
 
 export function hasClaimedDailyToday(claims: DiamondClaim[]): boolean {
-  const todayId = buildDailyClaimId();
-  return claims.some((c) => c.id === todayId);
+  const dateKey = getTodayDateKey();
+  const todayId = buildDailyClaimId(dateKey);
+  const legacyId = buildDiamondClaimId('daily-bonus', dateKey);
+  return claims.some((c) => c.id === todayId || c.id === legacyId);
 }
 
 export function getCurrentMonthKey(): string {
@@ -61,12 +66,17 @@ export function getCurrentMonthKey(): string {
 }
 
 export function buildPassMonthlyGiftClaimId(monthKey = getCurrentMonthKey()): string {
-  return buildDiamondClaimId('pass-monthly-gift', monthKey);
+  const safeMonth = /^\d{4}-\d{2}$/.test(monthKey.trim())
+    ? monthKey.trim()
+    : getCurrentMonthKey();
+  return `pass_gift_${safeMonth}`;
 }
 
 export function hasClaimedPassGiftThisMonth(claims: DiamondClaim[]): boolean {
-  const giftId = buildPassMonthlyGiftClaimId();
-  return claims.some((c) => c.id === giftId);
+  const monthKey = getCurrentMonthKey();
+  const giftId = buildPassMonthlyGiftClaimId(monthKey);
+  const legacyId = buildDiamondClaimId('pass-monthly-gift', monthKey);
+  return claims.some((c) => c.id === giftId || c.id === legacyId);
 }
 
 export function buildDiamondClaimId(appId: string, version: string): string {

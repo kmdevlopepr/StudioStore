@@ -238,7 +238,7 @@
         },
         "releaseAvailability": {
           "type": "string",
-          "enum": ["available", "not_published"]
+          "enum": ["available", "coming_soon", "not_published"]
         },
         "countryMode": {
           "type": "string",
@@ -309,6 +309,10 @@
         "featuredBgUrl": {
           "type": "string",
           "maxLength": 140000
+        },
+        "promoVideoUrl": {
+          "type": "string",
+          "maxLength": 500
         },
         "featuredGradient": {
           "type": "string",
@@ -873,6 +877,103 @@
         }
       },
       "required": ["userId", "expiresAt", "updatedAt"]
+    },
+    "UnlockedApp": {
+      "title": "UnlockedApp",
+      "description": "Per-user Diamond app unlock persisted across reinstalls.",
+      "type": "object",
+      "properties": {
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "diamondPrice": {
+          "type": "integer"
+        },
+        "unlockedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["appId", "userId", "diamondPrice", "unlockedAt"]
+    },
+    "UserOfferState": {
+      "title": "UserOfferState",
+      "description": "Per-user offer saved/read/dismissed state persisted in cloud storage.",
+      "type": "object",
+      "properties": {
+        "offerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "saved": {
+          "type": "boolean"
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "dismissed": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["offerId", "userId", "saved", "read", "dismissed", "updatedAt"]
+    },
+    "PreRegistration": {
+      "title": "PreRegistration",
+      "description": "Per-user Coming Soon pre-registration record for automatic download on release.",
+      "type": "object",
+      "properties": {
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "appTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "packageName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "autoTriggeredAt": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "notified": {
+          "type": "boolean"
+        }
+      },
+      "required": ["appId", "appTitle", "packageName", "userId", "createdAt"]
     }
   },
   "firestore": {
@@ -934,7 +1035,19 @@
     },
     "/users/{userId}/diamondClaims/{claimId}": {
       "schema": { "$ref": "#/entities/DiamondClaim" },
-      "description": "Per-user immutable diamond reward claim ledger preventing double claims."
+      "description": "Per-user immutable diamond reward and spend ledger."
+    },
+    "/users/{userId}/unlockedApps/{appId}": {
+      "schema": { "$ref": "#/entities/UnlockedApp" },
+      "description": "Per-user unlocked apps purchased with Diamonds."
+    },
+    "/users/{userId}/offerStates/{offerId}": {
+      "schema": { "$ref": "#/entities/UserOfferState" },
+      "description": "Per-user offer saved/read/dismissed flags synced to cloud."
+    },
+    "/users/{userId}/preRegistrations/{appId}": {
+      "schema": { "$ref": "#/entities/PreRegistration" },
+      "description": "Per-user Coming Soon pre-registration records."
     }
   }
 }

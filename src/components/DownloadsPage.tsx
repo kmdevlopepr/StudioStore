@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Clock,
   Download,
   ExternalLink,
   Folder,
@@ -11,9 +12,10 @@ import {
   Play,
   RotateCcw,
   Trash2,
+  Wifi,
   X,
 } from 'lucide-react';
-import type { DownloadRecord, StoreApp, UserSettings } from '../types.ts';
+import type { DownloadRecord, PendingWifiDownload, StoreApp, UserSettings } from '../types.ts';
 import { formatBytes, isSafeDownloadUrl } from '../utils/sqlExport.ts';
 import {
   formatEta,
@@ -41,6 +43,9 @@ interface DownloadsPageProps {
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onSelectApp: (app: StoreApp) => void;
   onDismissHighlight: () => void;
+  pendingWifiQueue?: PendingWifiDownload[];
+  onDownloadPendingOnData?: (item: PendingWifiDownload) => void;
+  onCancelPendingWifi?: (appId: string) => void;
 }
 
 const PRESET_DESTINATIONS = [
@@ -66,6 +71,9 @@ export function DownloadsPage({
   onUpdateSettings,
   onSelectApp,
   onDismissHighlight,
+  pendingWifiQueue = [],
+  onDownloadPendingOnData,
+  onCancelPendingWifi,
 }: DownloadsPageProps) {
   const { t } = useLanguage();
   const [confirmDelete, setConfirmDelete] = useState<DownloadRecord | null>(null);
@@ -259,6 +267,75 @@ export function DownloadsPage({
           )}
         </div>
       </div>
+
+      {/* Waiting for Wi-Fi Queue */}
+      {pendingWifiQueue.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center gap-2 px-1">
+            <Wifi className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              {t.waitingForWifi}
+            </h2>
+            <span className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300 tabular-nums">
+              {pendingWifiQueue.length}
+            </span>
+          </div>
+
+          <div className="space-y-2.5">
+            {pendingWifiQueue.map((queued) => {
+              const matchedApp = apps.find((a) => a.id === queued.appId);
+              return (
+                <div
+                  key={queued.appId}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[22px] bg-[#F5F1F1] p-4 dark:bg-[#1B1D23]"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <AppIconTile
+                      title={matchedApp?.title || queued.appTitle}
+                      category={matchedApp?.category || 'apps'}
+                      coverUrl={matchedApp?.coverUrl || ''}
+                      coverPreset={matchedApp?.coverPreset || ''}
+                      sizeClass="w-12 h-12"
+                    />
+                    <div className="min-w-0">
+                      <h3 className="truncate text-sm font-bold text-slate-900 dark:text-white">
+                        {matchedApp?.title || queued.appTitle}
+                      </h3>
+                      <p className="mt-0.5 flex items-center gap-1.5 text-xs text-sky-700 dark:text-sky-300 font-medium">
+                        <Clock className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {t.waitingForWifi}
+                          {matchedApp?.fileSize ? ` · ${matchedApp.fileSize}` : ''}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {onDownloadPendingOnData && (
+                      <button
+                        type="button"
+                        onClick={() => onDownloadPendingOnData(queued)}
+                        className="h-9 rounded-full bg-[#D91E18] px-4 text-xs font-semibold text-white hover:bg-[#B81D18] transition"
+                      >
+                        {t.downloadNowMobileData}
+                      </button>
+                    )}
+                    {onCancelPendingWifi && (
+                      <button
+                        type="button"
+                        onClick={() => onCancelPendingWifi(queued.appId)}
+                        className="h-9 rounded-full border border-slate-300 px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-200/60 dark:border-white/15 dark:text-slate-200 dark:hover:bg-white/10 transition"
+                      >
+                        {t.cancel}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Active Downloads */}
       {activeItems.length > 0 && (
@@ -544,7 +621,8 @@ export function DownloadsPage({
         </section>
       ) : (
         activeItems.length === 0 &&
-        failedItems.length === 0 && (
+        failedItems.length === 0 &&
+        pendingWifiQueue.length === 0 && (
           <div className="flex flex-col items-center justify-center rounded-[24px] bg-[#F5F1F1] px-6 py-16 text-center dark:bg-[#1B1D23]">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FCE8E6] text-[#B81D18] dark:bg-[#D91E18]/20 dark:text-[#FF8A80]">
               <Download className="h-7 w-7" />

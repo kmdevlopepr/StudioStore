@@ -48,6 +48,7 @@ import {
   hasCloudAuthSession,
   publishNewRelease,
   saveApp,
+  setAppReleaseAvailability,
   submitDeveloperProfile,
 } from '../services/storeService.ts';
 import { getReadableErrorMessage } from '../utils/errors.ts';
@@ -868,6 +869,12 @@ export function DeveloperPortal({
                           >
                             {APP_STATUS_LABELS[app.status]}
                           </span>
+                          {app.releaseAvailability === 'coming_soon' && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 text-[10.5px] font-semibold text-sky-800 dark:bg-sky-950/50 dark:text-sky-300">
+                              <Clock className="h-3 w-3" />
+                              Coming soon
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
                           {CATEGORY_LABELS[app.category]} · v{app.currentVersion} ·{' '}
@@ -881,6 +888,41 @@ export function DeveloperPortal({
                       </div>
                     </div>
                     <div className="flex flex-wrap shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const next =
+                              app.releaseAvailability === 'coming_soon'
+                                ? 'available'
+                                : 'coming_soon';
+                            await setAppReleaseAvailability(app.id, next);
+                            await loadWorkspace();
+                            await onRefreshStore();
+                            onNotify(
+                              next === 'coming_soon'
+                                ? `${app.title} marked as Coming Soon (Pre-register enabled).`
+                                : `${app.title} set to Available now.`,
+                              'success'
+                            );
+                          } catch (err) {
+                            onNotify(
+                              getReadableErrorMessage(err, 'Could not update Coming Soon state.'),
+                              'error'
+                            );
+                          }
+                        }}
+                        className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
+                          app.releaseAvailability === 'coming_soon'
+                            ? 'bg-sky-600 text-white hover:bg-sky-700'
+                            : 'bg-white text-slate-800 hover:bg-slate-100 dark:bg-white/10 dark:text-white'
+                        }`}
+                      >
+                        <Clock className="h-3.5 w-3.5" />
+                        {app.releaseAvailability === 'coming_soon'
+                          ? 'Set available'
+                          : 'Coming soon'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => {

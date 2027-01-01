@@ -50,6 +50,11 @@ import {
 import { DEFAULT_OFFER_BANNER } from '../data/showcaseOffers.ts';
 import { compressUploadedFeaturedBackground } from '../utils/apkValidator.ts';
 import { getImageFileAccept } from '../utils/mobileFilePicker.ts';
+import {
+  computeEndsAtPreset,
+  formatOfferEndsLabel,
+  toDatetimeLocalValue,
+} from '../utils/offerCountdown.ts';
 import { AppIconTile } from './AppIconTile.tsx';
 import { FilePickerButton } from './FilePickerButton.tsx';
 import { TrendingItemPreview } from './TrendingSection.tsx';
@@ -757,6 +762,67 @@ export function StorefrontCustomizerTab({
                       className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
                     />
                   </div>
+                  <div className="space-y-1.5 sm:col-span-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+                        Expiration deadline (countdown &amp; auto-lock)
+                      </label>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {[
+                          { label: '24h', hours: 24 },
+                          { label: '3d', hours: 72 },
+                          { label: '7d', hours: 168 },
+                          { label: '30d', hours: 720 },
+                        ].map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => {
+                              const iso = computeEndsAtPreset(preset.hours);
+                              updateOfferItem(offer.id, {
+                                endsAt: iso,
+                                endsAtLabel: formatOfferEndsLabel(iso),
+                              });
+                            }}
+                            className="rounded-md bg-slate-200/80 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-300 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                          >
+                            +{preset.label}
+                          </button>
+                        ))}
+                        {offer.endsAt && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateOfferItem(offer.id, { endsAt: '', endsAtLabel: '' })
+                            }
+                            className="rounded-md bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-200 dark:bg-rose-950/50 dark:text-rose-300"
+                          >
+                            No expiry
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <input
+                      type="datetime-local"
+                      value={toDatetimeLocalValue(offer.endsAt)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) {
+                          updateOfferItem(offer.id, { endsAt: '' });
+                          return;
+                        }
+                        const d = new Date(val);
+                        if (!Number.isNaN(d.getTime())) {
+                          const iso = d.toISOString();
+                          updateOfferItem(offer.id, {
+                            endsAt: iso,
+                            endsAtLabel: formatOfferEndsLabel(iso),
+                          });
+                        }
+                      }}
+                      className="h-10 w-full sm:max-w-xs rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-zinc-700 dark:bg-[#15181F] dark:text-white"
+                    />
+                  </div>
                   <div className="space-y-1 sm:col-span-3">
                     <label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
                       Feed summary
@@ -1326,6 +1392,66 @@ export function AdminOffersAlertsTab({
                       onChange={(e) => updateOffer(offer.id, { endsAtLabel: e.target.value })}
                       placeholder="e.g. Ends on 1/10/27"
                       className="h-10 w-full rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#0F1115] px-3 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5 sm:col-span-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400">
+                        Expiration Deadline (Live Countdown &amp; Auto-Lock)
+                      </label>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {[
+                          { label: '24h', hours: 24 },
+                          { label: '3d', hours: 72 },
+                          { label: '7d', hours: 168 },
+                          { label: '30d', hours: 720 },
+                        ].map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => {
+                              const iso = computeEndsAtPreset(preset.hours);
+                              updateOffer(offer.id, {
+                                endsAt: iso,
+                                endsAtLabel: formatOfferEndsLabel(iso),
+                              });
+                            }}
+                            className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                          >
+                            +{preset.label}
+                          </button>
+                        ))}
+                        {offer.endsAt && (
+                          <button
+                            type="button"
+                            onClick={() => updateOffer(offer.id, { endsAt: '', endsAtLabel: '' })}
+                            className="rounded-lg bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 dark:bg-rose-950/40 dark:text-rose-300"
+                          >
+                            No expiry
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <input
+                      type="datetime-local"
+                      value={toDatetimeLocalValue(offer.endsAt)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) {
+                          updateOffer(offer.id, { endsAt: '' });
+                          return;
+                        }
+                        const d = new Date(val);
+                        if (!Number.isNaN(d.getTime())) {
+                          const iso = d.toISOString();
+                          updateOffer(offer.id, {
+                            endsAt: iso,
+                            endsAtLabel: formatOfferEndsLabel(iso),
+                          });
+                        }
+                      }}
+                      className="h-10 w-full sm:max-w-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#0F1115] px-3 text-xs text-slate-900 dark:text-white"
                     />
                   </div>
 

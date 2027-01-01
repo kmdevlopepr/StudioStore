@@ -15,18 +15,22 @@ interface CategoriesViewProps {
   apps: StoreApp[];
   installedMap: Record<string, boolean>;
   unlockedMap?: Record<string, boolean>;
+  preRegisteredMap?: Record<string, boolean>;
   userCountry: string;
   onOpenApp: (app: StoreApp) => void;
   onQuickDownload: (app: StoreApp) => void;
+  onTogglePreRegister?: (app: StoreApp) => void;
 }
 
 export function CategoriesView({
   apps,
   installedMap,
   unlockedMap,
+  preRegisteredMap,
   userCountry,
   onOpenApp,
   onQuickDownload,
+  onTogglePreRegister,
 }: CategoriesViewProps) {
   const { lang, t } = useLanguage();
   const [selectedCategory, setSelectedCategory] = useState<ListingCategoryId | null>(null);
@@ -109,6 +113,7 @@ export function CategoriesView({
             {list.map((app, idx) => {
               const avail = evaluateAppAvailability(app, userCountry, {
                 notAvailable: t.notAvailable,
+                comingSoon: t.comingSoon,
                 notPublishedYet: t.notPublishedYet,
                 notAvailableInCountry: t.notAvailableInCountry,
               });
@@ -121,7 +126,10 @@ export function CategoriesView({
                   onQuickDownload={onQuickDownload}
                   isInstalled={Boolean(installedMap[getAppPackageName(app)])}
                   isUnlocked={Boolean(unlockedMap?.[app.id])}
-                  unavailableLabel={avail.available ? undefined : avail.badge}
+                  isComingSoon={avail.comingSoon}
+                  isPreRegistered={Boolean(preRegisteredMap?.[app.id])}
+                  onPreRegister={onTogglePreRegister}
+                  unavailableLabel={avail.available || avail.comingSoon ? undefined : avail.badge}
                 />
               );
             })}

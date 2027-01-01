@@ -418,6 +418,17 @@ CREATE TABLE IF NOT EXISTS user_unlocked_apps (
   PRIMARY KEY (user_id, app_id)
 );
 
+CREATE TABLE IF NOT EXISTS pre_registrations (
+  user_id           TEXT NOT NULL,
+  app_id            TEXT NOT NULL,
+  app_title         TEXT NOT NULL,
+  package_name      TEXT NOT NULL DEFAULT '',
+  created_at        TEXT NOT NULL DEFAULT '',
+  auto_triggered_at TEXT NOT NULL DEFAULT '',
+  notified          INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, app_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_apps_category ON apps(category);
 CREATE INDEX IF NOT EXISTS idx_apps_status ON apps(status);
 CREATE INDEX IF NOT EXISTS idx_apps_owner ON apps(owner_id);
@@ -429,6 +440,7 @@ CREATE INDEX IF NOT EXISTS idx_bookmarks_user ON user_bookmarks(user_id);
 CREATE INDEX IF NOT EXISTS idx_claims_user ON diamond_claims(user_id);
 CREATE INDEX IF NOT EXISTS idx_offer_states_user ON user_offer_states(user_id);
 CREATE INDEX IF NOT EXISTS idx_unlocked_user ON user_unlocked_apps(user_id);
+CREATE INDEX IF NOT EXISTS idx_prereg_user ON pre_registrations(user_id);
 `;
 
 function ensureColumn(db: Database, table: string, column: string, definition: string): void {
@@ -466,6 +478,18 @@ function ensureSchema(db: Database): void {
       user_id    TEXT PRIMARY KEY,
       expires_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
+    )
+  `);
+  db.run(`
+    CREATE TABLE IF NOT EXISTS pre_registrations (
+      user_id           TEXT NOT NULL,
+      app_id            TEXT NOT NULL,
+      app_title         TEXT NOT NULL,
+      package_name      TEXT NOT NULL DEFAULT '',
+      created_at        TEXT NOT NULL DEFAULT '',
+      auto_triggered_at TEXT NOT NULL DEFAULT '',
+      notified          INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, app_id)
     )
   `);
   ensureColumn(db, 'store_config', 'trending_items_json', "TEXT NOT NULL DEFAULT '[]'");

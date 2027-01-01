@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Check, Download, Gem, Loader2, RefreshCw } from 'lucide-react';
+import { Bell, Check, Download, Gem, Loader2, RefreshCw } from 'lucide-react';
 import { useLanguage } from '../i18n.tsx';
 
 export type PlayInstallPhase = 'idle' | 'downloading' | 'installing' | 'installed' | 'failed';
@@ -211,7 +211,10 @@ export interface PlayDownloadButtonProps {
   price?: number;
   reward?: number;
   isClaimed?: boolean;
+  comingSoon?: boolean;
+  isPreRegistered?: boolean;
   onAction?: () => void;
+  onPreRegister?: () => void;
   onOpenApp?: () => void;
   onCancel?: () => void;
   size?: 'sm' | 'md' | 'lg';
@@ -238,7 +241,10 @@ export function PlayDownloadButton({
   price = 0,
   reward = 0,
   isClaimed = false,
+  comingSoon = false,
+  isPreRegistered = false,
   onAction,
+  onPreRegister,
   onOpenApp,
   onCancel,
   size = 'md',
@@ -329,7 +335,34 @@ export function PlayDownloadButton({
     );
   }
 
-  // 3. Installed state: button turns OFF (disabled/subdued) until uninstalled or deleted by user
+  // 3. Coming soon Pre-register CTA
+  if (comingSoon) {
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          (onPreRegister ?? onAction)?.();
+        }}
+        className={`shrink-0 rounded-full font-semibold inline-flex items-center justify-center gap-1.5 transition active:scale-[0.97] shadow-sm ${
+          isPreRegistered
+            ? 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 hover:bg-emerald-600/20'
+            : variant === 'white'
+            ? 'bg-white text-[#141519] hover:bg-white/90'
+            : 'bg-sky-600 hover:bg-sky-700 text-white'
+        } ${sizeClasses} ${className}`}
+      >
+        {isPreRegistered ? (
+          <Check className={`${iconClass} shrink-0`} strokeWidth={2.5} />
+        ) : (
+          <Bell className={`${iconClass} shrink-0`} strokeWidth={2.2} />
+        )}
+        <span>{isPreRegistered ? t.preRegistered : t.preRegister}</span>
+      </button>
+    );
+  }
+
+  // 4. Installed state: button turns OFF (disabled/subdued) until uninstalled or deleted by user
   if (isInstalled && !hasUpdate) {
     const text = installedLabel || t.installedBadge || 'Installed';
     return (

@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -18,11 +19,13 @@ import {
   type DocumentData,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase.ts';
+import { normalizePromoVideoUrl } from '../utils/youtube.ts';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   FIELD_LIMITS,
   FIELD_PATTERNS,
   LISTING_CATEGORY_IDS,
+  STUDIO_PASS_DURATION_DAYS,
   type AdminEmailRecord,
   type AppCategory,
   type AppDailyStat,
@@ -32,10 +35,13 @@ import {
   type CountryRuleMode,
   type DeveloperProfile,
   type DeveloperStatus,
+  type DiamondClaim,
+  type DiamondSummary,
   type ListingCategoryId,
   type OfferBadgeKind,
   type OfferItemKind,
   type Platform,
+  type PreRegistration,
   type Release,
   type ReleaseAvailability,
   type ReportReason,
@@ -46,6 +52,7 @@ import {
   type StoreOfferItem,
   type TrendingItem,
   type UserBookmark,
+  type UserOfferState,
 } from '../types.ts';
 
 function toIsoString(val: unknown): string {
@@ -125,6 +132,8 @@ function docToStoreApp(data: DocumentData, docId: string): StoreApp {
     releaseAvailability:
       data.releaseAvailability === 'not_published'
         ? 'not_published'
+        : data.releaseAvailability === 'coming_soon'
+        ? 'coming_soon'
         : ('available' as ReleaseAvailability),
     countryMode:
       data.countryMode === 'allow' || data.countryMode === 'deny'
@@ -478,7 +487,8 @@ export async function saveCloudStoreConfig(config: StoreConfig): Promise<void> {
             .slice(0, 6)
         : [],
       endsAtLabel: String(offer.endsAtLabel || '').slice(0, 60),
-      createdAt: String(offer.createdAt || new Date().toISOString()).slice(0, 48),
+      endsAt: String(offer.endsAt || '').slice(0, FIELD_LIMITS.isoTimestampMax),
+      createdAt: String(offer.createdAt || new Date().toISOString()).slice(0, FIELD_LIMITS.isoTimestampMax),
       appId: String(offer.appId || '').slice(0, 80),
       eligibleAppIds: Array.isArray(offer.eligibleAppIds)
         ? offer.eligibleAppIds
@@ -646,16 +656,18 @@ function findAppRuleViolations(
     if (typeof v !== 'string') return false;
     if (
       v.length <= 500 &&
-      (v === '' || /^https?:\/\/\S+$/.test(v) || /^\.?\/[a-zA-Z0-9_./-]+$/.test(v))
+      (v === '' || /^https?:\/\/\S+$/.test(v) || /^\.?\/[a-zA-Z0-9_./?&=+%~-]+$/.test(v))
     ) {
       return true;
     }
     return (
       v.length >= 24 &&
-      v.length <= 140000 &&
+      v.length <= 200000 &&
       (v.startsWith('data:image/png;base64,') ||
         v.startsWith('data:image/jpeg;base64,') ||
-        v.startsWith('data:image/webp;base64,'))
+        v.startsWith('data:image/webp;base64,') ||
+        v.startsWith('data:image/gif;base64,') ||
+        v.startsWith('data:image/svg+xml;base64,'))
     );
   };
   if (!validCover(payload.coverUrl)) issues.push(`coverUrl:${summarizeMediaField(payload.coverUrl)}`);
@@ -664,15 +676,27 @@ function findAppRuleViolations(
   }
   if (Array.isArray(payload.screenshots)) {
     if (payload.screenshots.length > 8) issues.push(`screenshots.len=${payload.screenshots.length}`);
-    if (payload.screenshots.length > 0 && !validCover(payload.screenshots[0])) {
-      issues.push(`screenshots[0]:${summarizeMediaField(payload.screenshots[0])}`);
+    payload.screenshots.forEach((shot, idx) => {
+      if (!validCover(shot)) {
+        issues.push(`screenshots[${idx}]:${summarizeMediaField(shot)}`);
+      }
+    });
+  }
+  if ('promoVideoUrl' in payload) {
+    const pv = payload.promoVideoUrl;
+    if (
+      typeof pv !== 'string' ||
+      pv.length > 500 ||
+      !(pv === '' || /^https?:\/\/[\S]+$/i.test(pv) || /^\.?\/[a-zA-Z0-9_./?&=+%~-]+$/.test(pv))
+    ) {
+      issues.push(`promoVideoUrl:${summarizeMediaField(pv)}`);
     }
   }
   const dl = payload.downloadUrl;
   if (
     typeof dl !== 'string' ||
     dl.length > 500 ||
-    !(dl === '' || /^https?:\/\/\S+$/.test(dl) || /^\.?\/[a-zA-Z0-9_./-]+$/.test(dl))
+    !(dl === '' || /^https?:\/\/\S+$/.test(dl) || /^\.?\/[a-zA-Z0-9_./?&=+%~-]+$/.test(dl))
   ) {
     issues.push(`downloadUrl:${summarizeMediaField(dl)}`);
   }
@@ -714,6 +738,7 @@ function findAppRuleViolations(
   if (
     'releaseAvailability' in payload &&
     payload.releaseAvailability !== 'available' &&
+    payload.releaseAvailability !== 'coming_soon' &&
     payload.releaseAvailability !== 'not_published'
   ) {
     issues.push(`releaseAvailability="${String(payload.releaseAvailability)}"`);
@@ -748,6 +773,12 @@ function findAppRuleViolations(
   }
   if ('featured' in payload && typeof payload.featured !== 'boolean') {
     issues.push(`featured=${String(payload.featured)}`);
+  }
+  if ('inStudioPass' in payload && typeof payload.inStudioPass !== 'boolean') {
+    issues.push(`inStudioPass=${String(payload.inStudioPass)}`);
+  }
+  if ('passExclusive' in payload && typeof payload.passExclusive !== 'boolean') {
+    issues.push(`passExclusive=${String(payload.passExclusive)}`);
   }
   const intChecks: [string, number, number | undefined][] = [
     ['fileSizeBytes', 0, undefined],
@@ -855,7 +886,20 @@ export async function upsertCloudApp(
     ? app.category
     : 'apps';
 
-  const buildAppPayloads = (useClientNow: boolean) => {
+  const normalizedPromoVideo = normalizePromoVideoUrl(app.promoVideoUrl);
+  const allowedAppKeysSet = new Set([
+    'id', 'title', 'tagline', 'description', 'category', 'listingCategory',
+    'releaseAvailability', 'countryMode', 'countries', 'authorName',
+    'ownerId', 'currentVersion', 'releaseDate', 'fileName', 'fileSize',
+    'fileSizeBytes', 'license', 'platforms', 'downloadUrl', 'githubRepoUrl',
+    'coverUrl', 'coverPreset', 'featuredBgUrl', 'promoVideoUrl', 'featuredGradient',
+    'featuredOrder', 'sha256', 'featured', 'status',
+    'downloadCount', 'changelog', 'packageName', 'minAndroid', 'apkArch',
+    'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
+    'reviewNote', 'diamondPrice', 'downloadRewardDiamonds', 'inStudioPass', 'passExclusive', 'createdAt', 'updatedAt',
+  ]);
+
+  const buildAppPayloads = (useClientNow: boolean, extraKeysToDelete: string[] = []) => {
     const editableFields: Record<string, unknown> = {
       title: (app.title || 'Untitled').trim().slice(0, 80) || 'Untitled',
       tagline: (app.tagline || app.title || 'Android app').trim().slice(0, 140) || 'Android app',
@@ -866,7 +910,11 @@ export async function upsertCloudApp(
       category: app.category === 'games' || app.category === 'tools' ? app.category : 'apps',
       listingCategory: listingCat,
       releaseAvailability:
-        app.releaseAvailability === 'not_published' ? 'not_published' : 'available',
+        app.releaseAvailability === 'not_published'
+          ? 'not_published'
+          : app.releaseAvailability === 'coming_soon'
+          ? 'coming_soon'
+          : 'available',
       countryMode:
         app.countryMode === 'allow' || app.countryMode === 'deny' ? app.countryMode : 'all',
       countries: safeCountries,
@@ -888,9 +936,7 @@ export async function upsertCloudApp(
       coverUrl: isValidCoverForRules(app.coverUrl || ''),
       coverPreset: (app.coverPreset || 'minimal-slate').slice(0, 64),
       featuredBgUrl: isValidCoverForRules(app.featuredBgUrl || ''),
-      ...(app.promoVideoUrl?.trim()
-        ? { promoVideoUrl: isValidUrlForRules(app.promoVideoUrl.trim()) }
-        : { promoVideoUrl: '' }),
+      promoVideoUrl: normalizedPromoVideo ? isValidUrlForRules(normalizedPromoVideo) : '',
       sha256: validSha,
       status: ['published', 'draft', 'pending_review', 'unpublished'].includes(app.status)
         ? app.status
@@ -919,6 +965,12 @@ export async function upsertCloudApp(
       editableFields.passExclusive = Boolean(app.passExclusive);
     }
 
+    for (const staleKey of extraKeysToDelete) {
+      if (staleKey && !allowedAppKeysSet.has(staleKey) && !(staleKey in editableFields)) {
+        editableFields[staleKey] = deleteField();
+      }
+    }
+
     const createPayload: Record<string, unknown> = {
       id: appId,
       ...editableFields,
@@ -939,25 +991,35 @@ export async function upsertCloudApp(
   };
 
   let attemptedCreate = Boolean(options?.preferCreate);
+  let lastUnknownPrevKeys: string[] = [];
+  let lastPrevDiag = '';
 
   const performWrite = async (useClientNow = false): Promise<{
     editableFields: Record<string, unknown>;
     createPayload: Record<string, unknown>;
   }> => {
-    const { editableFields, createPayload } = buildAppPayloads(useClientNow);
     if (options?.preferCreate) {
       attemptedCreate = true;
+      const { editableFields, createPayload } = buildAppPayloads(useClientNow);
       await setDoc(ref, createPayload);
       return { editableFields, createPayload };
     }
     let exists = false;
+    let extraKeys: string[] = [];
     try {
       const existingSnap = await getDoc(ref);
       exists = existingSnap.exists();
+      if (exists) {
+        const prevData = existingSnap.data() || {};
+        extraKeys = Object.keys(prevData).filter((k) => !allowedAppKeysSet.has(k));
+        lastUnknownPrevKeys = extraKeys;
+        lastPrevDiag = `prevId=${String(prevData.id === appId)},prevOwner=${Boolean(prevData.ownerId)},prevCreated=${Boolean(prevData.createdAt)},prevDl=${String(prevData.downloadCount)}`;
+      }
     } catch {
       // If get fails on a non-existent doc for a developer, fall through to setDoc create.
       exists = false;
     }
+    const { editableFields, createPayload } = buildAppPayloads(useClientNow, extraKeys);
     if (!exists) {
       attemptedCreate = true;
       await setDoc(ref, createPayload);
@@ -1070,32 +1132,36 @@ export async function upsertCloudApp(
             devRead = `denied:${(devErr as { code?: string })?.code || 'err'}`;
           }
 
-          const coverInfo = summarizeMediaField(createPayload.coverUrl);
-          const coverRaw = typeof createPayload.coverUrl === 'string' ? createPayload.coverUrl : '';
+          const coverInfo = summarizeMediaField(checkedPayload.coverUrl);
+          const coverRaw = typeof checkedPayload.coverUrl === 'string' ? checkedPayload.coverUrl : '';
           const coverSample =
             coverRaw && !coverRaw.startsWith('data:') && coverRaw.length <= 120
               ? coverRaw
               : coverInfo;
-          const bgInfo = summarizeMediaField(createPayload.featuredBgUrl);
-          const shotsLen = Array.isArray(createPayload.screenshots)
-            ? createPayload.screenshots.length
+          const bgInfo = summarizeMediaField(checkedPayload.featuredBgUrl);
+          const shotsLen = Array.isArray(checkedPayload.screenshots)
+            ? checkedPayload.screenshots.length
             : 0;
           const shots0Info =
             shotsLen > 0
-              ? summarizeMediaField((createPayload.screenshots as unknown[])[0])
+              ? summarizeMediaField((checkedPayload.screenshots as unknown[])[0])
               : 'none';
-          const tagsList = Array.isArray(createPayload.tags) ? (createPayload.tags as string[]) : [];
-          const platsList = Array.isArray(createPayload.platforms)
-            ? (createPayload.platforms as string[])
+          const tagsList = Array.isArray(checkedPayload.tags) ? (checkedPayload.tags as string[]) : [];
+          const platsList = Array.isArray(checkedPayload.platforms)
+            ? (checkedPayload.platforms as string[])
             : [];
-          const countriesList = Array.isArray(createPayload.countries)
-            ? (createPayload.countries as string[])
+          const countriesList = Array.isArray(checkedPayload.countries)
+            ? (checkedPayload.countries as string[])
             : [];
-          const fileNameStr = String(createPayload.fileName || '');
+          const fileNameStr = String(checkedPayload.fileName || '');
           const nonAsciiFile = [...fileNameStr].filter((ch) => ch.charCodeAt(0) > 127).length;
+          const promoStr = typeof checkedPayload.promoVideoUrl === 'string' ? checkedPayload.promoVideoUrl : '';
+          const promoSpaces = /\s/.test(promoStr);
+          const promoNonAscii = [...promoStr].filter((ch) => ch.charCodeAt(0) > 127).length;
+          const promoPrefix = promoStr ? promoStr.slice(0, 24) : 'empty';
 
           throw new Error(
-            `Store denied write on ${path} (code=${retryCode}, srvTs=${serverTsCode}, tokenEmail=${tokenEmail || 'none'}, verified=${String(tokenVerified)}, provider=${provider || 'none'}, admRead=${admRead}, admUid=${admUidRead}, devRead=${devRead}, mode=${attemptedCreate ? 'create' : 'update'}, doc=${getStatus}, cfg=${cfgStatus}, staff=${isStaffWrite}, uidOk=${String(createPayload.ownerId === currentUser.uid)}, idOk=${String(createPayload.id === appId)}, dlCount=${String(createPayload.downloadCount)}, status=${String(createPayload.status)}, featured=${String(createPayload.featured)}, cat=${String(createPayload.category)}/${String(createPayload.listingCategory)}, avail=${String(createPayload.releaseAvailability)}, cMode=${String(createPayload.countryMode)}:${countriesList.length}, ver=${String(createPayload.currentVersion)}, date=${String(createPayload.releaseDate)}, fSize=${String(createPayload.fileSize)}, bytes=${String(createPayload.fileSizeBytes)}, lic=${String(createPayload.license)}, preset=${String(createPayload.coverPreset)}, gradLen=${String(createPayload.featuredGradient || '').length}, fOrder=${String(createPayload.featuredOrder)}, dPrice=${String(createPayload.diamondPrice)}, dReward=${String(createPayload.downloadRewardDiamonds)}, shaLen=${String(createPayload.sha256 || '').length}, chgLen=${String(createPayload.changelog || '').length}, revLen=${String(createPayload.reviewNote || '').length}, minAnd=${String(createPayload.minAndroid)}, arch=${String(createPayload.apkArch)}, age=${String(createPayload.ageRatingSystem)}/${String(createPayload.ageRatingValue)}, pkg=${String(createPayload.packageName || 'empty')}, titleLen=${String(createPayload.title).length}, tagLen=${String(createPayload.tagline).length}, descLen=${String(createPayload.description).length}, authLen=${String(createPayload.authorName).length}, fileLen=${fileNameStr.length}, nonAsciiFile=${nonAsciiFile}, plats=${platsList.join('|')}, tags=${tagsList.length}, dl=${summarizeMediaField(createPayload.downloadUrl)}, gh=${summarizeMediaField(createPayload.githubRepoUrl)}, cover=${coverSample}, bg=${bgInfo}, shots=${shotsLen}:${shots0Info}, tsClient=${new Date().toISOString()}, keys=${Object.keys(checkedPayload).length}).`
+            `Store denied write on ${path} (code=${retryCode}, srvTs=${serverTsCode}, tokenEmail=${tokenEmail || 'none'}, verified=${String(tokenVerified)}, provider=${provider || 'none'}, admRead=${admRead}, admUid=${admUidRead}, devRead=${devRead}, mode=${attemptedCreate ? 'create' : 'update'}, doc=${getStatus}, cfg=${cfgStatus}, staff=${isStaffWrite}, ${lastPrevDiag || 'prev=none'}, extraKeys=${lastUnknownPrevKeys.join('|') || 'none'}, uidOk=${String(createPayload.ownerId === currentUser.uid)}, idOk=${String(createPayload.id === appId)}, hasDlCount=${String('downloadCount' in checkedPayload)}, status=${String(checkedPayload.status)}, featured=${String(checkedPayload.featured)}, cat=${String(checkedPayload.category)}/${String(checkedPayload.listingCategory)}, avail=${String(checkedPayload.releaseAvailability)}, cMode=${String(checkedPayload.countryMode)}:${countriesList.length}, ver=${String(checkedPayload.currentVersion)}, date=${String(checkedPayload.releaseDate)}, fSize=${String(checkedPayload.fileSize)}, bytes=${String(checkedPayload.fileSizeBytes)}, lic=${String(checkedPayload.license)}, preset=${String(checkedPayload.coverPreset)}, gradLen=${String(checkedPayload.featuredGradient || '').length}, fOrder=${String(checkedPayload.featuredOrder)}, dPrice=${String(checkedPayload.diamondPrice)}, dReward=${String(checkedPayload.downloadRewardDiamonds)}, shaLen=${String(checkedPayload.sha256 || '').length}, chgLen=${String(checkedPayload.changelog || '').length}, revLen=${String(checkedPayload.reviewNote || '').length}, minAnd=${String(checkedPayload.minAndroid)}, arch=${String(checkedPayload.apkArch)}, age=${String(checkedPayload.ageRatingSystem)}/${String(checkedPayload.ageRatingValue)}, pkg=${String(checkedPayload.packageName || 'empty')}, titleLen=${String(checkedPayload.title).length}, tagLen=${String(checkedPayload.tagline).length}, descLen=${String(checkedPayload.description).length}, authLen=${String(checkedPayload.authorName).length}, fileLen=${fileNameStr.length}, nonAsciiFile=${nonAsciiFile}, plats=${platsList.join('|')}, tags=${tagsList.length}, dl=${summarizeMediaField(checkedPayload.downloadUrl)}, promo=${summarizeMediaField(checkedPayload.promoVideoUrl)}[prefix=${promoPrefix},ws=${promoSpaces},na=${promoNonAscii}], gh=${summarizeMediaField(checkedPayload.githubRepoUrl)}, cover=${coverSample}, bg=${bgInfo}, shots=${shotsLen}:${shots0Info}, tsClient=${new Date().toISOString()}, keys=${Object.keys(checkedPayload).length}).`
           );
         }
       }
@@ -1224,6 +1290,32 @@ export async function updateCloudAppStatus(
     }
     return patch;
   };
+  try {
+    await updateDoc(doc(firestore, 'apps', appId), buildPatch(false));
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        await auth?.currentUser?.getIdTokenResult(true).catch(() => null);
+        await updateDoc(doc(firestore, 'apps', appId), buildPatch(true));
+        return;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.UPDATE, path);
+      }
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateCloudReleaseAvailability(
+  appId: string,
+  releaseAvailability: ReleaseAvailability
+): Promise<void> {
+  const firestore = requireCloudWriteSession('update app availability');
+  const path = `apps/${appId}`;
+  const buildPatch = (useClientNow: boolean) => ({
+    releaseAvailability,
+    updatedAt: writeTimestamp(useClientNow),
+  });
   try {
     await updateDoc(doc(firestore, 'apps', appId), buildPatch(false));
   } catch (error) {
@@ -1946,3 +2038,390 @@ export async function resolveCloudReport(
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+// ---------------------------------------------------------
+// Cloud Diamonds, Studio Pass, Unlocked Apps, Offers & Pre-Registrations
+// ---------------------------------------------------------
+function sanitizeClaimVersion(raw: string): string {
+  const trimmed = (raw || '').trim().slice(0, 32);
+  if (trimmed && FIELD_PATTERNS.version.test(trimmed)) return trimmed;
+  const cleaned = trimmed.replace(/[^0-9a-zA-Z._+-]/g, '-').slice(0, 32);
+  return cleaned || '1.0.0';
+}
+
+export async function fetchCloudUserDiamonds(uid: string): Promise<{
+  summary: DiamondSummary | null;
+  claims: DiamondClaim[];
+} | null> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== uid) return null;
+  try {
+    const sumRef = doc(db, 'users', uid, 'rewards', 'summary');
+    const claimsQ = query(
+      collection(db, 'users', uid, 'diamondClaims'),
+      orderBy('claimedAt', 'desc'),
+      limit(80)
+    );
+    const [sumSnap, claimsSnap] = await Promise.all([getDoc(sumRef), getDocs(claimsQ)]);
+    const summary: DiamondSummary | null = sumSnap.exists()
+      ? {
+          userId: String(sumSnap.data().userId || uid),
+          diamonds: Math.max(0, Math.floor(Number(sumSnap.data().diamonds || 0))),
+          totalEarned: Math.max(0, Math.floor(Number(sumSnap.data().totalEarned || 0))),
+          downloadsRewarded: Math.max(0, Math.floor(Number(sumSnap.data().downloadsRewarded || 0))),
+          lastClaimId: String(sumSnap.data().lastClaimId || ''),
+          createdAt: toIsoString(sumSnap.data().createdAt),
+          updatedAt: toIsoString(sumSnap.data().updatedAt),
+        }
+      : null;
+
+    const claims: DiamondClaim[] = claimsSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id || d.id),
+        userId: String(data.userId || uid),
+        appId: String(data.appId || ''),
+        appTitle: String(data.appTitle || ''),
+        version: String(data.version || ''),
+        amount: Math.floor(Number(data.amount || 0)),
+        claimedAt: toIsoString(data.claimedAt),
+      };
+    });
+
+    return { summary, claims };
+  } catch (err) {
+    console.warn('Cloud diamonds fetch skipped:', err);
+    return null;
+  }
+}
+
+export async function commitCloudDiamondMutation(params: {
+  uid: string;
+  claimId: string;
+  appId: string;
+  appTitle: string;
+  version: string;
+  amount: number;
+  countAsRewarded?: boolean;
+  unlockApp?: { appId: string; diamondPrice: number };
+  extendPassDays?: number;
+}): Promise<{
+  synced: boolean;
+  diamonds?: number;
+  totalEarned?: number;
+  downloadsRewarded?: number;
+  expiresAt?: string;
+  alreadyClaimed?: boolean;
+  insufficient?: boolean;
+}> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== params.uid) {
+    return { synced: false };
+  }
+  const firestore = db;
+  const uid = params.uid;
+  const cleanClaimId = params.claimId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  const cleanAppId = params.appId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80);
+  const cleanTitle = (params.appTitle || 'Diamond Reward').trim().slice(0, 80) || 'Diamond Reward';
+  const cleanVersion = sanitizeClaimVersion(params.version);
+  const delta = Math.floor(params.amount);
+
+  const sumRef = doc(firestore, 'users', uid, 'rewards', 'summary');
+  const claimRef = doc(firestore, 'users', uid, 'diamondClaims', cleanClaimId);
+  const passRef = doc(firestore, 'users', uid, 'rewards', 'studioPass');
+
+  const attemptCommit = async (useClientNow: boolean) => {
+    const [sumSnap, existingClaimSnap, passSnap] = await Promise.all([
+      getDoc(sumRef),
+      getDoc(claimRef),
+      params.extendPassDays ? getDoc(passRef) : Promise.resolve(null),
+    ]);
+
+    if (existingClaimSnap.exists()) {
+      const existingData = sumSnap.exists() ? sumSnap.data() : null;
+      return {
+        synced: true,
+        alreadyClaimed: true,
+        diamonds: Math.max(0, Math.floor(Number(existingData?.diamonds || 0))),
+        totalEarned: Math.max(0, Math.floor(Number(existingData?.totalEarned || 0))),
+        downloadsRewarded: Math.max(0, Math.floor(Number(existingData?.downloadsRewarded || 0))),
+      };
+    }
+
+    const prevDiamonds = sumSnap.exists() ? Math.max(0, Math.floor(Number(sumSnap.data().diamonds || 0))) : 0;
+    const prevTotal = sumSnap.exists() ? Math.max(0, Math.floor(Number(sumSnap.data().totalEarned || 0))) : 0;
+    const prevCount = sumSnap.exists() ? Math.max(0, Math.floor(Number(sumSnap.data().downloadsRewarded || 0))) : 0;
+
+    if ((!sumSnap.exists() && delta <= 0) || prevDiamonds + delta < 0) {
+      return {
+        synced: false,
+        insufficient: true,
+        diamonds: prevDiamonds,
+        totalEarned: prevTotal,
+        downloadsRewarded: prevCount,
+      };
+    }
+
+    const nextDiamonds = prevDiamonds + delta;
+    const nextTotal = prevTotal + (delta > 0 ? delta : 0);
+    const nextCount = prevCount + (params.countAsRewarded ? 1 : 0);
+    const ts = writeTimestamp(useClientNow);
+
+    const batch = writeBatch(firestore);
+    batch.set(claimRef, {
+      id: cleanClaimId,
+      userId: uid,
+      appId: cleanAppId,
+      appTitle: cleanTitle,
+      version: cleanVersion,
+      amount: delta,
+      claimedAt: ts,
+    });
+
+    if (sumSnap.exists()) {
+      batch.update(sumRef, {
+        diamonds: nextDiamonds,
+        totalEarned: nextTotal,
+        downloadsRewarded: nextCount,
+        lastClaimId: cleanClaimId,
+        updatedAt: ts,
+      });
+    } else {
+      batch.set(sumRef, {
+        userId: uid,
+        diamonds: nextDiamonds,
+        totalEarned: nextTotal,
+        downloadsRewarded: nextCount,
+        lastClaimId: cleanClaimId,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+    }
+
+    if (params.unlockApp) {
+      const unlockRef = doc(firestore, 'users', uid, 'unlockedApps', params.unlockApp.appId);
+      batch.set(unlockRef, {
+        appId: params.unlockApp.appId,
+        userId: uid,
+        diamondPrice: Math.max(1, Math.floor(params.unlockApp.diamondPrice)),
+        unlockedAt: ts,
+      });
+    }
+
+    let nextExpiresIso: string | undefined;
+    if (params.extendPassDays) {
+      const nowMs = Date.now();
+      const maxAllowedMs = nowMs + 365 * 86_400_000;
+      let baseMs = nowMs;
+      if (passSnap && passSnap.exists() && passSnap.data().expiresAt) {
+        const existingIso = toIsoString(passSnap.data().expiresAt);
+        const existingMs = new Date(existingIso).getTime();
+        if (Number.isFinite(existingMs) && existingMs > nowMs) {
+          baseMs = existingMs;
+        }
+      }
+      const nextMs = Math.min(
+        maxAllowedMs,
+        baseMs + Math.max(1, params.extendPassDays || STUDIO_PASS_DURATION_DAYS) * 86_400_000
+      );
+      nextExpiresIso = new Date(nextMs).toISOString();
+      const expTs = Timestamp.fromDate(new Date(nextMs));
+      if (passSnap && passSnap.exists()) {
+        batch.update(passRef, {
+          expiresAt: expTs,
+          updatedAt: ts,
+        });
+      } else {
+        batch.set(passRef, {
+          userId: uid,
+          expiresAt: expTs,
+          updatedAt: ts,
+        });
+      }
+    }
+
+    await batch.commit();
+    return {
+      synced: true,
+      diamonds: nextDiamonds,
+      totalEarned: nextTotal,
+      downloadsRewarded: nextCount,
+      expiresAt: nextExpiresIso,
+    };
+  };
+
+  try {
+    return await attemptCommit(false);
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      try {
+        await auth.currentUser.getIdTokenResult(true).catch(() => null);
+        return await attemptCommit(true);
+      } catch (retryErr) {
+        console.warn('Cloud diamond mutation skipped:', retryErr);
+        return { synced: false };
+      }
+    }
+    console.warn('Cloud diamond mutation error:', err);
+    return { synced: false };
+  }
+}
+
+export async function fetchCloudUnlockedApps(uid: string): Promise<string[] | null> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== uid) return null;
+  try {
+    const snap = await getDocs(query(collection(db, 'users', uid, 'unlockedApps'), limit(100)));
+    return snap.docs.map((d) => String(d.data().appId || d.id)).filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchCloudUserOfferStates(
+  uid: string
+): Promise<Record<string, UserOfferState> | null> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== uid) return null;
+  try {
+    const snap = await getDocs(query(collection(db, 'users', uid, 'offerStates'), limit(50)));
+    const out: Record<string, UserOfferState> = {};
+    for (const d of snap.docs) {
+      const data = d.data();
+      const id = String(data.offerId || d.id);
+      if (!id) continue;
+      out[id] = {
+        offerId: id,
+        saved: Boolean(data.saved),
+        read: Boolean(data.read),
+        dismissed: Boolean(data.dismissed),
+        updatedAt: toIsoString(data.updatedAt),
+      };
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export async function syncCloudUserOfferState(
+  uid: string,
+  state: UserOfferState
+): Promise<void> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== uid) return;
+  const offerId = state.offerId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 64);
+  if (!offerId) return;
+  const ref = doc(db, 'users', uid, 'offerStates', offerId);
+  const runWrite = async (useClientNow: boolean) => {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        saved: Boolean(state.saved),
+        read: Boolean(state.read),
+        dismissed: Boolean(state.dismissed),
+        updatedAt: writeTimestamp(useClientNow),
+      });
+    } else {
+      await setDoc(ref, {
+        offerId,
+        userId: uid,
+        saved: Boolean(state.saved),
+        read: Boolean(state.read),
+        dismissed: Boolean(state.dismissed),
+        updatedAt: writeTimestamp(useClientNow),
+      });
+    }
+  };
+  try {
+    await runWrite(false);
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      try {
+        await auth.currentUser.getIdTokenResult(true).catch(() => null);
+        await runWrite(true);
+      } catch {
+        // Non-fatal offer state sync
+      }
+    }
+  }
+}
+
+export async function fetchCloudPreRegistrations(
+  uid: string
+): Promise<PreRegistration[] | null> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== uid) return null;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'preRegistrations'), limit(100))
+    );
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        appId: String(data.appId || d.id),
+        appTitle: String(data.appTitle || d.id),
+        packageName: String(data.packageName || ''),
+        userId: String(data.userId || uid),
+        createdAt: toIsoString(data.createdAt),
+        autoTriggeredAt:
+          typeof data.autoTriggeredAt === 'string' ? data.autoTriggeredAt : undefined,
+        notified: Boolean(data.notified),
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function syncCloudPreRegistration(
+  uid: string,
+  reg: PreRegistration
+): Promise<void> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== uid) return;
+  const appId = reg.appId.trim();
+  if (!appId || !/^[a-zA-Z0-9_-]{1,80}$/.test(appId)) return;
+  const rawPkg = (reg.packageName || '').trim();
+  const safePkg =
+    rawPkg && rawPkg.length <= 120 && /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(rawPkg)
+      ? rawPkg
+      : '';
+  const ref = doc(db, 'users', uid, 'preRegistrations', appId);
+  const runWrite = async (useClientNow: boolean) => {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        appTitle: (reg.appTitle || appId).slice(0, 80),
+        packageName: safePkg,
+        autoTriggeredAt: String(reg.autoTriggeredAt || '').slice(0, 48),
+        notified: Boolean(reg.notified),
+      });
+    } else {
+      await setDoc(ref, {
+        appId,
+        appTitle: (reg.appTitle || appId).slice(0, 80),
+        packageName: safePkg,
+        userId: uid,
+        createdAt: writeTimestamp(useClientNow),
+        autoTriggeredAt: String(reg.autoTriggeredAt || '').slice(0, 48),
+        notified: Boolean(reg.notified),
+      });
+    }
+  };
+  try {
+    await runWrite(false);
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      try {
+        await auth.currentUser.getIdTokenResult(true).catch(() => null);
+        await runWrite(true);
+      } catch {
+        // Non-fatal pre-registration sync
+      }
+    }
+  }
+}
+
+export async function deleteCloudPreRegistration(uid: string, appId: string): Promise<void> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== uid) return;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'preRegistrations', appId));
+  } catch {
+    // Non-fatal
+  }
+}
+

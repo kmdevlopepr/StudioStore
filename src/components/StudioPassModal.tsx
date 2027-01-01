@@ -1,4 +1,5 @@
-import { CheckCircle2, Crown, Gem, Gift, Lock, Sparkles, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CheckCircle2, Clock, Crown, Gem, Gift, Lock, Sparkles, X } from 'lucide-react';
 import {
   DIAMONDS_DAILY_BONUS,
   STUDIO_PASS_DAILY_BONUS,
@@ -13,6 +14,7 @@ import {
   hasClaimedPassGiftThisMonth,
   isStudioPassActive,
 } from '../utils/diamonds.ts';
+import { formatDurationRemaining } from '../utils/offerCountdown.ts';
 import { AppIconTile } from './AppIconTile.tsx';
 import {
   DownloadMilestoneBadge,
@@ -36,6 +38,8 @@ interface StudioPassModalProps {
   onClaimMonthlyGift: () => Promise<void>;
   onToggleGoldBadge: (enabled: boolean) => void;
   onOpenApp: (app: StoreApp) => void;
+  isSignedIn: boolean;
+  onRequireAuth: () => void;
 }
 
 export function StudioPassModal({
@@ -52,13 +56,24 @@ export function StudioPassModal({
   onClaimMonthlyGift,
   onToggleGoldBadge,
   onOpenApp,
+  isSignedIn,
+  onRequireAuth,
 }: StudioPassModalProps) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!open || !passExpiresAt) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, [open, passExpiresAt]);
+
   if (!open) return null;
 
-  const active = isStudioPassActive(passExpiresAt);
-  const daysLeft = getStudioPassDaysRemaining(passExpiresAt);
-  const canAfford = diamonds >= STUDIO_PASS_DIAMOND_PRICE;
-  const giftClaimedThisMonth = hasClaimedPassGiftThisMonth(claims);
+  const active = isSignedIn && isStudioPassActive(passExpiresAt);
+  const daysLeft = active ? getStudioPassDaysRemaining(passExpiresAt) : 0;
+  const passCountdown = formatDurationRemaining(passExpiresAt, nowMs, 'en');
+  const canAfford = isSignedIn && diamonds >= STUDIO_PASS_DIAMOND_PRICE;
+  const giftClaimedThisMonth = isSignedIn && hasClaimedPassGiftThisMonth(claims);
   const exclusiveAppsCount = passApps.filter((a) => Boolean(a.passExclusive)).length;
   const progressPct = Math.min(
     100,
@@ -104,9 +119,9 @@ export function StudioPassModal({
               Studio Store Pass
             </span>
             {active && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/95 text-emerald-950 px-2.5 py-1 text-[11px] font-bold">
-                <CheckCircle2 className="w-3 h-3" />
-                Active · {daysLeft}d left
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/95 text-emerald-950 px-2.5 py-1 text-[11px] font-bold tabular-nums">
+                <Clock className="w-3 h-3" />
+                Active · {passCountdown.hasDeadline ? passCountdown.label : `${daysLeft}d left`}
               </span>
             )}
           </div>
@@ -141,23 +156,37 @@ export function StudioPassModal({
                 </p>
               </div>
 
-              <button
-                type="button"
-                disabled={purchasing || !canAfford}
-                onClick={() => void onPurchase()}
-                className={`inline-flex h-11 items-center justify-center gap-2 rounded-full px-6 text-sm font-bold transition active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed ${
-                  canAfford
-                    ? 'bg-gradient-to-r from-amber-500 via-orange-500 to-[#D91E18] text-white shadow-md hover:brightness-105'
-                    : 'bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)]'
-                }`}
-              >
-                <Crown className="w-4 h-4" />
-                {purchasing
-                  ? 'Activating…'
-                  : active
-                  ? `Extend +${STUDIO_PASS_DURATION_DAYS} days (${STUDIO_PASS_DIAMOND_PRICE})`
-                  : `Get Pass (${STUDIO_PASS_DIAMOND_PRICE} Diamonds)`}
-              </button>
+              {!isSignedIn ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onRequireAuth();
+                  }}
+                  className="inline-flex h-11 items-center justify-center gap-2 rounded-full px-6 text-sm font-bold bg-[var(--md-primary)] text-[var(--md-on-primary)] shadow-md hover:brightness-105 active:scale-[0.98]"
+                >
+                  <Lock className="w-4 h-4" />
+                  Sign in to subscribe
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={purchasing || !canAfford}
+                  onClick={() => void onPurchase()}
+                  className={`inline-flex h-11 items-center justify-center gap-2 rounded-full px-6 text-sm font-bold transition active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed ${
+                    canAfford
+                      ? 'bg-gradient-to-r from-amber-500 via-orange-500 to-[#D91E18] text-white shadow-md hover:brightness-105'
+                      : 'bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)]'
+                  }`}
+                >
+                  <Crown className="w-4 h-4" />
+                  {purchasing
+                    ? 'Activating…'
+                    : active
+                    ? `Extend +${STUDIO_PASS_DURATION_DAYS} days (${STUDIO_PASS_DIAMOND_PRICE})`
+                    : `Get Pass (${STUDIO_PASS_DIAMOND_PRICE} Diamonds)`}
+                </button>
+              )}
             </div>
 
             <div className="space-y-1.5">
@@ -168,7 +197,9 @@ export function StudioPassModal({
                 />
               </div>
               <p className="text-[11px] text-[var(--md-on-surface-variant)]">
-                {active
+                {!isSignedIn
+                  ? 'Sign in with Google or email to save Diamonds in the cloud and activate Studio Store Pass across reinstalls.'
+                  : active
                   ? `Your Studio Store Pass is active until ${expiryLabel}. Extending adds ${STUDIO_PASS_DURATION_DAYS} more days.`
                   : canAfford
                   ? 'You have enough Diamonds to activate Studio Store Pass right now!'

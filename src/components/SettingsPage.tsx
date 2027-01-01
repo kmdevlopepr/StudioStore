@@ -19,12 +19,14 @@ import {
   Sun,
   Trash2,
   User,
+  Wifi,
 } from 'lucide-react';
 import {
   STORE_DEVELOPER_INFO,
   STORE_RELEASE_DATE,
   STORE_VERSION,
   type DeveloperProfile,
+  type DownloadNetworkMode,
   type StoreUser,
   type ThemePreference,
   type UserSettings,
@@ -378,6 +380,39 @@ export function SettingsPage({
             checked={settings.saveDownloadHistory}
             onChange={(val) => onUpdateSettings({ saveDownloadHistory: val })}
           />
+          <div className="py-3.5 space-y-2.5">
+            <div className="flex items-center gap-2">
+              <Wifi className="h-4 w-4 text-[#D91E18]" />
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                {t.downloadNetworkTitle}
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'ask', label: t.networkAsk },
+                  { id: 'wifi_and_data', label: t.networkWifiAndData },
+                  { id: 'wifi_only', label: t.networkWifiOnly },
+                ] as { id: DownloadNetworkMode; label: string }[]
+              ).map((opt) => {
+                const active = settings.downloadNetworkMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onUpdateSettings({ downloadNetworkMode: opt.id })}
+                    className={`min-h-[42px] px-3 py-2 rounded-2xl text-xs font-semibold transition ${
+                      active
+                        ? 'bg-[#D91E18] text-white shadow-sm'
+                        : 'bg-white text-slate-700 hover:bg-slate-100 dark:bg-[#23262E] dark:text-slate-200 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </section>
 

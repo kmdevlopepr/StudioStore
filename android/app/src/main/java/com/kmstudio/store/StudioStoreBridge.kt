@@ -15,6 +15,8 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -708,10 +710,13 @@ class StudioStoreBridge(
         val lower = url.lowercase()
         if (!lower.contains("drive.google.com") &&
             !lower.contains("drive.usercontent.google.com") &&
-            !lower.contains("docs.google.com")
+            !lower.contains("docs.google.com") &&
+            !lower.contains(".googleusercontent.com") &&
+            !lower.contains("/api/drive/download/")
         ) {
             return null
         }
+        Regex("/api/drive/download/([a-zA-Z0-9_-]{10,128})").find(url)?.groupValues?.getOrNull(1)?.let { return it }
         Regex("/file/d/([a-zA-Z0-9_-]{10,128})").find(url)?.groupValues?.getOrNull(1)?.let { return it }
         Regex("[?&]id=([a-zA-Z0-9_-]{10,128})").find(url)?.groupValues?.getOrNull(1)?.let { return it }
         return null
@@ -803,23 +808,51 @@ class StudioStoreBridge(
         val cookieJar = mutableMapOf<String, String>()
         try {
             dispatchInstallProgress(targetPkg, 0, "downloading", appId)
-            connection = openHttpsConnectionWithRedirects(apkUrl, 8, cookieJar)
-            val responseCode = connection.responseCode
-            if (responseCode !in 200..299) {
-                val errType = connection.contentType?.lowercase().orEmpty()
-                if (errType.contains("application/json")) {
-                    val body = readErrorStreamSnippet(connection)
-                    val serverMsg = try {
-                        JSONObject(body).optString("error", "").trim()
-                    } catch (_: Throwable) {
-                        ""
-                    }
-                    if (serverMsg.isNotEmpty()) {
-                        throw IllegalStateException(serverMsg)
+            val candidateUrls = linkedSetOf(apkUrl)
+            val driveId = extractGoogleDriveId(apkUrl)
+            if (driveId != null) {
+                candidateUrls.add("https://drive.usercontent.google.com/download?id=$driveId&export=download&confirm=t")
+                candidateUrls.add("https://drive.google.com/uc?export=download&confirm=t&id=$driveId")
+            }
+
+            var activeConnection: HttpURLConnection? = null
+            var lastResponseCode = 0
+            for (candidateUrl in candidateUrls) {
+                cookieJar.clear()
+                val attemptConn = openHttpsConnectionWithRedirects(candidateUrl, 8, cookieJar)
+                val code = attemptConn.responseCode
+                lastResponseCode = code
+                if (code in 200..299) {
+                    activeConnection = attemptConn
+                    break
+                }
+                if ((code == 403 || code == 404) && candidateUrl != candidateUrls.last()) {
+                    attemptConn.disconnect()
+                    continue
+                }
+                connection = attemptConn
+                break
+            }
+
+            if (activeConnection == null) {
+                val errConn = connection
+                if (errConn != null) {
+                    val errType = errConn.contentType?.lowercase().orEmpty()
+                    if (errType.contains("application/json")) {
+                        val body = readErrorStreamSnippet(errConn)
+                        val serverMsg = try {
+                            JSONObject(body).optString("error", "").trim()
+                        } catch (_: Throwable) {
+                            ""
+                        }
+                        if (serverMsg.isNotEmpty()) {
+                            throw IllegalStateException(serverMsg)
+                        }
                     }
                 }
-                throw IllegalStateException("Download server returned HTTP $responseCode.")
+                throw IllegalStateException("Download server returned HTTP $lastResponseCode.")
             }
+            connection = activeConnection
 
             val contentType = connection.contentType?.lowercase().orEmpty()
             if (contentType.contains("application/json")) {
@@ -1374,6 +1407,38 @@ class StudioStoreBridge(
             }
         }
         return true
+    }
+
+    @JavascriptInterface
+    fun getNetworkType(): String {
+        if (!originAllowed) return "unknown"
+        return try {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return "unknown"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val network = cm.activeNetwork ?: return "none"
+                val caps = cm.getNetworkCapabilities(network) ?: return "none"
+                when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "wifi"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                    else -> "unknown"
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val info = cm.activeNetworkInfo ?: return "none"
+                @Suppress("DEPRECATION")
+                if (!info.isConnected) return "none"
+                @Suppress("DEPRECATION")
+                when (info.type) {
+                    ConnectivityManager.TYPE_WIFI, ConnectivityManager.TYPE_ETHERNET -> "wifi"
+                    ConnectivityManager.TYPE_MOBILE, ConnectivityManager.TYPE_WIMAX -> "cellular"
+                    else -> "unknown"
+                }
+            }
+        } catch (_: Throwable) {
+            "unknown"
+        }
     }
 
     @JavascriptInterface

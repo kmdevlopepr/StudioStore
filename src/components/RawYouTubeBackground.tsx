@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Volume2, VolumeX } from 'lucide-react';
 import { resolveImageUrl } from '../utils/imageUrl.ts';
 import { buildYouTubeAutoplayEmbedUrl } from '../utils/youtube.ts';
 
@@ -11,16 +12,16 @@ interface RawYouTubeBackgroundProps {
 }
 
 const VIDEO_LOAD_TIMEOUT_MS = 8500;
-// Crop extra margin around the 16:9 YouTube frame so top title bars,
-// bottom timeline/scrubber overlays, and corner watermarks stay completely hidden.
-const CHROME_CROP_SCALE = 1.28;
+// Minimal 4% margin ensures zero edge bleed or iframe borders without aggressively cropping the video
+const CHROME_CROP_SCALE = 1.04;
 
 /**
  * Full-bleed raw chromeless background video player with seamless image fallback.
  * - No YouTube controls, timeline, title, or overlay buttons.
- * - Scales the iframe with cover math to avoid black bars on mobile or desktop.
+ * - Scales the iframe with cover math to avoid black bars on mobile or desktop without extreme zoom.
  * - Keeps the fallback background image visible immediately and permanently falls
  *   back to it if YouTube reports an error, refuses embedding, or times out.
+ * - Provides an interactive audio/sound toggle button so the user can unmute sound.
  */
 export function RawYouTubeBackground({
   videoId,
@@ -34,6 +35,7 @@ export function RawYouTubeBackground({
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [videoPlaying, setVideoPlaying] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
+  const [isMuted, setIsMuted] = useState(true);
   const [bgImgFailed, setBgImgFailed] = useState(false);
   const [blurImgFailed, setBlurImgFailed] = useState(false);
 
@@ -50,6 +52,7 @@ export function RawYouTubeBackground({
   useEffect(() => {
     setVideoPlaying(false);
     setVideoFailed(false);
+    setIsMuted(true);
   }, [videoId]);
 
   useEffect(() => {
@@ -167,21 +170,55 @@ export function RawYouTubeBackground({
     post({ event: 'command', func: 'playVideo', args: [] });
   };
 
-  // Compute exact 16:9 cover dimensions plus chrome crop scale
+  const handleToggleSound = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    const nextMuted = !isMuted;
+    setIsMuted(nextMuted);
+    try {
+      if (nextMuted) {
+        win.postMessage(JSON.stringify({ event: 'command', func: 'mute', args: [] }), '*');
+      } else {
+        win.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), '*');
+        win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [100] }), '*');
+      }
+    } catch {
+      // Ignore cross-origin error
+    }
+  };
+
+  // Compute exact 16:9 cover dimensions with minimal crop margin to avoid over-zooming
   const coverStyle = useMemo(() => {
     const w = size.width;
     const h = size.height;
     if (w <= 0 || h <= 0) {
       return {
-        width: '177.78%',
-        height: '128%',
-        minWidth: '128%',
-        minHeight: '128%',
+        width: '100%',
+        height: '100%',
+        minWidth: '100%',
+        minHeight: '100%',
       };
     }
-    const baseW = Math.max(w, h * (16 / 9));
-    const finalW = Math.ceil(baseW * CHROME_CROP_SCALE);
-    const finalH = Math.ceil(finalW * (9 / 16));
+    const containerRatio = w / h;
+    const videoRatio = 16 / 9;
+    let finalW: number;
+    let finalH: number;
+
+    if (containerRatio >= videoRatio) {
+      finalW = Math.ceil(w * CHROME_CROP_SCALE);
+      finalH = Math.ceil(finalW / videoRatio);
+    } else {
+      finalH = Math.ceil(h * CHROME_CROP_SCALE);
+      finalW = Math.ceil(finalH * videoRatio);
+      // Prevent horizontal blowout on narrow tall mobile viewports
+      const maxAllowedW = Math.ceil(w * 1.32);
+      if (finalW > maxAllowedW && w >= 280) {
+        finalW = maxAllowedW;
+        finalH = Math.ceil(finalW / videoRatio);
+      }
+    }
+
     return {
       width: `${finalW}px`,
       height: `${finalH}px`,
@@ -195,54 +232,80 @@ export function RawYouTubeBackground({
   return (
     <div
       ref={containerRef}
-      aria-hidden="true"
-      className={`pointer-events-none absolute inset-0 overflow-hidden bg-gradient-to-br ${gradientClass}`}
+      className={`absolute inset-0 overflow-hidden bg-gradient-to-br ${gradientClass}`}
     >
-      {/* Fallback background image (always rendered immediately underneath video) */}
-      {showPrimaryImg && (
-        <img
-          src={resolveImageUrl(fallbackImageUrl!)}
-          alt={alt}
-          referrerPolicy="no-referrer"
-          onError={() => setBgImgFailed(true)}
-          className="absolute inset-0 h-full w-full object-cover object-center"
-        />
-      )}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+        {/* Fallback background banner image (rendered when no video is playing) */}
+        {showPrimaryImg && (
+          <img
+            src={resolveImageUrl(fallbackImageUrl!)}
+            alt={alt}
+            referrerPolicy="no-referrer"
+            onError={() => setBgImgFailed(true)}
+            className="absolute inset-0 h-full w-full object-cover object-center"
+          />
+        )}
 
-      {showBlurImg && (
-        <img
-          src={resolveImageUrl(fallbackBlurImageUrl!)}
-          alt={alt}
-          referrerPolicy="no-referrer"
-          onError={() => setBlurImgFailed(true)}
-          className="absolute inset-0 h-full w-full scale-110 object-cover object-center blur-2xl opacity-80"
-        />
-      )}
+        {showBlurImg && (
+          <img
+            src={resolveImageUrl(fallbackBlurImageUrl!)}
+            alt={alt}
+            referrerPolicy="no-referrer"
+            onError={() => setBlurImgFailed(true)}
+            className="absolute inset-0 h-full w-full scale-110 object-cover object-center blur-2xl opacity-80"
+          />
+        )}
 
-      {/* Raw chromeless YouTube background video */}
-      {shouldRenderVideo && (
-        <iframe
-          ref={iframeRef}
-          key={`${videoId}-${playerId}`}
-          src={embedUrl}
-          title={`${alt} background video`}
-          allow="autoplay; encrypted-media"
-          allowFullScreen={false}
-          tabIndex={-1}
-          onLoad={handleIframeLoad}
-          onError={() => {
-            setVideoFailed(true);
-            setVideoPlaying(false);
-          }}
-          style={coverStyle}
-          className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 border-0 transition-opacity duration-700 ${
-            videoPlaying ? 'opacity-100' : 'opacity-0'
-          }`}
-        />
-      )}
+        {/* Raw chromeless YouTube background video */}
+        {shouldRenderVideo && (
+          <iframe
+            ref={iframeRef}
+            key={`${videoId}-${playerId}`}
+            src={embedUrl}
+            title={`${alt} background video`}
+            allow="autoplay; encrypted-media"
+            allowFullScreen={false}
+            tabIndex={-1}
+            onLoad={handleIframeLoad}
+            onError={() => {
+              setVideoFailed(true);
+              setVideoPlaying(false);
+            }}
+            style={coverStyle}
+            className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 border-0 transition-opacity duration-700 ${
+              videoPlaying ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+        )}
 
-      {/* Shield layer so user touches/hovers never reveal YouTube chrome */}
-      <div className="absolute inset-0 pointer-events-none" />
+        {/* Shield layer so touches never interact with YouTube chrome directly */}
+        <div className="absolute inset-0 pointer-events-none" />
+      </div>
+
+      {/* Interactive Sound Unmute / Mute Button */}
+      {shouldRenderVideo && videoPlaying && (
+        <div className="absolute top-3 right-3 sm:top-4 sm:right-4 z-30">
+          <button
+            type="button"
+            onClick={handleToggleSound}
+            aria-label={isMuted ? 'Unmute video audio' : 'Mute video audio'}
+            title={isMuted ? 'Click to play sound' : 'Click to mute sound'}
+            className="inline-flex items-center gap-1.5 rounded-full bg-black/60 hover:bg-black/80 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-md transition-all shadow-lg hover:scale-105 active:scale-95 border border-white/20"
+          >
+            {isMuted ? (
+              <>
+                <VolumeX className="h-3.5 w-3.5 text-white/90" />
+                <span>Play Sound</span>
+              </>
+            ) : (
+              <>
+                <Volume2 className="h-3.5 w-3.5 text-emerald-400 animate-pulse" />
+                <span>Sound On</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
