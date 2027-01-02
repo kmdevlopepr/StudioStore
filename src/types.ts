@@ -251,6 +251,16 @@ export interface StoreUser {
   isOwner?: boolean;
 }
 
+export interface RegisteredUserRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL: string;
+  createdAt: string;
+  updatedAt: string;
+  source: 'cloud' | 'local';
+}
+
 export interface StoreApp {
   id: string;
   title: string;

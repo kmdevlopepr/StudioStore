@@ -45,6 +45,7 @@ import {
   type OfferItemKind,
   type Platform,
   type PreRegistration,
+  type RegisteredUserRecord,
   type Release,
   type ReleaseAvailability,
   type ReportReason,
@@ -102,6 +103,7 @@ import {
   fetchCloudDeveloperProfile,
   fetchCloudPreRegistrations,
   fetchCloudPublishedApps,
+  fetchCloudRegisteredUsers,
   fetchCloudReleases,
   fetchCloudReports,
   fetchCloudReviews,
@@ -2611,6 +2613,68 @@ export async function fetchAllDeveloperProfiles(): Promise<DeveloperProfile[]> {
     'SELECT * FROM developer_profiles ORDER BY updated_at DESC LIMIT 100'
   );
   return rows.map(rowToDevProfile);
+}
+
+export async function fetchRegisteredUsers(): Promise<RegisteredUserRecord[]> {
+  const merged = new Map<string, RegisteredUserRecord>();
+  const emailToKey = new Map<string, string>();
+
+  const upsert = (entry: RegisteredUserRecord) => {
+    const cleanEmail = entry.email.trim().toLowerCase();
+    const existingKey = merged.has(entry.uid)
+      ? entry.uid
+      : cleanEmail && emailToKey.has(cleanEmail)
+      ? emailToKey.get(cleanEmail)!
+      : '';
+    if (!existingKey) {
+      merged.set(entry.uid, entry);
+      if (cleanEmail) emailToKey.set(cleanEmail, entry.uid);
+      return;
+    }
+    const prev = merged.get(existingKey)!;
+    const preferCloud = entry.source === 'cloud' && prev.source === 'local';
+    merged.set(existingKey, {
+      uid: preferCloud ? entry.uid : prev.uid || entry.uid,
+      email: prev.email || entry.email,
+      displayName: (preferCloud ? entry.displayName : prev.displayName) || entry.displayName || prev.displayName,
+      photoURL: (preferCloud ? entry.photoURL : prev.photoURL) || entry.photoURL || prev.photoURL,
+      createdAt: entry.createdAt < prev.createdAt ? entry.createdAt : prev.createdAt,
+      updatedAt: entry.updatedAt > prev.updatedAt ? entry.updatedAt : prev.updatedAt,
+      source: preferCloud ? 'cloud' : prev.source,
+    });
+    if (cleanEmail) emailToKey.set(cleanEmail, existingKey);
+  };
+
+  const cloudUsers = await fetchCloudRegisteredUsers().catch(() => null);
+  if (cloudUsers) {
+    for (const u of cloudUsers) upsert(u);
+  }
+
+  try {
+    const db = await getSqliteDb();
+    const rows = queryRows<Record<string, SqlValue>>(
+      db,
+      'SELECT uid, email, display_name, photo_url, created_at, updated_at FROM users ORDER BY updated_at DESC LIMIT 500'
+    );
+    for (const r of rows) {
+      const uid = String(r.uid || '').trim();
+      const email = String(r.email || '').trim().toLowerCase();
+      if (!uid && !email) continue;
+      upsert({
+        uid: uid || email,
+        email,
+        displayName: String(r.display_name || '').trim() || (email ? email.split('@')[0] : 'Store Member'),
+        photoURL: String(r.photo_url || '').trim(),
+        createdAt: String(r.created_at || new Date().toISOString()),
+        updatedAt: String(r.updated_at || new Date().toISOString()),
+        source: 'local',
+      });
+    }
+  } catch {
+    // Non-fatal SQLite read fallback
+  }
+
+  return Array.from(merged.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 export async function submitDeveloperProfile(

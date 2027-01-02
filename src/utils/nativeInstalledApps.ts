@@ -38,6 +38,7 @@ export interface BuildShelfNativeBridge {
   setKeepScreenOn?: (enabled: boolean) => void;
   getAppVersion?: () => string;
   signInWithGoogle?: (webClientId: string) => void;
+  signOutGoogle?: (webClientId: string) => void;
   openExternalUrl?: (url: string) => boolean;
   isBiometricAvailable?: () => boolean;
   authenticateBiometric?: (requestId: string, title: string, subtitle: string) => void;
@@ -641,6 +642,17 @@ export function openNativeExternalUrl(url: string): boolean {
 export function hasNativeGoogleSignIn(): boolean {
   const bridge = getNativeBridge();
   return Boolean(bridge && typeof bridge.signInWithGoogle === 'function');
+}
+
+/** Clear cached Play Services account selection on sign-out so next login can choose any account. */
+export function requestNativeGoogleSignOut(webClientId = ''): void {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.signOutGoogle !== 'function') return;
+  try {
+    bridge.signOutGoogle(webClientId);
+  } catch {
+    // Non-fatal on older APK builds
+  }
 }
 
 /** Launch native Google Sign-In picker in the Android APK and await the ID token result. */

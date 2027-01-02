@@ -51,6 +51,7 @@ import {
   claimDailyDiamonds,
   claimOfferReward,
   claimStudioPassMonthlyGift,
+  fetchAllDeveloperProfiles,
   fetchAppReviews,
   fetchDiamondsLeaderboard,
   fetchMyDeveloperProfile,
@@ -140,13 +141,14 @@ import { AppDetailModal } from './components/AppDetailModal.tsx';
 import type { PlayInstallState } from './components/PlayInstallProgress.tsx';
 import { LibraryDrawer } from './components/LibraryDrawer.tsx';
 import { SearchOverlay } from './components/SearchOverlay.tsx';
-import { AdminStudio } from './components/AdminStudio.tsx';
+import { AdminStudio, type AdminTab } from './components/AdminStudio.tsx';
 import { UpdatesPanel } from './components/UpdatesPanel.tsx';
 import { StoreVersionModal } from './components/StoreVersionModal.tsx';
 import { DownloadsPage } from './components/DownloadsPage.tsx';
 import { SettingsPage } from './components/SettingsPage.tsx';
 import { DeveloperPortal } from './components/DeveloperPortal.tsx';
 import { NotificationsOffersPage } from './components/NotificationsOffersPage.tsx';
+import { PortalLandingPage } from './components/PortalLandingPage.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { DiamondsOfferPopupModal } from './components/DiamondsOfferPopupModal.tsx';
 import { StudioPassModal } from './components/StudioPassModal.tsx';
@@ -213,7 +215,15 @@ function StudioStoreApp() {
   const [authReady, setAuthReady] = useState(false);
   const [staffAccess, setStaffAccess] = useState<StaffAccess>(NO_STAFF_ACCESS);
 
-  const [activeSection, setActiveSection] = useState<NavSection>('apps');
+  const [activeSection, setActiveSection] = useState<NavSection>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('view') === 'portal' || window.location.pathname.startsWith('/portal')) {
+        return 'portal';
+      }
+    }
+    return 'apps';
+  });
   const [browseTab, setBrowseTab] = useState<BrowseTab>('for-you');
   const [chartSort, setChartSort] = useState<ChartSort>('popular');
   const [checkingUpdates, setCheckingUpdates] = useState(false);
@@ -244,6 +254,8 @@ function StudioStoreApp() {
   const [selectedApp, setSelectedApp] = useState<StoreApp | null>(null);
   const [adminEditApp, setAdminEditApp] = useState<StoreApp | null>(null);
   const [adminReleaseApp, setAdminReleaseApp] = useState<StoreApp | null>(null);
+  const [adminInitialTab, setAdminInitialTab] = useState<AdminTab | undefined>(undefined);
+  const [pendingDeveloperRequests, setPendingDeveloperRequests] = useState<DeveloperProfile[]>([]);
   const [developerEditApp, setDeveloperEditApp] = useState<StoreApp | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const authGenRef = useRef(0);
@@ -761,6 +773,93 @@ function StudioStoreApp() {
         .length,
     [activeOffers, offerStates]
   );
+
+  const pendingDeveloperCount = staffAccess.isFullAdmin ? pendingDeveloperRequests.length : 0;
+  const totalUnreadNotifications = unreadOfferCount + pendingDeveloperCount;
+
+  const refreshPendingDeveloperRequests = useCallback(
+    async (notifyNew = false) => {
+      if (!user || !staffAccess.isFullAdmin) {
+        setPendingDeveloperRequests([]);
+        return;
+      }
+      try {
+        const list = await fetchAllDeveloperProfiles();
+        const pending = list.filter((p) => p.status === 'pending');
+        setPendingDeveloperRequests(pending);
+
+        if (notifyNew && pending.length > 0) {
+          const NOTIFIED_KEY = 'studiostore-notified-dev-uids-v1';
+          let notified: string[] = [];
+          try {
+            const raw = localStorage.getItem(NOTIFIED_KEY);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed)) notified = parsed.map(String);
+            }
+          } catch {
+            notified = [];
+          }
+          const notifiedSet = new Set(notified);
+          const fresh = pending.filter((p) => !notifiedSet.has(p.uid));
+          if (fresh.length > 0) {
+            const first = fresh[0];
+            const title =
+              fresh.length === 1
+                ? 'New Developer Portal request'
+                : `${fresh.length} new Developer Portal requests`;
+            const body =
+              fresh.length === 1
+                ? `${first.studioName || first.displayName} (${first.email}) applied for developer access.`
+                : `${first.studioName || first.displayName} and ${fresh.length - 1} other applicant(s) are waiting for review.`;
+            if (nativeAvailable) {
+              requestNativeNotificationPermission();
+              notifyNativeNewApp(`dev-req-${first.uid}`, title, body);
+            } else {
+              requestWebNotificationPermission();
+              showWebNotification(title, body, NOTIFICATION_ICON_SRC, `dev-req:${first.uid}`);
+            }
+            showToast(
+              fresh.length === 1
+                ? `Developer request from ${first.studioName || first.displayName}. Check Notifications.`
+                : `${fresh.length} pending developer requests waiting in Notifications.`
+            );
+            for (const p of fresh) notifiedSet.add(p.uid);
+            try {
+              localStorage.setItem(NOTIFIED_KEY, JSON.stringify(Array.from(notifiedSet).slice(-200)));
+            } catch {
+              // Ignore storage quota errors
+            }
+          }
+        }
+      } catch {
+        // Non-fatal background check
+      }
+    },
+    [user, staffAccess.isFullAdmin, nativeAvailable, showToast]
+  );
+
+  useEffect(() => {
+    if (!authReady || !cloudAuthReady) return;
+    if (!user || !staffAccess.isFullAdmin) {
+      setPendingDeveloperRequests([]);
+      return;
+    }
+    void refreshPendingDeveloperRequests(true);
+    const onFocus = () => {
+      void refreshPendingDeveloperRequests(true);
+    };
+    window.addEventListener('focus', onFocus);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshPendingDeveloperRequests(true);
+      }
+    }, 60000);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(intervalId);
+    };
+  }, [authReady, cloudAuthReady, user, staffAccess.isFullAdmin, refreshPendingDeveloperRequests]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -2383,6 +2482,7 @@ function StudioStoreApp() {
   const clearAdminIntent = useCallback(() => {
     setAdminEditApp(null);
     setAdminReleaseApp(null);
+    setAdminInitialTab(undefined);
   }, []);
 
   const clearDeveloperIntent = useCallback(() => {
@@ -2898,7 +2998,7 @@ function StudioStoreApp() {
         activeDownloadCount={
           managedDownloads.filter((d) => d.status === 'downloading' || d.status === 'paused').length
         }
-        unreadOfferCount={unreadOfferCount}
+        unreadOfferCount={totalUnreadNotifications}
         onOpenVersion={() => setVersionOpen(true)}
         diamonds={diamonds}
         diamondPulse={diamondPulse}
@@ -2943,6 +3043,11 @@ function StudioStoreApp() {
             onNotify={showToast}
             onConnectGoogle={handleSignIn}
             onRefreshAuth={refreshAuthenticatedUser}
+            pendingDeveloperCount={pendingDeveloperCount}
+            onDevelopersChanged={() => {
+              void refreshPendingDeveloperRequests(false);
+            }}
+            initialTab={adminInitialTab}
             initialEditApp={adminEditApp}
             initialReleaseApp={adminReleaseApp}
             onClearInitialIntent={clearAdminIntent}
@@ -2990,10 +3095,11 @@ function StudioStoreApp() {
             onSignOut={handleSignOut}
             onOpenStoreVersion={() => setVersionOpen(true)}
             onOpenDeveloperPortal={() => handleSelectSection('developer')}
+            onOpenPortal={() => handleSelectSection('portal')}
           />
         ) : activeSection === 'developer' ? (
           user ? (
-            <div className="max-w-5xl px-4 sm:px-6 lg:px-8 py-6">
+            <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 py-6">
               <DeveloperPortal
                 user={user}
                 profile={developerProfile}
@@ -3065,6 +3171,18 @@ function StudioStoreApp() {
             onNavigateSection={handleSelectSection}
             preRegisteredMap={preRegisteredBooleanMap}
             onTogglePreRegister={handleTogglePreRegister}
+            pendingDeveloperRequests={staffAccess.isFullAdmin ? pendingDeveloperRequests : []}
+            onReviewDeveloperRequests={() => {
+              setAdminInitialTab('developers');
+              handleSelectSection('admin');
+            }}
+          />
+        ) : activeSection === 'portal' ? (
+          <PortalLandingPage
+            apps={publicApps}
+            onExploreApp={() => handleSelectSection('apps')}
+            onOpenApp={(item) => setSelectedApp(item)}
+            onNotify={showToast}
           />
         ) : (
           <div>
@@ -3214,7 +3332,7 @@ function StudioStoreApp() {
                           shortcut.id === 'updates'
                             ? deviceEvaluation.updatesAvailable.length
                             : shortcut.id === 'offers'
-                              ? unreadOfferCount
+                              ? totalUnreadNotifications
                               : 0;
                         return (
                           <button
@@ -3704,7 +3822,7 @@ function StudioStoreApp() {
           setSelectedOfferId(null);
           handleSelectSection('offers');
         }}
-        unreadOfferCount={unreadOfferCount}
+        unreadOfferCount={totalUnreadNotifications}
         passExpiresAt={studioPassExpiresAt}
         passAppCount={passApps.length}
         onOpenStudioPass={() => setStudioPassOpen(true)}

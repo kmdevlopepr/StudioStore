@@ -31,6 +31,7 @@ import { isMobileAppEnvironment } from './utils/mobileFilePicker.ts';
 import {
   hasNativeGoogleSignIn,
   requestNativeGoogleSignIn,
+  requestNativeGoogleSignOut,
 } from './utils/nativeInstalledApps.ts';
 
 let firebaseApp: FirebaseApp | null = null;
@@ -527,11 +528,9 @@ export async function signInWithGoogle(): Promise<User> {
   }
 
   if (isCapacitorAndroidShell()) {
-    const launchAndroidWebFallback = async (emailHint?: string): Promise<User> => {
+    const launchAndroidWebFallback = async (): Promise<User> => {
       const fallbackProvider = new GoogleAuthProvider();
-      if (emailHint) {
-        fallbackProvider.setCustomParameters({ login_hint: emailHint });
-      }
+      fallbackProvider.setCustomParameters({ prompt: 'select_account' });
       const result = await signInWithPopup(firebaseAuth!, fallbackProvider);
       return result.user;
     };
@@ -563,7 +562,7 @@ export async function signInWithGoogle(): Promise<User> {
       ) {
         console.warn('Native Play Services reported code 10; attempting in-app browser Google Sign-In fallback...');
         try {
-          return await launchAndroidWebFallback(nativeRes.email);
+          return await launchAndroidWebFallback();
         } catch (popupErr) {
           const pMsg = popupErr instanceof Error ? popupErr.message : String(popupErr);
           if (pMsg.includes('popup-blocked')) {
@@ -683,6 +682,9 @@ export async function connectGoogleDrive(options?: {
 
 export async function signOutUser(): Promise<void> {
   clearDriveAccessToken(true);
+  if (isCapacitorAndroidShell()) {
+    requestNativeGoogleSignOut(googleOAuthClientId);
+  }
   if (!firebaseAuth) return;
   await firebaseSignOut(firebaseAuth);
 }

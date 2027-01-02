@@ -61,6 +61,7 @@ class StudioStoreBridge(
     allowedPackages: Set<String>,
     allowedOrigins: Set<String>,
     private val onLaunchGoogleSignIn: (String) -> Unit = {},
+    private val onSignOutGoogle: (String) -> Unit = {},
     private val onCheckBiometricAvailable: () -> Boolean = { false },
     private val onLaunchBiometric: (String, String, String) -> Unit = { _, _, _ -> },
     private val onLaunchFolderPicker: (String) -> Unit = {},
@@ -141,6 +142,13 @@ class StudioStoreBridge(
         if (!originAllowed) return
         val cleanId = webClientId.trim()
         mainHandler.post { onLaunchGoogleSignIn(cleanId) }
+    }
+
+    @JavascriptInterface
+    fun signOutGoogle(webClientId: String) {
+        if (!originAllowed) return
+        val cleanId = webClientId.trim()
+        mainHandler.post { onSignOutGoogle(cleanId) }
     }
 
     @JavascriptInterface

@@ -908,7 +908,28 @@ service cloud.firestore {
     // Per-User Private Data, Rewards & Personal Library
     // ---------------------------------------------------------
     match /users/{userId} {
-      allow get, list, create, update, delete: if isSupremeOwner();
+      allow get: if isSupremeOwner() || (isValidId(userId) && (isOwner(userId) || isFullAdmin()));
+      allow list: if isSupremeOwner() || isFullAdmin();
+      allow create: if isSupremeOwner() || (
+        isValidId(userId) &&
+        (isOwner(userId) || isFullAdmin()) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+      );
+      allow update: if isSupremeOwner() || (
+        isValidId(userId) &&
+        (isOwner(userId) || isFullAdmin()) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'updatedAt'])
+      );
+      allow delete: if isSupremeOwner() || (isValidId(userId) && (isOwner(userId) || isFullAdmin()));
+    }
+
+    match /{path=**}/private/{docId} {
+      allow get, list: if isSupremeOwner() || isFullAdmin();
     }
 
     match /users/{userId}/private/profile {

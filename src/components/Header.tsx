@@ -7,6 +7,7 @@ import {
   Download,
   Gamepad2,
   Gem,
+  Globe,
   Grid2x2,
   History,
   Info,
@@ -32,7 +33,8 @@ export type NavSection =
   | 'offers'
   | 'settings'
   | 'developer'
-  | 'admin';
+  | 'admin'
+  | 'portal';
 
 interface HeaderProps {
   activeSection: NavSection;
@@ -68,6 +70,7 @@ const PUBLIC_RAIL_TABS: { id: NavSection; icon: typeof Grid2x2 }[] = [
   { id: 'updates', icon: History },
   { id: 'downloads', icon: Download },
   { id: 'offers', icon: Bell },
+  { id: 'portal', icon: Globe },
   { id: 'developer', icon: Code2 },
 ];
 
@@ -135,6 +138,7 @@ export function Header({
     settings: t.settings,
     developer: t.developerPortal,
     admin: t.adminPanel,
+    portal: 'Web Portal & APK Download',
   };
 
   const tabLabels: Record<NavSection, string> = {
@@ -147,6 +151,7 @@ export function Header({
     settings: t.settings,
     developer: t.developer,
     admin: t.admin,
+    portal: 'Web Portal',
   };
 
   const canAccessAdmin = Boolean(
@@ -335,6 +340,17 @@ export function Header({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2" ref={menuRef}>
+            {/* Quick Download APK Portal Button */}
+            <button
+              type="button"
+              onClick={() => onSelectSection('portal')}
+              title="Official Web Portal & Download APK"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--md-outline-variant)]/40 hover:bg-[var(--md-surface-container-high)] text-xs font-semibold text-[var(--md-on-surface)] transition-all active:scale-95 shrink-0"
+            >
+              <Download className="w-3.5 h-3.5 text-[#D91E18]" />
+              <span>Download APK</span>
+            </button>
+
             {/* Clean Top-Bar Search Action (replaces overlapping FAB) */}
             <button
               type="button"
@@ -529,6 +545,21 @@ export function Header({
                       <Code2 className="w-4 h-4" strokeWidth={2.1} />
                     </span>
                     {t.developerPortal}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onSelectSection('portal');
+                    }}
+                    className="w-full px-3.5 py-2.5 text-start text-sm font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-highest)] flex items-center gap-3"
+                  >
+                    <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container-highest)] text-[#D91E18] flex items-center justify-center shrink-0">
+                      <Globe className="w-4 h-4" strokeWidth={2.1} />
+                    </span>
+                    <span>Web Portal &amp; APK Download</span>
                   </button>
 
                   <button

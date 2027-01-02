@@ -370,6 +370,10 @@
       "schema": { "$ref": "#/entities/AppReport" },
       "description": "Moderation reports submitted by users."
     },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "User directory entry containing UID, login email, display name, and avatar (restricted to owner and full admins)."
+    },
     "/users/{userId}/private/profile": {
       "schema": { "$ref": "#/entities/UserPrivateProfile" },
       "description": "Private PII profile isolated per user."

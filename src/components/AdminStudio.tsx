@@ -66,6 +66,7 @@ import {
   discardLocalOnlyApps,
   fetchAdminEmails,
   fetchAdmins,
+  fetchRegisteredUsers,
   getCloudAuthEmail,
   getUnsyncedLocalApps,
   hasCloudAuthSession,
@@ -113,6 +114,7 @@ import {
   ModerationQueueTab,
   StorefrontCustomizerTab,
 } from './AdminGovernanceTabs.tsx';
+import { AdminUsersTab } from './AdminUsersTab.tsx';
 
 export type AdminTab =
   | 'catalog'
@@ -121,6 +123,7 @@ export type AdminTab =
   | 'offers'
   | 'moderation'
   | 'developers'
+  | 'users'
   | 'analytics'
   | 'sql'
   | 'admins';
@@ -136,6 +139,8 @@ interface AdminStudioProps {
   onNotify: (message: string) => void;
   onConnectGoogle?: () => void;
   onRefreshAuth?: () => Promise<void>;
+  pendingDeveloperCount?: number;
+  onDevelopersChanged?: () => void;
   initialTab?: AdminTab;
   initialEditApp?: StoreApp | null;
   initialReleaseApp?: StoreApp | null;
@@ -153,12 +158,15 @@ export function AdminStudio({
   onNotify,
   onConnectGoogle,
   onRefreshAuth,
+  pendingDeveloperCount = 0,
+  onDevelopersChanged,
   initialTab = 'catalog',
   initialEditApp = null,
   initialReleaseApp = null,
   onClearInitialIntent,
 }: AdminStudioProps) {
   const [tab, setTab] = useState<AdminTab>(initialTab);
+  const [registeredUsersCount, setRegisteredUsersCount] = useState<number | null>(null);
   const [editingApp, setEditingApp] = useState<StoreApp | null>(initialEditApp);
   const [releaseApp, setReleaseApp] = useState<StoreApp | null>(initialReleaseApp);
   const [search, setSearch] = useState('');
@@ -374,8 +382,27 @@ export function AdminStudio({
     } else if (initialReleaseApp) {
       openReleaseDialog(initialReleaseApp);
       onClearInitialIntent();
+    } else if (initialTab && initialTab !== 'catalog') {
+      setTab(initialTab);
+      onClearInitialIntent();
     }
-  }, [initialEditApp, initialReleaseApp, onClearInitialIntent]);
+  }, [initialEditApp, initialReleaseApp, initialTab, onClearInitialIntent]);
+
+  useEffect(() => {
+    if (!staffAccess.isFullAdmin) {
+      setRegisteredUsersCount(null);
+      return;
+    }
+    let active = true;
+    fetchRegisteredUsers()
+      .then((list) => {
+        if (active) setRegisteredUsersCount(list.length);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [staffAccess.isFullAdmin, cloudConnected]);
 
   const loadTeam = async () => {
     setLoadingTeam(true);
@@ -423,7 +450,7 @@ export function AdminStudio({
   }, [staffAccess.isFullAdmin, tab]);
 
   useEffect(() => {
-    if (!staffAccess.isFullAdmin && tab === 'admins') {
+    if (!staffAccess.isFullAdmin && (tab === 'admins' || tab === 'users')) {
       setTab('catalog');
     }
   }, [staffAccess.isFullAdmin, tab]);
@@ -878,7 +905,7 @@ export function AdminStudio({
     (a) => a.status === 'draft' || a.status === 'unpublished'
   ).length;
 
-  const sidebarItems: { id: AdminTab; label: string; icon: typeof LayoutGrid }[] = [
+  const sidebarItems: { id: AdminTab; label: string; icon: typeof LayoutGrid; badge?: number }[] = [
     { id: 'catalog', label: 'Catalog', icon: LayoutGrid },
     { id: 'upload', label: editingApp ? 'Edit App' : 'Upload App', icon: FolderPlus },
     { id: 'moderation', label: 'Moderation', icon: Flag },
@@ -886,13 +913,19 @@ export function AdminStudio({
       ? [
           { id: 'storefront' as AdminTab, label: 'Storefront', icon: Palette },
           { id: 'offers' as AdminTab, label: 'Offers & Alerts', icon: Bell },
-          { id: 'developers' as AdminTab, label: 'Developers', icon: Code2 },
+          {
+            id: 'developers' as AdminTab,
+            label: 'Developers',
+            icon: Code2,
+            badge: pendingDeveloperCount > 0 ? pendingDeveloperCount : undefined,
+          },
+          { id: 'users' as AdminTab, label: 'Users', icon: Users },
         ]
       : []),
     { id: 'analytics', label: 'Analytics', icon: BarChart3 },
     { id: 'sql', label: 'SQL & GitHub', icon: Database },
     ...(staffAccess.isFullAdmin
-      ? [{ id: 'admins' as AdminTab, label: 'Team & Roles', icon: Users }]
+      ? [{ id: 'admins' as AdminTab, label: 'Team & Roles', icon: ShieldCheck }]
       : []),
   ];
 
@@ -945,7 +978,18 @@ export function AdminStudio({
                   }`}
                 >
                   <Icon className={`w-4 h-4 shrink-0 ${active ? 'animate-icon-pop' : ''}`} />
-                  {item.label}
+                  <span>{item.label}</span>
+                  {item.badge !== undefined && item.badge > 0 && (
+                    <span
+                      className={`ms-auto min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums ${
+                        active
+                          ? 'bg-white text-[#D91E18]'
+                          : 'bg-[#D91E18] text-white'
+                      }`}
+                    >
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -953,6 +997,14 @@ export function AdminStudio({
 
           {/* Internal Staff-Only Metrics */}
           <dl className="hidden lg:block pt-6 border-t border-slate-200 dark:border-zinc-800 space-y-3 text-sm">
+            {staffAccess.isFullAdmin && (
+              <div className="flex justify-between">
+                <dt className="text-slate-500 dark:text-zinc-400">Users</dt>
+                <dd className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                  {registeredUsersCount === null ? '—' : registeredUsersCount.toLocaleString()}
+                </dd>
+              </div>
+            )}
             <div className="flex justify-between">
               <dt className="text-slate-500 dark:text-zinc-400">Published</dt>
               <dd className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
@@ -1728,7 +1780,17 @@ export function AdminStudio({
           {tab === 'developers' && staffAccess.isFullAdmin && (
             <DeveloperApprovalsTab
               reviewerUid={user.uid}
+              onNotify={(msg) => {
+                onNotify(msg);
+                onDevelopersChanged?.();
+              }}
+            />
+          )}
+
+          {tab === 'users' && staffAccess.isFullAdmin && (
+            <AdminUsersTab
               onNotify={onNotify}
+              onCountChange={(cnt) => setRegisteredUsersCount(cnt)}
             />
           )}
 

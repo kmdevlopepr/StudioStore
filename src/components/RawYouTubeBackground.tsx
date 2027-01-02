@@ -12,20 +12,22 @@ interface RawYouTubeBackgroundProps {
   autoplayWithSound?: boolean;
 }
 
-const VIDEO_LOAD_TIMEOUT_MS = 9500;
+const VIDEO_LOAD_TIMEOUT_MS = 10000;
 const SOUND_AUTOPLAY_FALLBACK_MS = 1600;
-// Minimal 4% margin ensures zero edge bleed or iframe borders without aggressively cropping the video
-const CHROME_CROP_SCALE = 1.04;
+// Delay revealing the video slightly after PLAYING fires so YouTube finishes painting its
+// first real frame instead of flashing a black frame or play button overlay.
+const PLAYING_REVEAL_DELAY_MS = 380;
+// 18% overscan guarantees zero black edges, letterbox bars, or iframe chrome bleed at any aspect ratio.
+const CHROME_CROP_SCALE = 1.18;
 
 /**
  * Full-bleed raw chromeless background video player with seamless image fallback.
  * - Priority is always given to the video when a valid YouTube ID is provided.
  * - No YouTube controls, timeline, title, or "Play Sound" button.
- * - When `autoplayWithSound` is enabled, starts unmuted immediately. If the browser's
- *   autoplay policy blocks unmuted playback, falls back to muted playback so the video
- *   still renders and silently unmutes on the user's very first interaction.
- * - If no video is provided or the video errors / fails to play, seamlessly shows
- *   the fallback background or thumbnail image instead.
+ * - The background picture stays strictly ON TOP (z-10) until YouTube confirms active
+ *   frame playback, preventing any black screen or play-button flash while loading/buffering.
+ * - Uses true cover sizing without width clamping so the video fills 100% width and height
+ *   with zero black edges on every screen ratio (mobile portrait, desktop hero, wide banners).
  */
 export function RawYouTubeBackground({
   videoId,
@@ -38,6 +40,7 @@ export function RawYouTubeBackground({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const videoPlayingRef = useRef(false);
+  const revealTimerRef = useRef<number | null>(null);
   const needsGestureUnmuteRef = useRef(false);
 
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -56,15 +59,48 @@ export function RawYouTubeBackground({
     return buildYouTubeAutoplayEmbedUrl(videoId, !autoplayWithSound, { enableJsApi: true });
   }, [videoId, autoplayWithSound]);
 
+  const clearRevealTimer = () => {
+    if (revealTimerRef.current !== null) {
+      window.clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
+  };
+
+  const scheduleRevealPlaying = (immediate = false) => {
+    if (videoPlayingRef.current) return;
+    if (immediate) {
+      clearRevealTimer();
+      videoPlayingRef.current = true;
+      setVideoPlaying(true);
+      return;
+    }
+    if (revealTimerRef.current !== null) return;
+    revealTimerRef.current = window.setTimeout(() => {
+      revealTimerRef.current = null;
+      videoPlayingRef.current = true;
+      setVideoPlaying(true);
+    }, PLAYING_REVEAL_DELAY_MS);
+  };
+
+  const hideVideoToPoster = () => {
+    clearRevealTimer();
+    if (videoPlayingRef.current) {
+      videoPlayingRef.current = false;
+      setVideoPlaying(false);
+    }
+  };
+
   useEffect(() => {
     videoPlayingRef.current = videoPlaying;
   }, [videoPlaying]);
 
   useEffect(() => {
+    clearRevealTimer();
     setVideoPlaying(false);
     videoPlayingRef.current = false;
     setVideoFailed(false);
     needsGestureUnmuteRef.current = false;
+    return () => clearRevealTimer();
   }, [videoId, autoplayWithSound]);
 
   useEffect(() => {
@@ -85,7 +121,7 @@ export function RawYouTubeBackground({
     }
   };
 
-  // Track container dimensions so the 16:9 iframe always fills edge-to-edge
+  // Track container dimensions so the 16:9 iframe always covers edge-to-edge
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -134,15 +170,21 @@ export function RawYouTubeBackground({
       if (!payload) return;
 
       if (payload.event === 'onError') {
+        clearRevealTimer();
         setVideoFailed(true);
         setVideoPlaying(false);
+        videoPlayingRef.current = false;
         return;
       }
 
       if (payload.event === 'onStateChange') {
         const state = Number(payload.info);
         if (state === 1) {
-          setVideoPlaying(true);
+          // Wait briefly after PLAYING fires so first frame is painted before fading out poster
+          scheduleRevealPlaying(false);
+        } else if (state === -1 || state === 0 || state === 2 || state === 3 || state === 5) {
+          // Keep background picture visible during unstarted, ended, paused, buffering, or cued states
+          hideVideoToPoster();
         }
         return;
       }
@@ -150,14 +192,23 @@ export function RawYouTubeBackground({
       if (payload.event === 'infoDelivery' && payload.info && typeof payload.info === 'object') {
         const info = payload.info as Record<string, unknown>;
         if (info.error !== undefined && info.error !== null && info.error !== 0) {
+          clearRevealTimer();
           setVideoFailed(true);
           setVideoPlaying(false);
+          videoPlayingRef.current = false;
           return;
         }
+        const hasState = info.playerState !== undefined && info.playerState !== null;
         const playerState = Number(info.playerState);
         const currentTime = Number(info.currentTime);
-        if (playerState === 1 || (Number.isFinite(currentTime) && currentTime > 0.05)) {
-          setVideoPlaying(true);
+        if (Number.isFinite(currentTime) && currentTime > 0.25 && (!hasState || playerState === 1)) {
+          scheduleRevealPlaying(true);
+        } else if (hasState) {
+          if (playerState === 1) {
+            scheduleRevealPlaying(false);
+          } else if (playerState === -1 || playerState === 0 || playerState === 2 || playerState === 3 || playerState === 5) {
+            hideVideoToPoster();
+          }
         }
       }
     };
@@ -201,7 +252,7 @@ export function RawYouTubeBackground({
     };
   }, [videoId, autoplayWithSound, videoFailed]);
 
-  // Safety timeout: if YouTube fails to start playing at all, show fallback image seamlessly
+  // Safety timeout: if YouTube fails to start playing at all, stay cleanly on fallback image
   useEffect(() => {
     if (!videoId || videoPlaying || videoFailed) return;
     const timer = window.setTimeout(() => {
@@ -223,40 +274,28 @@ export function RawYouTubeBackground({
     postPlayerCommand({ event: 'command', func: 'playVideo', args: [] });
   };
 
-  // Compute exact 16:9 cover dimensions with minimal crop margin to avoid over-zooming
+  // True full-bleed 16:9 cover dimensions with zero width clamp so black edges never appear
   const coverStyle = useMemo(() => {
     const w = size.width;
     const h = size.height;
     if (w <= 0 || h <= 0) {
       return {
-        width: '100%',
-        height: '100%',
-        minWidth: '100%',
-        minHeight: '100%',
+        width: '120%',
+        height: '120%',
+        minWidth: '120%',
+        minHeight: '120%',
       };
     }
-    const containerRatio = w / h;
     const videoRatio = 16 / 9;
-    let finalW: number;
-    let finalH: number;
-
-    if (containerRatio >= videoRatio) {
-      finalW = Math.ceil(w * CHROME_CROP_SCALE);
-      finalH = Math.ceil(finalW / videoRatio);
-    } else {
-      finalH = Math.ceil(h * CHROME_CROP_SCALE);
-      finalW = Math.ceil(finalH * videoRatio);
-      // Prevent horizontal blowout on narrow tall mobile viewports
-      const maxAllowedW = Math.ceil(w * 1.32);
-      if (finalW > maxAllowedW && w >= 280) {
-        finalW = maxAllowedW;
-        finalH = Math.ceil(finalW / videoRatio);
-      }
-    }
+    const requiredH = Math.max(h, w / videoRatio);
+    const finalH = Math.ceil(requiredH * CHROME_CROP_SCALE);
+    const finalW = Math.ceil(finalH * videoRatio);
 
     return {
       width: `${finalW}px`,
       height: `${finalH}px`,
+      minWidth: `${finalW}px`,
+      minHeight: `${finalH}px`,
     };
   }, [size.width, size.height]);
 
@@ -267,31 +306,10 @@ export function RawYouTubeBackground({
   return (
     <div
       ref={containerRef}
-      className={`absolute inset-0 overflow-hidden bg-gradient-to-br ${gradientClass}`}
+      className={`absolute inset-0 isolate overflow-hidden bg-gradient-to-br ${gradientClass}`}
     >
       <div aria-hidden="true" className="pointer-events-none absolute inset-0">
-        {/* Fallback background banner / thumbnail image (visible immediately and whenever video is absent or fails) */}
-        {showPrimaryImg && (
-          <img
-            src={resolveImageUrl(fallbackImageUrl!)}
-            alt={alt}
-            referrerPolicy="no-referrer"
-            onError={() => setBgImgFailed(true)}
-            className="absolute inset-0 h-full w-full object-cover object-center"
-          />
-        )}
-
-        {showBlurImg && (
-          <img
-            src={resolveImageUrl(fallbackBlurImageUrl!)}
-            alt={alt}
-            referrerPolicy="no-referrer"
-            onError={() => setBlurImgFailed(true)}
-            className="absolute inset-0 h-full w-full scale-110 object-cover object-center blur-2xl opacity-80"
-          />
-        )}
-
-        {/* Raw chromeless YouTube background video (takes priority above the image once playing) */}
+        {/* Raw chromeless YouTube background video underneath the poster until playback is confirmed */}
         {shouldRenderVideo && (
           <iframe
             ref={iframeRef}
@@ -303,18 +321,46 @@ export function RawYouTubeBackground({
             tabIndex={-1}
             onLoad={handleIframeLoad}
             onError={() => {
+              clearRevealTimer();
               setVideoFailed(true);
               setVideoPlaying(false);
+              videoPlayingRef.current = false;
             }}
             style={coverStyle}
-            className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 border-0 transition-opacity duration-700 ${
-              videoPlaying ? 'opacity-100' : 'opacity-0'
-            }`}
+            className="pointer-events-none absolute left-1/2 top-1/2 z-0 -translate-x-1/2 -translate-y-1/2 border-0"
           />
         )}
 
+        {/* Cover poster layer stays strictly ON TOP (z-10) until video actively plays,
+            eliminating any black frame or YouTube play button flash during load/buffer. */}
+        <div
+          className={`absolute inset-0 z-10 overflow-hidden bg-gradient-to-br ${gradientClass} transition-opacity duration-500 ${
+            shouldRenderVideo && videoPlaying ? 'opacity-0' : 'opacity-100'
+          }`}
+        >
+          {showPrimaryImg && (
+            <img
+              src={resolveImageUrl(fallbackImageUrl!)}
+              alt={alt}
+              referrerPolicy="no-referrer"
+              onError={() => setBgImgFailed(true)}
+              className="absolute inset-0 h-full w-full object-cover object-center"
+            />
+          )}
+
+          {showBlurImg && (
+            <img
+              src={resolveImageUrl(fallbackBlurImageUrl!)}
+              alt={alt}
+              referrerPolicy="no-referrer"
+              onError={() => setBlurImgFailed(true)}
+              className="absolute inset-0 h-full w-full scale-110 object-cover object-center blur-2xl opacity-80"
+            />
+          )}
+        </div>
+
         {/* Shield layer so touches never interact with YouTube chrome directly */}
-        <div className="absolute inset-0 pointer-events-none" />
+        <div className="pointer-events-none absolute inset-0 z-20" />
       </div>
     </div>
   );

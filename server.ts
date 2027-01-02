@@ -194,6 +194,11 @@ async function startServer() {
     res.json({ ok: true, storage: 'google-drive' });
   });
 
+  const portalFilePath = path.join(__dirname, 'public', 'portal.html');
+  app.get(['/portal', '/download', '/portal.html'], (_req: Request, res: Response) => {
+    res.sendFile(portalFilePath);
+  });
+
   async function resolveDriveFinalInfo(
     fileId: string,
     signal: AbortSignal,

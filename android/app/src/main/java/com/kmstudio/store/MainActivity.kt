@@ -311,25 +311,21 @@ class MainActivity : BridgeActivity() {
                 .requestEmail()
                 .build()
             val client = GoogleSignIn.getClient(this, gso)
-            // Try silent sign-in with the device's already-authorized Google account first so
-            // users are never forced to re-enter their email and password after picking an account.
-            client.silentSignIn().addOnCompleteListener { silentTask ->
-                if (silentTask.isSuccessful) {
-                    val account = silentTask.result
-                    val idToken = account?.idToken
-                    if (!idToken.isNullOrBlank()) {
-                        storeBridge?.dispatchGoogleAuthResult(
-                            idToken = idToken,
-                            email = account.email,
-                            displayName = account.displayName,
-                            photoUrl = account.photoUrl?.toString(),
-                            error = null
-                        )
-                        return@addOnCompleteListener
-                    }
+            // Clear any cached account selection for this app (without revoking access or
+            // removing accounts from the phone) so Play Services always shows the native
+            // one-tap account picker with all Google accounts on the device.
+            client.signOut().addOnCompleteListener {
+                try {
+                    googleSignInLauncher.launch(client.signInIntent)
+                } catch (t: Throwable) {
+                    storeBridge?.dispatchGoogleAuthResult(
+                        idToken = null,
+                        email = null,
+                        displayName = null,
+                        photoUrl = null,
+                        error = t.message?.take(140) ?: "Could not open Google account picker."
+                    )
                 }
-                // Otherwise launch Play Services native account picker using accounts on the phone
-                googleSignInLauncher.launch(client.signInIntent)
             }
         } catch (t: Throwable) {
             storeBridge?.dispatchGoogleAuthResult(
@@ -339,6 +335,21 @@ class MainActivity : BridgeActivity() {
                 photoUrl = null,
                 error = t.message?.take(140) ?: "Could not start Google Sign-In."
             )
+        }
+    }
+
+    private fun signOutGoogle(webClientId: String) {
+        try {
+            val cleanClientId = webClientId.trim()
+            val gsoBuilder = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                .requestEmail()
+            if (cleanClientId.isNotEmpty()) {
+                gsoBuilder.requestIdToken(cleanClientId)
+            }
+            val client = GoogleSignIn.getClient(this, gsoBuilder.build())
+            client.signOut()
+        } catch (_: Throwable) {
+            // Non-fatal
         }
     }
 
@@ -642,6 +653,9 @@ class MainActivity : BridgeActivity() {
             allowedOrigins = ALLOWED_ORIGINS,
             onLaunchGoogleSignIn = { webClientId ->
                 launchGoogleSignIn(webClientId)
+            },
+            onSignOutGoogle = { webClientId ->
+                signOutGoogle(webClientId)
             },
             onCheckBiometricAvailable = {
                 canUseDeviceBiometric()

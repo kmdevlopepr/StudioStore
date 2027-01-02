@@ -1,5 +1,6 @@
 import {
   collection,
+  collectionGroup,
   deleteDoc,
   deleteField,
   doc,
@@ -48,6 +49,7 @@ import {
   type OfferItemKind,
   type Platform,
   type PreRegistration,
+  type RegisteredUserRecord,
   type Release,
   type ReleaseAvailability,
   type ReportReason,
@@ -2808,29 +2810,41 @@ export async function deleteCloudPreRegistration(uid: string, appId: string): Pr
 
 export async function syncCloudUserPrivateProfile(user: StoreUser): Promise<void> {
   if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== user.uid) return;
-  const ref = doc(db, 'users', user.uid, 'private', 'profile');
+  const firestore = db;
+  const ref = doc(firestore, 'users', user.uid, 'private', 'profile');
+  const dirRef = doc(firestore, 'users', user.uid);
   const cleanEmail = (user.email || '').trim().toLowerCase().slice(0, 200);
   if (!cleanEmail) return;
-  const runWrite = async (useClientNow: boolean) => {
-    const snap = await getDoc(ref);
+  const cleanName = (user.displayName || '').trim().slice(0, 100);
+  const cleanPhoto = isValidUrlForRules(user.photoURL || '');
+
+  const upsertProfileDoc = async (docRef: typeof ref, useClientNow: boolean) => {
+    const snap = await getDoc(docRef);
     const ts = writeTimestamp(useClientNow);
     if (snap.exists()) {
-      await updateDoc(ref, {
+      await updateDoc(docRef, {
         email: cleanEmail,
-        displayName: (user.displayName || '').slice(0, 100),
-        photoURL: isValidUrlForRules(user.photoURL || ''),
+        displayName: cleanName,
+        photoURL: cleanPhoto,
         updatedAt: ts,
       });
     } else {
-      await setDoc(ref, {
+      await setDoc(docRef, {
         uid: user.uid,
         email: cleanEmail,
-        displayName: (user.displayName || '').slice(0, 100),
-        photoURL: isValidUrlForRules(user.photoURL || ''),
+        displayName: cleanName,
+        photoURL: cleanPhoto,
         createdAt: ts,
         updatedAt: ts,
       });
     }
+  };
+
+  const runWrite = async (useClientNow: boolean) => {
+    await Promise.all([
+      upsertProfileDoc(ref, useClientNow),
+      upsertProfileDoc(dirRef, useClientNow).catch(() => {}),
+    ]);
   };
   try {
     await runWrite(false);
@@ -2840,6 +2854,73 @@ export async function syncCloudUserPrivateProfile(user: StoreUser): Promise<void
       await runWrite(true).catch(() => {});
     }
   }
+}
+
+export async function fetchCloudRegisteredUsers(): Promise<RegisteredUserRecord[] | null> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser?.emailVerified) return null;
+  const firestore = db;
+  const byKey = new Map<string, RegisteredUserRecord>();
+  let anySucceeded = false;
+
+  const mergeEntry = (raw: DocumentData, fallbackUid: string) => {
+    const uid = String(raw.uid || fallbackUid || '').trim();
+    const email = String(raw.email || '').trim().toLowerCase();
+    if (!uid && !email) return;
+    const key = uid || email;
+    const displayName = String(raw.displayName || '').trim();
+    const photoURL = String(raw.photoURL || '').trim();
+    const createdAt = toIsoString(raw.createdAt);
+    const updatedAt = toIsoString(raw.updatedAt);
+
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, {
+        uid: uid || key,
+        email,
+        displayName: displayName || (email ? email.split('@')[0] : 'Store Member'),
+        photoURL,
+        createdAt,
+        updatedAt,
+        source: 'cloud',
+      });
+      return;
+    }
+
+    byKey.set(key, {
+      uid: prev.uid || uid,
+      email: prev.email || email,
+      displayName: displayName || prev.displayName,
+      photoURL: photoURL || prev.photoURL,
+      createdAt: createdAt < prev.createdAt ? createdAt : prev.createdAt,
+      updatedAt: updatedAt > prev.updatedAt ? updatedAt : prev.updatedAt,
+      source: 'cloud',
+    });
+  };
+
+  try {
+    const usersSnap = await getDocs(query(collection(firestore, 'users'), limit(500)));
+    anySucceeded = true;
+    for (const d of usersSnap.docs) {
+      mergeEntry(d.data(), d.id);
+    }
+  } catch {
+    // Rules may not be deployed yet or caller may rely on collectionGroup fallback
+  }
+
+  try {
+    const profilesSnap = await getDocs(query(collectionGroup(firestore, 'private'), limit(500)));
+    anySucceeded = true;
+    for (const d of profilesSnap.docs) {
+      if (d.id !== 'profile') continue;
+      const parentUid = d.ref.parent.parent?.id || '';
+      mergeEntry(d.data(), parentUid);
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+
+  if (!anySucceeded) return null;
+  return Array.from(byKey.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 export async function fetchCloudUserDownloads(uid: string): Promise<UserDownload[] | null> {

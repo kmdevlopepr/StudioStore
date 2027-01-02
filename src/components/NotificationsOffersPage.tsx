@@ -5,6 +5,7 @@ import {
   Check,
   CheckCheck,
   Clock,
+  Code2,
   EyeOff,
   Gem,
   Gift,
@@ -15,7 +16,7 @@ import {
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
-import type { OfferBadgeKind, StoreApp, StoreOfferItem, UserOfferState } from '../types.ts';
+import type { DeveloperProfile, OfferBadgeKind, StoreApp, StoreOfferItem, UserOfferState } from '../types.ts';
 import { DEFAULT_OFFER_BANNER } from '../data/showcaseOffers.ts';
 import { useLanguage } from '../i18n.tsx';
 import { resolveImageUrl } from '../utils/imageUrl.ts';
@@ -47,6 +48,8 @@ interface NotificationsOffersPageProps {
   onNavigateSection: (section: NavSection) => void;
   preRegisteredMap?: Record<string, boolean>;
   onTogglePreRegister?: (app: StoreApp) => void;
+  pendingDeveloperRequests?: DeveloperProfile[];
+  onReviewDeveloperRequests?: () => void;
 }
 
 function formatRelativeTime(isoDate: string, lang: 'en' | 'ar'): string {
@@ -156,6 +159,8 @@ export function NotificationsOffersPage({
   onNavigateSection,
   preRegisteredMap,
   onTogglePreRegister,
+  pendingDeveloperRequests = [],
+  onReviewDeveloperRequests,
 }: NotificationsOffersPageProps) {
   const { t, lang } = useLanguage();
   const [selectedOfferId, setSelectedOfferId] = useState<string | null>(initialOfferId || null);
@@ -525,8 +530,83 @@ export function NotificationsOffersPage({
       </div>
 
       {/* Chronological Feed List */}
-      <div className="max-w-4xl px-2 sm:px-6 lg:px-8 py-3">
-        {visibleOffers.length === 0 ? (
+      <div className="max-w-4xl px-2 sm:px-6 lg:px-8 py-3 space-y-3">
+        {pendingDeveloperRequests.length > 0 && (
+          <section className="mx-1 sm:mx-0 rounded-3xl border border-amber-300/70 dark:border-amber-700/60 bg-amber-50/75 dark:bg-amber-950/25 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="w-9 h-9 rounded-2xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                  <Code2 className="w-4.5 h-4.5" strokeWidth={2.2} />
+                </span>
+                <div>
+                  <h3 className="font-display text-sm font-bold text-[var(--md-on-surface)]">
+                    Developer Portal Requests ({pendingDeveloperRequests.length})
+                  </h3>
+                  <p className="text-xs text-[var(--md-on-surface-variant)]">
+                    Pending applications waiting for admin review
+                  </p>
+                </div>
+              </div>
+              {onReviewDeveloperRequests && (
+                <button
+                  type="button"
+                  onClick={onReviewDeveloperRequests}
+                  className="px-4 py-1.5 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-xs font-semibold transition-colors"
+                >
+                  Review requests
+                </button>
+              )}
+            </div>
+
+            <div className="divide-y divide-amber-200/60 dark:divide-amber-800/40">
+              {pendingDeveloperRequests.map((dev) => {
+                const rawTs = dev.updatedAt || dev.createdAt;
+                const isoTs =
+                  typeof rawTs === 'string'
+                    ? rawTs
+                    : rawTs &&
+                      typeof rawTs === 'object' &&
+                      'toDate' in rawTs &&
+                      typeof (rawTs as { toDate: () => Date }).toDate === 'function'
+                    ? (rawTs as { toDate: () => Date }).toDate().toISOString()
+                    : '';
+                const relativeTime = isoTs ? formatRelativeTime(isoTs, lang) : '';
+                return (
+                  <button
+                    key={dev.uid}
+                    type="button"
+                    onClick={onReviewDeveloperRequests}
+                    className="w-full py-2.5 flex items-start justify-between gap-3 text-start hover:opacity-90 transition-opacity"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
+                        {dev.studioName || dev.displayName}{' '}
+                        <span className="font-normal text-[var(--md-on-surface-variant)]">
+                          ({dev.displayName})
+                        </span>
+                      </p>
+                      <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
+                        Applied with {dev.email || dev.contactEmail}
+                      </p>
+                    </div>
+                    <div className="flex flex-col items-end gap-0.5 shrink-0">
+                      <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-800 dark:text-amber-200 text-[10px] font-bold uppercase">
+                        Pending
+                      </span>
+                      {relativeTime && (
+                        <span className="text-[11px] text-[var(--md-on-surface-variant)]">
+                          {relativeTime}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {visibleOffers.length === 0 && pendingDeveloperRequests.length === 0 ? (
           <div className="my-8 mx-2 rounded-[28px] bg-[var(--md-surface-container)] p-10 text-center space-y-3">
             <div className="w-14 h-14 rounded-2xl bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] flex items-center justify-center mx-auto">
               <BellOff className="w-6 h-6" strokeWidth={1.9} />
@@ -550,7 +630,7 @@ export function NotificationsOffersPage({
               </button>
             )}
           </div>
-        ) : (
+        ) : visibleOffers.length > 0 ? (
           <div className="divide-y divide-[var(--md-outline-variant)]/20">
             {visibleOffers.map((offer) => {
               const state = offerStates[offer.id];
@@ -716,7 +796,7 @@ export function NotificationsOffersPage({
               );
             })}
           </div>
-        )}
+        ) : null}
 
         {visibleOffers.length > 0 && dismissedOffers.length > 0 && (
           <div className="pt-4 text-center">

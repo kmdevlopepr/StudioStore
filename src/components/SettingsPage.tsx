@@ -48,6 +48,7 @@ interface SettingsPageProps {
   onSignOut: () => void;
   onOpenStoreVersion: () => void;
   onOpenDeveloperPortal: () => void;
+  onOpenPortal?: () => void;
   detectedCountry?: string;
 }
 
@@ -98,6 +99,7 @@ export function SettingsPage({
   onSignOut,
   onOpenStoreVersion,
   onOpenDeveloperPortal,
+  onOpenPortal,
   detectedCountry = '',
 }: SettingsPageProps) {
   const { lang, setLang, t } = useLanguage();
@@ -572,6 +574,16 @@ export function SettingsPage({
               <RefreshCw className="h-3.5 w-3.5" />
               Check for updates
             </button>
+            {onOpenPortal && (
+              <button
+                type="button"
+                onClick={onOpenPortal}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-4 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 dark:bg-white/10 dark:text-white dark:hover:bg-white/15"
+              >
+                <Globe className="h-3.5 w-3.5 text-[#D91E18]" />
+                Web Portal &amp; APK
+              </button>
+            )}
           </div>
         </div>
       </section>
