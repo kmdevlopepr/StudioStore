@@ -18,7 +18,7 @@ import {
   UserCircle2,
   Wrench,
 } from 'lucide-react';
-import { STORE_VERSION, type StaffAccess, type StoreUser } from '../types.ts';
+import { STORE_RELEASE_CHANNEL, STORE_VERSION, type StaffAccess, type StoreUser } from '../types.ts';
 import { useLanguage } from '../i18n.tsx';
 import { HEADER_LOGO_SRC } from './SplashScreen.tsx';
 import { PassMemberBadge } from './StoreIcons.tsx';
@@ -72,7 +72,7 @@ const PUBLIC_RAIL_TABS: { id: NavSection; icon: typeof Grid2x2 }[] = [
 ];
 
 const ROLE_LABELS: Record<NonNullable<StaffAccess['role']>, string> = {
-  owner: 'Owner',
+  owner: 'Supreme Owner',
   admin: 'Administrator',
   moderator: 'Moderator',
   developer: 'Developer',
@@ -284,7 +284,7 @@ export function Header({
             <button
               type="button"
               onClick={onOpenVersion}
-              title={`KM TECHNOLOGIES · Studio Store v${STORE_VERSION}`}
+              title={`KM TECHNOLOGIES · Studio Store v${STORE_VERSION} (${STORE_RELEASE_CHANNEL})`}
               className="w-full hidden lg:flex items-center gap-3 px-4 py-2 rounded-full text-[11px] font-mono text-[var(--md-on-surface-variant)]/80 hover:text-[var(--md-primary)] hover:bg-[var(--md-surface-container-high)] transition-colors"
             >
               <Info className="w-3.5 h-3.5" />

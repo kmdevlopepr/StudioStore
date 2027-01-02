@@ -171,7 +171,7 @@ export const FIELD_LIMITS = {
   packageNameMax: 120,
   minAndroidMax: 32,
   apkArchMax: 32,
-  coverDataUrlMax: 140000,
+  coverDataUrlMax: 200000,
   ageRatingSystemMax: 24,
   ageRatingValueMax: 24,
   tagMax: 32,
@@ -208,15 +208,16 @@ export const FIELD_PATTERNS = {
   version: /^[0-9a-zA-Z._+-]+$/,
   date: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/,
   sha256: /^$|^[a-fA-F0-9]{64}$/,
-  httpOrEmpty: /^$|^https?:\/\/[^\s]+$|^\.?\/[a-zA-Z0-9_./?&=+%~-]+$/,
-  githubOrEmpty: /^$|^https:\/\/github\.com\/[^\s]+$/,
+  httpOrEmpty: /^$|^https?:\/\/[^\s]+$|^\.?\/[^\s]+$/,
+  githubOrEmpty: /^$|^https:\/\/github\.com\/[^\s]+$/i,
   packageName: /^$|^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/,
   emailId: /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/,
-  safeCoverDataUrl: /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/,
+  safeCoverDataUrl: /^data:image\/(png|jpeg|jpg|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon|svg\+xml);base64,[A-Za-z0-9+/=]+$/i,
 } as const;
 
-export const STORE_VERSION = '3.0.0';
-export const STORE_RELEASE_DATE = '2026-12-27';
+export const STORE_VERSION = '3.1.0';
+export const STORE_RELEASE_DATE = '2027-01-02';
+export const STORE_RELEASE_CHANNEL = 'Final Release';
 export const DIAMONDS_PER_DOWNLOAD = 25;
 export const DIAMONDS_DAILY_BONUS = 10;
 export const STUDIO_PASS_DIAMOND_PRICE = 700;
@@ -225,7 +226,21 @@ export const STUDIO_PASS_DAILY_BONUS = 20;
 export const STUDIO_PASS_MONTHLY_GIFT = 150;
 export const STUDIO_PASS_DOWNLOAD_MULTIPLIER = 1.5;
 
-export const BOOTSTRAP_ADMIN_EMAIL = 'khaleddzbessnes1@gmail.com';
+export const BOOTSTRAP_ADMIN_EMAIL = 'khaledmokdad831@gmail.com';
+export const BOOTSTRAP_OWNER_UID = 'NooVIPZmBqUGrVqr9DStEoBn5tS2';
+export const BOOTSTRAP_OWNER_EMAILS = [
+  'khaledmokdad831@gmail.com',
+  'khaleddzbessnes1@gmail.com',
+] as const;
+
+export function isBootstrapOwnerEmail(email?: string | null): boolean {
+  const clean = (email || '').trim().toLowerCase();
+  return clean !== '' && (BOOTSTRAP_OWNER_EMAILS as readonly string[]).includes(clean);
+}
+
+export function isSupremeOwnerIdentity(uid?: string | null, email?: string | null): boolean {
+  return (uid || '').trim() === BOOTSTRAP_OWNER_UID || isBootstrapOwnerEmail(email);
+}
 
 export interface StoreUser {
   uid: string;

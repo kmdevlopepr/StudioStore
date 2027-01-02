@@ -22,9 +22,9 @@ import {
 } from 'lucide-react';
 import {
   APP_STATUS_LABELS,
-  BOOTSTRAP_ADMIN_EMAIL,
   CATEGORY_LABELS,
   REPORT_REASON_LABELS,
+  isSupremeOwnerIdentity,
   type AppFormInput,
   type AppReport,
   type DeveloperProfile,
@@ -132,7 +132,7 @@ export function DeveloperPortal({
   const [driveError, setDriveError] = useState('');
   const [connectingDrive, setConnectingDrive] = useState(false);
 
-  const isOwner = user.isOwner || (user.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  const isOwner = user.isOwner || isSupremeOwnerIdentity(user.uid, user.email);
   const isStaffMember = Boolean(isOwner || staffAccess?.isStaff);
   const isApproved =
     profile?.status === 'approved' || Boolean(staffAccess?.isDeveloper) || isStaffMember;

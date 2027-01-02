@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Copy,
   Database,
@@ -9,6 +10,8 @@ import {
   FileText,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import type { Release, StoreApp } from '../types.ts';
@@ -20,7 +23,7 @@ import {
   syncFromRepositoryDatabase,
   type DatabaseStats,
 } from '../db/sqliteEngine.ts';
-import { fetchAppReleases } from '../services/storeService.ts';
+import { fetchAppReleases, rebuildStoreDatabases } from '../services/storeService.ts';
 import {
   formatBytes,
   generateCatalogJson,
@@ -37,6 +40,7 @@ type ExportTab = 'seed' | 'schema' | 'json' | 'readme';
 
 interface GitHubSqlExportPanelProps {
   apps: StoreApp[];
+  isFullAdmin?: boolean;
   onNotify: (message: string) => void;
   onDatabaseChanged?: () => void;
 }
@@ -50,6 +54,7 @@ const SOURCE_LABELS: Record<DatabaseStats['source'], string> = {
 
 export function GitHubSqlExportPanel({
   apps,
+  isFullAdmin = false,
   onNotify,
   onDatabaseChanged,
 }: GitHubSqlExportPanelProps) {
@@ -60,6 +65,7 @@ export function GitHubSqlExportPanel({
   const [stats, setStats] = useState<DatabaseStats | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmFullWipe, setConfirmFullWipe] = useState(false);
 
   const loadStats = useCallback(async () => {
     try {
@@ -206,6 +212,37 @@ export function GitHubSqlExportPanel({
     }
   };
 
+  const handleRebuildSchemaAndPermissions = async () => {
+    setBusyAction('rebuild_schema');
+    try {
+      const res = await rebuildStoreDatabases({ mode: 'schema_and_local' });
+      setStats(res.stats);
+      onDatabaseChanged?.();
+      onNotify('Rebuilt SQLite engine and re-seeded cloud permissions, config, and schema v2.');
+    } catch (err) {
+      onNotify(getReadableErrorMessage(err, 'Could not rebuild database schema & permissions.'));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleFullWipeAndRebuild = async () => {
+    setBusyAction('wipe_all');
+    try {
+      const res = await rebuildStoreDatabases({ mode: 'wipe_all' });
+      setStats(res.stats);
+      setConfirmFullWipe(false);
+      onDatabaseChanged?.();
+      onNotify(
+        `Destroyed & rebuilt cloud + local databases (${res.deletedApps} apps, ${res.deletedReports} reports cleared).`
+      );
+    } catch (err) {
+      onNotify(getReadableErrorMessage(err, 'Could not wipe and rebuild entire database.'));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div>
@@ -324,6 +361,77 @@ export function GitHubSqlExportPanel({
           )}
         </div>
       </div>
+
+      {isFullAdmin && (
+        <div className="rounded-[24px] border border-red-200/80 dark:border-red-900/50 bg-red-50/50 dark:bg-red-950/15 p-5 space-y-4">
+          <div className="flex items-start gap-3">
+            <span className="w-9 h-9 rounded-2xl bg-red-500/15 text-[#D91E18] dark:text-[#FF8A85] flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-4 h-4" />
+            </span>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Cloud &amp; Local Database Rebuild
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-zinc-400 mt-1 leading-relaxed">
+                Repair or rebuild Cloud Firestore permissions (<code className="font-mono">admins</code>,{' '}
+                <code className="font-mono">adminEmails</code>, <code className="font-mono">storeConfig</code>,{' '}
+                <code className="font-mono">system/schema</code>) and recreate the clean local SQLite v2 IndexedDB engine.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={handleRebuildSchemaAndPermissions}
+              className="min-h-[40px] px-4 rounded-full bg-[#111318] dark:bg-white text-white dark:text-[#111318] text-xs font-semibold inline-flex items-center gap-2 hover:opacity-90 transition-opacity disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${busyAction === 'rebuild_schema' ? 'animate-spin' : ''}`}
+              />
+              {busyAction === 'rebuild_schema'
+                ? 'Rebuilding schema...'
+                : 'Rebuild Schema & Permissions (Keep Apps)'}
+            </button>
+
+            {!confirmFullWipe ? (
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => setConfirmFullWipe(true)}
+                className="min-h-[40px] px-4 rounded-full border border-red-300 dark:border-red-800/80 bg-white dark:bg-[#111318] text-red-700 dark:text-red-300 hover:bg-red-500/10 text-xs font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-60"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Destroy &amp; Wipe Entire Database
+              </button>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-red-600/12 border border-red-500/30 px-3.5 py-2">
+                <AlertTriangle className="w-4 h-4 text-[#D91E18] shrink-0" />
+                <span className="text-xs font-semibold text-red-800 dark:text-red-200">
+                  Delete ALL cloud apps, releases, reviews, reports &amp; local SQLite and rebuild fresh?
+                </span>
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={handleFullWipeAndRebuild}
+                  className="px-3 py-1 rounded-full bg-[#D91E18] hover:bg-[#B31410] text-white text-xs font-semibold disabled:opacity-60"
+                >
+                  {busyAction === 'wipe_all' ? 'Wiping & rebuilding...' : 'Yes, Destroy & Rebuild'}
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => setConfirmFullWipe(false)}
+                  className="px-2.5 py-1 text-xs font-semibold text-slate-600 dark:text-zinc-300"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Quick 3-step GitHub Pages Hosting Strip */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 border-y border-slate-200 dark:border-slate-800 py-5">

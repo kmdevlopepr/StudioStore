@@ -15,7 +15,12 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { STORE_DEVELOPER_INFO, STORE_RELEASE_DATE, STORE_VERSION } from '../types.ts';
+import {
+  STORE_DEVELOPER_INFO,
+  STORE_RELEASE_CHANNEL,
+  STORE_RELEASE_DATE,
+  STORE_VERSION,
+} from '../types.ts';
 import { useLanguage } from '../i18n.tsx';
 import { BRAND_ICON_SRC } from './SplashScreen.tsx';
 
@@ -31,6 +36,14 @@ const STORE_RELEASES = [
     version: STORE_VERSION,
     date: STORE_RELEASE_DATE,
     current: true,
+    stage: STORE_RELEASE_CHANNEL,
+    notes:
+      'Graduated from beta to Final Release (v3.1.0): Supreme Owner database and store administration, hardened Firestore image and link publishing, unified app deletion cleanup, and improved Android APK release delivery.',
+  },
+  {
+    version: '3.0.0',
+    date: '2026-12-27',
+    current: false,
     notes:
       'Added Google Sign-In alongside email accounts, streamlined the storefront catalog for published apps, enforced biometric verification for Diamond purchases and downloads, and polished Material Design 3 visuals.',
   },
@@ -158,9 +171,14 @@ export function StoreVersionModal({
               <h3 className="font-display text-xl font-extrabold text-[#111318] dark:text-white leading-none">
                 Studio <span className="text-[#D91E18]">Store</span>
               </h3>
-              <p className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[11.5px] font-mono font-semibold text-[#B31410] dark:text-[#FF8A85]">
-                v{STORE_VERSION}
-              </p>
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <p className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FDECEC] dark:bg-[#D91E18]/20 text-[11.5px] font-mono font-semibold text-[#B31410] dark:text-[#FF8A85]">
+                  v{STORE_VERSION}
+                </p>
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold">
+                  {lang === 'ar' ? 'الإصدار النهائي' : STORE_RELEASE_CHANNEL}
+                </span>
+              </div>
               <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
                 {STORE_RELEASE_DATE}
               </p>

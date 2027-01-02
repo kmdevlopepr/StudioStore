@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import {
   STORE_DEVELOPER_INFO,
+  STORE_RELEASE_CHANNEL,
   STORE_RELEASE_DATE,
   STORE_VERSION,
   type DeveloperProfile,
@@ -517,7 +518,7 @@ export function SettingsPage({
             </div>
             <div>
               <p className="text-sm font-bold text-slate-900 dark:text-white">
-                Studio Store v{STORE_VERSION}
+                Studio Store v{STORE_VERSION} · {STORE_RELEASE_CHANNEL}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Released {STORE_RELEASE_DATE}

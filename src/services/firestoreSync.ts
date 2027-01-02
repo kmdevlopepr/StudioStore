@@ -22,11 +22,17 @@ import { auth, db, handleFirestoreError, OperationType } from '../firebase.ts';
 import { normalizePromoVideoUrl } from '../utils/youtube.ts';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
+  BOOTSTRAP_OWNER_EMAILS,
+  BOOTSTRAP_OWNER_UID,
+  DEFAULT_STORE_CONFIG,
   FIELD_LIMITS,
   FIELD_PATTERNS,
   LISTING_CATEGORY_IDS,
   STUDIO_PASS_DURATION_DAYS,
+  isBootstrapOwnerEmail,
+  isSupremeOwnerIdentity,
   type AdminEmailRecord,
+  type AdminRecord,
   type AppCategory,
   type AppDailyStat,
   type AppReport,
@@ -50,8 +56,10 @@ import {
   type StoreApp,
   type StoreConfig,
   type StoreOfferItem,
+  type StoreUser,
   type TrendingItem,
   type UserBookmark,
+  type UserDownload,
   type UserOfferState,
 } from '../types.ts';
 
@@ -257,13 +265,15 @@ function isValidUrlForRules(url: string): string {
   return '';
 }
 
+const SAFE_DATA_IMAGE_PREFIX = /^data:image\/(png|jpeg|jpg|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
+
 function isValidCoverForRules(url: string): string {
   const trimmed = (url || '').trim().replace(/^https?:\/\//i, (m) => m.toLowerCase());
   if (!trimmed) return '';
   if (
     trimmed.length >= 24 &&
     trimmed.length <= FIELD_LIMITS.coverDataUrlMax &&
-    FIELD_PATTERNS.safeCoverDataUrl.test(trimmed)
+    SAFE_DATA_IMAGE_PREFIX.test(trimmed)
   ) {
     return trimmed;
   }
@@ -654,20 +664,13 @@ function findAppRuleViolations(
   }
   const validCover = (v: unknown): boolean => {
     if (typeof v !== 'string') return false;
-    if (
-      v.length <= 500 &&
-      (v === '' || /^https?:\/\/\S+$/.test(v) || /^\.?\/[a-zA-Z0-9_./?&=+%~-]+$/.test(v))
-    ) {
+    if (v.length <= 500 && FIELD_PATTERNS.httpOrEmpty.test(v)) {
       return true;
     }
     return (
       v.length >= 24 &&
-      v.length <= 200000 &&
-      (v.startsWith('data:image/png;base64,') ||
-        v.startsWith('data:image/jpeg;base64,') ||
-        v.startsWith('data:image/webp;base64,') ||
-        v.startsWith('data:image/gif;base64,') ||
-        v.startsWith('data:image/svg+xml;base64,'))
+      v.length <= FIELD_LIMITS.coverDataUrlMax &&
+      SAFE_DATA_IMAGE_PREFIX.test(v)
     );
   };
   if (!validCover(payload.coverUrl)) issues.push(`coverUrl:${summarizeMediaField(payload.coverUrl)}`);
@@ -684,20 +687,12 @@ function findAppRuleViolations(
   }
   if ('promoVideoUrl' in payload) {
     const pv = payload.promoVideoUrl;
-    if (
-      typeof pv !== 'string' ||
-      pv.length > 500 ||
-      !(pv === '' || /^https?:\/\/[\S]+$/i.test(pv) || /^\.?\/[a-zA-Z0-9_./?&=+%~-]+$/.test(pv))
-    ) {
+    if (typeof pv !== 'string' || pv.length > 500 || !FIELD_PATTERNS.httpOrEmpty.test(pv)) {
       issues.push(`promoVideoUrl:${summarizeMediaField(pv)}`);
     }
   }
   const dl = payload.downloadUrl;
-  if (
-    typeof dl !== 'string' ||
-    dl.length > 500 ||
-    !(dl === '' || /^https?:\/\/\S+$/.test(dl) || /^\.?\/[a-zA-Z0-9_./?&=+%~-]+$/.test(dl))
-  ) {
+  if (typeof dl !== 'string' || dl.length > 500 || !FIELD_PATTERNS.httpOrEmpty.test(dl)) {
     issues.push(`downloadUrl:${summarizeMediaField(dl)}`);
   }
   const gh = payload.githubRepoUrl;
@@ -990,27 +985,48 @@ export async function upsertCloudApp(
     return { editableFields, createPayload };
   };
 
+  const areCloudFieldValuesEqual = (a: unknown, b: unknown): boolean => {
+    if (Object.is(a, b)) return true;
+    if (Array.isArray(a) && Array.isArray(b)) {
+      if (a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i += 1) {
+        if (!areCloudFieldValuesEqual(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    return false;
+  };
+
   let attemptedCreate = Boolean(options?.preferCreate);
   let lastUnknownPrevKeys: string[] = [];
   let lastPrevDiag = '';
+  let lastPrevData: DocumentData | null = null;
+  let lastPatchKeys: string[] = [];
+  let lastDiffPatch: Record<string, unknown> = {};
 
   const performWrite = async (useClientNow = false): Promise<{
     editableFields: Record<string, unknown>;
     createPayload: Record<string, unknown>;
+    skippedNoOp: boolean;
   }> => {
     if (options?.preferCreate) {
       attemptedCreate = true;
+      lastPrevData = null;
+      lastPatchKeys = [];
+      lastDiffPatch = {};
       const { editableFields, createPayload } = buildAppPayloads(useClientNow);
       await setDoc(ref, createPayload);
-      return { editableFields, createPayload };
+      return { editableFields, createPayload, skippedNoOp: false };
     }
     let exists = false;
+    let prevData: DocumentData | null = null;
     let extraKeys: string[] = [];
     try {
       const existingSnap = await getDoc(ref);
       exists = existingSnap.exists();
       if (exists) {
-        const prevData = existingSnap.data() || {};
+        prevData = existingSnap.data() || {};
+        lastPrevData = prevData;
         extraKeys = Object.keys(prevData).filter((k) => !allowedAppKeysSet.has(k));
         lastUnknownPrevKeys = extraKeys;
         lastPrevDiag = `prevId=${String(prevData.id === appId)},prevOwner=${Boolean(prevData.ownerId)},prevCreated=${Boolean(prevData.createdAt)},prevDl=${String(prevData.downloadCount)}`;
@@ -1020,14 +1036,47 @@ export async function upsertCloudApp(
       exists = false;
     }
     const { editableFields, createPayload } = buildAppPayloads(useClientNow, extraKeys);
-    if (!exists) {
+    if (!exists || !prevData) {
       attemptedCreate = true;
+      lastPrevData = null;
+      lastPatchKeys = [];
+      lastDiffPatch = {};
       await setDoc(ref, createPayload);
-    } else {
-      attemptedCreate = false;
-      await updateDoc(ref, editableFields);
+      return { editableFields, createPayload, skippedNoOp: false };
     }
-    return { editableFields, createPayload };
+
+    attemptedCreate = false;
+    const diffPatch: Record<string, unknown> = {};
+    for (const [key, nextVal] of Object.entries(editableFields)) {
+      if (key === 'updatedAt') continue;
+      if (extraKeys.includes(key)) {
+        diffPatch[key] = nextVal;
+        continue;
+      }
+      if (!areCloudFieldValuesEqual(prevData[key], nextVal)) {
+        diffPatch[key] = nextVal;
+      }
+    }
+    if (prevData.id !== appId) diffPatch.id = appId;
+    if (typeof prevData.ownerId !== 'string' || !prevData.ownerId) {
+      diffPatch.ownerId = currentUser.uid;
+    }
+    if (typeof prevData.downloadCount !== 'number' || !Number.isInteger(prevData.downloadCount) || prevData.downloadCount < 0) {
+      diffPatch.downloadCount = 0;
+    }
+    if (!(prevData.createdAt instanceof Timestamp)) {
+      diffPatch.createdAt = writeTimestamp(useClientNow);
+    }
+    if (Object.keys(diffPatch).length === 0) {
+      lastPatchKeys = [];
+      lastDiffPatch = {};
+      return { editableFields, createPayload, skippedNoOp: true };
+    }
+    diffPatch.updatedAt = editableFields.updatedAt;
+    lastPatchKeys = Object.keys(diffPatch);
+    lastDiffPatch = diffPatch;
+    await updateDoc(ref, diffPatch);
+    return { editableFields, createPayload, skippedNoOp: false };
   };
 
   try {
@@ -1074,7 +1123,9 @@ export async function upsertCloudApp(
         return;
       } catch (serverTsErr) {
         const { editableFields, createPayload } = buildAppPayloads(false);
-        const checkedPayload = attemptedCreate ? createPayload : editableFields;
+        const checkedPayload = attemptedCreate
+          ? createPayload
+          : { ...(lastPrevData || {}), ...editableFields, ...lastDiffPatch };
         const issues = findAppRuleViolations(
           appId,
           checkedPayload,
@@ -1139,12 +1190,13 @@ export async function upsertCloudApp(
               ? coverRaw
               : coverInfo;
           const bgInfo = summarizeMediaField(checkedPayload.featuredBgUrl);
-          const shotsLen = Array.isArray(checkedPayload.screenshots)
-            ? checkedPayload.screenshots.length
-            : 0;
-          const shots0Info =
+          const shotsArr = Array.isArray(checkedPayload.screenshots)
+            ? (checkedPayload.screenshots as unknown[])
+            : [];
+          const shotsLen = shotsArr.length;
+          const shotsSummary =
             shotsLen > 0
-              ? summarizeMediaField((checkedPayload.screenshots as unknown[])[0])
+              ? shotsArr.map((s) => summarizeMediaField(s)).join('|')
               : 'none';
           const tagsList = Array.isArray(checkedPayload.tags) ? (checkedPayload.tags as string[]) : [];
           const platsList = Array.isArray(checkedPayload.platforms)
@@ -1161,7 +1213,7 @@ export async function upsertCloudApp(
           const promoPrefix = promoStr ? promoStr.slice(0, 24) : 'empty';
 
           throw new Error(
-            `Store denied write on ${path} (code=${retryCode}, srvTs=${serverTsCode}, tokenEmail=${tokenEmail || 'none'}, verified=${String(tokenVerified)}, provider=${provider || 'none'}, admRead=${admRead}, admUid=${admUidRead}, devRead=${devRead}, mode=${attemptedCreate ? 'create' : 'update'}, doc=${getStatus}, cfg=${cfgStatus}, staff=${isStaffWrite}, ${lastPrevDiag || 'prev=none'}, extraKeys=${lastUnknownPrevKeys.join('|') || 'none'}, uidOk=${String(createPayload.ownerId === currentUser.uid)}, idOk=${String(createPayload.id === appId)}, hasDlCount=${String('downloadCount' in checkedPayload)}, status=${String(checkedPayload.status)}, featured=${String(checkedPayload.featured)}, cat=${String(checkedPayload.category)}/${String(checkedPayload.listingCategory)}, avail=${String(checkedPayload.releaseAvailability)}, cMode=${String(checkedPayload.countryMode)}:${countriesList.length}, ver=${String(checkedPayload.currentVersion)}, date=${String(checkedPayload.releaseDate)}, fSize=${String(checkedPayload.fileSize)}, bytes=${String(checkedPayload.fileSizeBytes)}, lic=${String(checkedPayload.license)}, preset=${String(checkedPayload.coverPreset)}, gradLen=${String(checkedPayload.featuredGradient || '').length}, fOrder=${String(checkedPayload.featuredOrder)}, dPrice=${String(checkedPayload.diamondPrice)}, dReward=${String(checkedPayload.downloadRewardDiamonds)}, shaLen=${String(checkedPayload.sha256 || '').length}, chgLen=${String(checkedPayload.changelog || '').length}, revLen=${String(checkedPayload.reviewNote || '').length}, minAnd=${String(checkedPayload.minAndroid)}, arch=${String(checkedPayload.apkArch)}, age=${String(checkedPayload.ageRatingSystem)}/${String(checkedPayload.ageRatingValue)}, pkg=${String(checkedPayload.packageName || 'empty')}, titleLen=${String(checkedPayload.title).length}, tagLen=${String(checkedPayload.tagline).length}, descLen=${String(checkedPayload.description).length}, authLen=${String(checkedPayload.authorName).length}, fileLen=${fileNameStr.length}, nonAsciiFile=${nonAsciiFile}, plats=${platsList.join('|')}, tags=${tagsList.length}, dl=${summarizeMediaField(checkedPayload.downloadUrl)}, promo=${summarizeMediaField(checkedPayload.promoVideoUrl)}[prefix=${promoPrefix},ws=${promoSpaces},na=${promoNonAscii}], gh=${summarizeMediaField(checkedPayload.githubRepoUrl)}, cover=${coverSample}, bg=${bgInfo}, shots=${shotsLen}:${shots0Info}, tsClient=${new Date().toISOString()}, keys=${Object.keys(checkedPayload).length}).`
+            `Store denied write on ${path} (code=${retryCode}, srvTs=${serverTsCode}, tokenEmail=${tokenEmail || 'none'}, verified=${String(tokenVerified)}, provider=${provider || 'none'}, admRead=${admRead}, admUid=${admUidRead}, devRead=${devRead}, mode=${attemptedCreate ? 'create' : 'update'}, doc=${getStatus}, cfg=${cfgStatus}, staff=${isStaffWrite}, ${lastPrevDiag || 'prev=none'}, extraKeys=${lastUnknownPrevKeys.join('|') || 'none'}, patch=${lastPatchKeys.join('|') || 'none'}, uidOk=${String(createPayload.ownerId === currentUser.uid)}, idOk=${String(createPayload.id === appId)}, hasDlCount=${String('downloadCount' in checkedPayload)}, status=${String(checkedPayload.status)}, featured=${String(checkedPayload.featured)}, cat=${String(checkedPayload.category)}/${String(checkedPayload.listingCategory)}, avail=${String(checkedPayload.releaseAvailability)}, cMode=${String(checkedPayload.countryMode)}:${countriesList.length}, ver=${String(checkedPayload.currentVersion)}, date=${String(checkedPayload.releaseDate)}, fSize=${String(checkedPayload.fileSize)}, bytes=${String(checkedPayload.fileSizeBytes)}, lic=${String(checkedPayload.license)}, preset=${String(checkedPayload.coverPreset)}, gradLen=${String(checkedPayload.featuredGradient || '').length}, fOrder=${String(checkedPayload.featuredOrder)}, dPrice=${String(checkedPayload.diamondPrice)}, dReward=${String(checkedPayload.downloadRewardDiamonds)}, shaLen=${String(checkedPayload.sha256 || '').length}, chgLen=${String(checkedPayload.changelog || '').length}, revLen=${String(checkedPayload.reviewNote || '').length}, minAnd=${String(checkedPayload.minAndroid)}, arch=${String(checkedPayload.apkArch)}, age=${String(checkedPayload.ageRatingSystem)}/${String(checkedPayload.ageRatingValue)}, pkg=${String(checkedPayload.packageName || 'empty')}, titleLen=${String(checkedPayload.title).length}, tagLen=${String(checkedPayload.tagline).length}, descLen=${String(checkedPayload.description).length}, authLen=${String(checkedPayload.authorName).length}, fileLen=${fileNameStr.length}, nonAsciiFile=${nonAsciiFile}, plats=${platsList.join('|')}, tags=${tagsList.length}, dl=${summarizeMediaField(checkedPayload.downloadUrl)}, promo=${summarizeMediaField(checkedPayload.promoVideoUrl)}[prefix=${promoPrefix},ws=${promoSpaces},na=${promoNonAscii}], gh=${summarizeMediaField(checkedPayload.githubRepoUrl)}, cover=${coverSample}, bg=${bgInfo}, shots=${shotsLen}:${shotsSummary}, tsClient=${new Date().toISOString()}, keys=${Object.keys(checkedPayload).length}).`
           );
         }
       }
@@ -1332,25 +1384,120 @@ export async function updateCloudReleaseAvailability(
   }
 }
 
+async function deleteCollectionDocsInBatches(
+  colRef: ReturnType<typeof collection>,
+  firestore: NonNullable<typeof db>
+): Promise<void> {
+  // Delete all docs in bounded chunks of 50 until empty
+  for (let round = 0; round < 40; round += 1) {
+    const snap = await getDocs(query(colRef, limit(50)));
+    if (snap.empty) break;
+    const batch = writeBatch(firestore);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+    if (snap.size < 50) break;
+  }
+}
+
 export async function deleteCloudApp(appId: string): Promise<void> {
   const firestore = requireCloudWriteSession('delete app');
-  const path = `apps/${appId}`;
+  const cleanId = (appId || '').trim();
+  if (!cleanId) return;
+  const path = `apps/${cleanId}`;
   try {
-    const appRef = doc(firestore, 'apps', appId);
-    const snap = await getDoc(appRef);
-    if (!snap.exists()) return;
-    // Remove version release records first
-    try {
-      const relSnap = await getDocs(
-        query(collection(firestore, 'apps', appId, 'releases'), limit(30))
-      );
-      await Promise.all(
-        relSnap.docs.map((d) => deleteDoc(doc(firestore, 'apps', appId, 'releases', d.id)))
-      );
-    } catch {
-      // Proceed to delete parent app doc even if releases list is empty/restricted
+    const appRef = doc(firestore, 'apps', cleanId);
+
+    // 1. Delete all subcollections under apps/{appId}
+    for (const subCol of ['releases', 'reviews', 'dailyStats'] as const) {
+      try {
+        await deleteCollectionDocsInBatches(collection(firestore, 'apps', cleanId, subCol), firestore);
+      } catch {
+        // Proceed with remaining cleanup steps even if a subcollection is empty/restricted
+      }
     }
-    await deleteDoc(appRef);
+
+    // 2. Delete all moderation reports referencing this app
+    try {
+      for (let round = 0; round < 20; round += 1) {
+        const repSnap = await getDocs(
+          query(collection(firestore, 'reports'), where('appId', '==', cleanId), limit(50))
+        );
+        if (repSnap.empty) break;
+        const batch = writeBatch(firestore);
+        repSnap.docs.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+        if (repSnap.size < 50) break;
+      }
+    } catch {
+      // Non-fatal if caller is not permitted to delete reports
+    }
+
+    // 3. Remove references to this app from storeConfig/main (featured, trending, offers)
+    try {
+      const cloudCfg = await fetchCloudStoreConfig();
+      if (cloudCfg) {
+        const prevFeatured = cloudCfg.featuredIds || [];
+        const nextFeatured = prevFeatured.filter((id) => id !== cleanId);
+        const prevTrending = cloudCfg.trendingItems || [];
+        const nextTrending = prevTrending.filter((item) => item.appId !== cleanId);
+        const prevOffers = cloudCfg.offers || [];
+        let offersChanged = false;
+        const nextOffers = prevOffers
+          .filter((offer) => {
+            if (offer.appId === cleanId) {
+              offersChanged = true;
+              return false;
+            }
+            return true;
+          })
+          .map((offer) => {
+            if (Array.isArray(offer.eligibleAppIds) && offer.eligibleAppIds.includes(cleanId)) {
+              offersChanged = true;
+              return {
+                ...offer,
+                eligibleAppIds: offer.eligibleAppIds.filter((id) => id !== cleanId),
+              };
+            }
+            return offer;
+          });
+
+        if (
+          nextFeatured.length !== prevFeatured.length ||
+          nextTrending.length !== prevTrending.length ||
+          offersChanged
+        ) {
+          await saveCloudStoreConfig({
+            announcementEnabled: Boolean(cloudCfg.announcementEnabled),
+            announcementText: cloudCfg.announcementText || '',
+            featuredIds: nextFeatured,
+            sectionOrder: cloudCfg.sectionOrder || ['featured', 'trending', 'suggested', 'apps', 'tools', 'games', 'recent'],
+            categories: cloudCfg.categories || ['apps', 'tools', 'games'],
+            defaultTags: cloudCfg.defaultTags || [],
+            trendingItems: nextTrending,
+            offers: nextOffers,
+            hideDefaultCatalog: cloudCfg.hideDefaultCatalog,
+            hiddenDefaultAppIds: cloudCfg.hiddenDefaultAppIds,
+          });
+        }
+      }
+    } catch {
+      // Non-fatal if storeConfig/main is missing or restricted
+    }
+
+    // 4. Clean current signed-in user's bookmark & pre-registration for this app
+    const uid = auth?.currentUser?.uid;
+    if (uid) {
+      await Promise.allSettled([
+        deleteDoc(doc(firestore, 'users', uid, 'bookmarks', cleanId)),
+        deleteDoc(doc(firestore, 'users', uid, 'preRegistrations', cleanId)),
+      ]);
+    }
+
+    // 5. Delete parent app document if it exists
+    const snap = await getDoc(appRef);
+    if (snap.exists()) {
+      await deleteDoc(appRef);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1708,7 +1855,7 @@ export async function syncCloudBookmark(
 export async function fetchCloudStaffRole(uid: string, email: string): Promise<StaffRole | null> {
   if (!isOnlineWithDb() || !db || !auth?.currentUser?.emailVerified) return null;
   const cleanEmail = email.trim().toLowerCase();
-  if (cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) return 'admin';
+  if (isSupremeOwnerIdentity(uid, cleanEmail)) return 'admin';
   try {
     if (cleanEmail) {
       const emailSnap = await getDoc(doc(db, 'adminEmails', cleanEmail));
@@ -1794,6 +1941,240 @@ export async function deleteCloudAdminEmail(email: string): Promise<void> {
     await deleteDoc(doc(firestore, 'adminEmails', cleanEmail));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `adminEmails/${cleanEmail}`);
+  }
+}
+
+export async function fetchCloudAdmins(): Promise<AdminRecord[] | null> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser?.emailVerified) return null;
+  try {
+    const snap = await getDocs(query(collection(db, 'admins'), limit(50)));
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        uid: String(data.uid || d.id),
+        email: String(data.email || ''),
+        role: data.role === 'moderator' ? 'moderator' : data.role === 'developer' ? 'developer' : 'admin',
+        addedBy: String(data.addedBy || ''),
+        createdAt: toIsoString(data.createdAt),
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function syncCloudAdminUid(
+  uid: string,
+  email: string,
+  role: StaffRole
+): Promise<void> {
+  const firestore = requireCloudWriteSession('manage staff UID allowlist');
+  const currentUser = auth!.currentUser!;
+  const cleanUid = uid.trim();
+  const cleanEmail = email.trim().toLowerCase().slice(0, 200);
+  const path = `admins/${cleanUid}`;
+  const ref = doc(firestore, 'admins', cleanUid);
+  const writeDoc = async (useClientNow: boolean) => {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        email: cleanEmail,
+        role,
+      });
+    } else {
+      await setDoc(ref, {
+        uid: cleanUid,
+        email: cleanEmail,
+        role,
+        addedBy: currentUser.uid,
+        createdAt: writeTimestamp(useClientNow),
+      });
+    }
+  };
+  try {
+    await writeDoc(false);
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      await currentUser.getIdTokenResult(true).catch(() => null);
+      await writeDoc(true);
+      return;
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCloudAdminUid(uid: string): Promise<void> {
+  const firestore = requireCloudWriteSession('remove staff UID');
+  const cleanUid = uid.trim();
+  try {
+    await deleteDoc(doc(firestore, 'admins', cleanUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `admins/${cleanUid}`);
+  }
+}
+
+const bootstrappedOwners = new Set<string>();
+
+/**
+ * Deletes every non-owner document in /adminEmails and /admins and ensures
+ * the Supreme Owner accounts exist with full 'admin' role.
+ */
+export async function purgeNonOwnerAdminsInCloud(): Promise<{
+  deletedEmails: number;
+  deletedUids: number;
+}> {
+  const firestore = requireCloudWriteSession('purge non-owner admins');
+  const currentUser = auth!.currentUser!;
+  const cleanCurrentEmail = (currentUser.email || '').trim().toLowerCase();
+  let deletedEmails = 0;
+  let deletedUids = 0;
+
+  const emailSnap = await getDocs(query(collection(firestore, 'adminEmails'), limit(100)));
+  for (const d of emailSnap.docs) {
+    const idLower = d.id.trim().toLowerCase();
+    const docEmailLower = String(d.data()?.email || d.id).trim().toLowerCase();
+    if (!isBootstrapOwnerEmail(idLower) && !isBootstrapOwnerEmail(docEmailLower)) {
+      await deleteDoc(d.ref);
+      deletedEmails += 1;
+    }
+  }
+
+  const uidSnap = await getDocs(query(collection(firestore, 'admins'), limit(100)));
+  for (const d of uidSnap.docs) {
+    const docEmailLower = String(d.data()?.email || '').trim().toLowerCase();
+    const isProtectedUid =
+      d.id === BOOTSTRAP_OWNER_UID ||
+      (isSupremeOwnerIdentity(currentUser.uid, cleanCurrentEmail) && d.id === currentUser.uid);
+    if (!isProtectedUid && !isBootstrapOwnerEmail(docEmailLower)) {
+      await deleteDoc(d.ref);
+      deletedUids += 1;
+    }
+  }
+
+  for (const ownerEmail of BOOTSTRAP_OWNER_EMAILS) {
+    await setDoc(doc(firestore, 'adminEmails', ownerEmail), {
+      email: ownerEmail,
+      role: 'admin',
+      addedBy: currentUser.uid,
+      addedByEmail: cleanCurrentEmail || ownerEmail,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  if (isSupremeOwnerIdentity(currentUser.uid, cleanCurrentEmail)) {
+    await setDoc(doc(firestore, 'admins', currentUser.uid), {
+      uid: currentUser.uid,
+      email: cleanCurrentEmail || BOOTSTRAP_ADMIN_EMAIL.toLowerCase(),
+      role: 'admin',
+      addedBy: currentUser.uid,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  return { deletedEmails, deletedUids };
+}
+
+/**
+ * Automatically ensures the Supreme Owners' /admins/{uid}, /adminEmails/{email},
+ * /system/schema, and initial /storeConfig/main exist in Firestore, and cleans
+ * out any legacy non-owner admin records.
+ */
+export async function bootstrapOwnerCloudDatabase(user: StoreUser): Promise<void> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser?.emailVerified) return;
+  const cleanEmail = (user.email || '').trim().toLowerCase();
+  if (!isSupremeOwnerIdentity(user.uid, cleanEmail)) return;
+  const bootstrapKey = `v2:${user.uid}`;
+  if (bootstrappedOwners.has(bootstrapKey)) return;
+  bootstrappedOwners.add(bootstrapKey);
+
+  const firestore = db;
+  try {
+    const [uidSnap, cfgSnap, sysSnap, emailListSnap, adminUidListSnap] = await Promise.all([
+      getDoc(doc(firestore, 'admins', user.uid)),
+      getDoc(doc(firestore, 'storeConfig', 'main')),
+      getDoc(doc(firestore, 'system', 'schema')),
+      getDocs(query(collection(firestore, 'adminEmails'), limit(100))),
+      getDocs(query(collection(firestore, 'admins'), limit(100))),
+    ]);
+
+    const writes: Promise<unknown>[] = [];
+
+    // Purge non-owner entries from /adminEmails
+    const existingOwnerEmailDocs = new Map<string, DocumentData>();
+    for (const d of emailListSnap.docs) {
+      const idLower = d.id.trim().toLowerCase();
+      const docEmailLower = String(d.data()?.email || d.id).trim().toLowerCase();
+      if (!isBootstrapOwnerEmail(idLower) && !isBootstrapOwnerEmail(docEmailLower)) {
+        writes.push(deleteDoc(d.ref));
+      } else {
+        existingOwnerEmailDocs.set(idLower, d.data());
+      }
+    }
+
+    // Purge non-owner entries from /admins
+    for (const d of adminUidListSnap.docs) {
+      const docEmailLower = String(d.data()?.email || '').trim().toLowerCase();
+      const isProtectedUid = d.id === BOOTSTRAP_OWNER_UID || d.id === user.uid;
+      if (!isProtectedUid && !isBootstrapOwnerEmail(docEmailLower)) {
+        writes.push(deleteDoc(d.ref));
+      } else if (d.data()?.role !== 'admin') {
+        writes.push(
+          setDoc(d.ref, {
+            uid: d.id,
+            email: docEmailLower || BOOTSTRAP_ADMIN_EMAIL.toLowerCase(),
+            role: 'admin',
+            addedBy: user.uid,
+            createdAt: d.data()?.createdAt || serverTimestamp(),
+          })
+        );
+      }
+    }
+
+    if (!uidSnap.exists() || uidSnap.data()?.role !== 'admin') {
+      writes.push(
+        setDoc(doc(firestore, 'admins', user.uid), {
+          uid: user.uid,
+          email: cleanEmail || BOOTSTRAP_ADMIN_EMAIL.toLowerCase(),
+          role: 'admin',
+          addedBy: user.uid,
+          createdAt: uidSnap.exists() && uidSnap.data()?.createdAt ? uidSnap.data().createdAt : serverTimestamp(),
+        })
+      );
+    }
+
+    for (const ownerEmail of BOOTSTRAP_OWNER_EMAILS) {
+      const existingData = existingOwnerEmailDocs.get(ownerEmail);
+      if (!existingData || existingData.role !== 'admin') {
+        writes.push(
+          setDoc(doc(firestore, 'adminEmails', ownerEmail), {
+            email: ownerEmail,
+            role: 'admin',
+            addedBy: user.uid,
+            addedByEmail: cleanEmail || ownerEmail,
+            createdAt: existingData?.createdAt || serverTimestamp(),
+          })
+        );
+      }
+    }
+
+    if (!sysSnap.exists()) {
+      writes.push(
+        setDoc(doc(firestore, 'system', 'schema'), {
+          schemaVersion: 3,
+          rebuiltAt: serverTimestamp(),
+          rebuiltBy: user.uid,
+        })
+      );
+    }
+    if (!cfgSnap.exists()) {
+      writes.push(saveCloudStoreConfig(DEFAULT_STORE_CONFIG));
+    }
+    if (writes.length > 0) {
+      await Promise.allSettled(writes);
+    }
+  } catch (err) {
+    bootstrappedOwners.delete(bootstrapKey);
+    console.warn('Owner cloud bootstrap deferred:', err);
   }
 }
 
@@ -2424,4 +2805,166 @@ export async function deleteCloudPreRegistration(uid: string, appId: string): Pr
     // Non-fatal
   }
 }
+
+export async function syncCloudUserPrivateProfile(user: StoreUser): Promise<void> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== user.uid) return;
+  const ref = doc(db, 'users', user.uid, 'private', 'profile');
+  const cleanEmail = (user.email || '').trim().toLowerCase().slice(0, 200);
+  if (!cleanEmail) return;
+  const runWrite = async (useClientNow: boolean) => {
+    const snap = await getDoc(ref);
+    const ts = writeTimestamp(useClientNow);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        email: cleanEmail,
+        displayName: (user.displayName || '').slice(0, 100),
+        photoURL: isValidUrlForRules(user.photoURL || ''),
+        updatedAt: ts,
+      });
+    } else {
+      await setDoc(ref, {
+        uid: user.uid,
+        email: cleanEmail,
+        displayName: (user.displayName || '').slice(0, 100),
+        photoURL: isValidUrlForRules(user.photoURL || ''),
+        createdAt: ts,
+        updatedAt: ts,
+      });
+    }
+  };
+  try {
+    await runWrite(false);
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      await auth.currentUser.getIdTokenResult(true).catch(() => null);
+      await runWrite(true).catch(() => {});
+    }
+  }
+}
+
+export async function fetchCloudUserDownloads(uid: string): Promise<UserDownload[] | null> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== uid) return null;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'downloads'), orderBy('downloadedAt', 'desc'), limit(80))
+    );
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id || d.id),
+        appId: String(data.appId || ''),
+        appTitle: String(data.appTitle || ''),
+        version: String(data.version || '1.0.0'),
+        category: (data.category === 'tools' || data.category === 'games' ? data.category : 'apps') as AppCategory,
+        userId: String(data.userId || uid),
+        downloadedAt: toIsoString(data.downloadedAt),
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function syncCloudUserDownload(
+  uid: string,
+  dl: UserDownload
+): Promise<void> {
+  if (!isOnlineWithDb() || !db || !auth?.currentUser || auth.currentUser.uid !== uid) return;
+  const safeId = (dl.id || '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  const safeAppId = (dl.appId || '').trim().slice(0, 80);
+  if (!safeId || !safeAppId || !/^[a-zA-Z0-9_-]+$/.test(safeAppId)) return;
+  const ref = doc(db, 'users', uid, 'downloads', safeId);
+  const runWrite = (useClientNow: boolean) =>
+    setDoc(ref, {
+      id: safeId,
+      appId: safeAppId,
+      appTitle: (dl.appTitle || safeAppId).slice(0, 80),
+      version: (dl.version || '1.0.0').slice(0, 32),
+      category: dl.category === 'tools' || dl.category === 'games' ? dl.category : 'apps',
+      userId: uid,
+      downloadedAt: writeTimestamp(useClientNow),
+    });
+  try {
+    await runWrite(false);
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      await auth.currentUser.getIdTokenResult(true).catch(() => null);
+      await runWrite(true).catch(() => {});
+    }
+  }
+}
+
+/**
+ * Tears down and cleanly rebuilds the entire Cloud Firestore structure:
+ * - Optionally purges all apps (+ releases/reviews/dailyStats), reports, and user cache
+ * - Resets /storeConfig/main to a clean default storefront config
+ * - Re-seeds /admins/{uid}, /adminEmails/{email}, and /system/schema (v2)
+ */
+export async function destroyAndRebuildCloudDatabase(options?: {
+  purgeCatalog?: boolean;
+}): Promise<{ deletedApps: number; deletedReports: number }> {
+  const firestore = requireCloudWriteSession('destroy and rebuild the cloud database');
+  const currentUser = auth!.currentUser!;
+  const cleanEmail = (currentUser.email || '').trim().toLowerCase();
+
+  let deletedApps = 0;
+  let deletedReports = 0;
+
+  if (options?.purgeCatalog) {
+    for (let round = 0; round < 20; round += 1) {
+      const appSnap = await getDocs(query(collection(firestore, 'apps'), limit(50)));
+      if (appSnap.empty) break;
+      for (const appDoc of appSnap.docs) {
+        await deleteCloudApp(appDoc.id);
+        deletedApps += 1;
+      }
+      if (appSnap.size < 50) break;
+    }
+
+    for (let round = 0; round < 20; round += 1) {
+      const repSnap = await getDocs(query(collection(firestore, 'reports'), limit(50)));
+      if (repSnap.empty) break;
+      const batch = writeBatch(firestore);
+      repSnap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+      deletedReports += repSnap.size;
+      if (repSnap.size < 50) break;
+    }
+
+    // Clear current user's cloud subcollections cleanly
+    const subCollections = ['downloads', 'bookmarks', 'diamondClaims', 'unlockedApps', 'offerStates', 'preRegistrations'] as const;
+    for (const sub of subCollections) {
+      try {
+        await deleteCollectionDocsInBatches(collection(firestore, 'users', currentUser.uid, sub), firestore);
+      } catch {
+        // Non-fatal if empty
+      }
+    }
+    await Promise.allSettled([
+      deleteDoc(doc(firestore, 'users', currentUser.uid, 'rewards', 'summary')),
+      deleteDoc(doc(firestore, 'users', currentUser.uid, 'rewards', 'studioPass')),
+    ]);
+  }
+
+  // Recreate /storeConfig/main fresh
+  try {
+    await deleteDoc(doc(firestore, 'storeConfig', 'main'));
+  } catch {
+    // Ignore if absent
+  }
+  await saveCloudStoreConfig(DEFAULT_STORE_CONFIG);
+
+  // Purge any non-owner admin records and recreate owner admin records & schema version doc
+  bootstrappedOwners.clear();
+  await purgeNonOwnerAdminsInCloud();
+  await setDoc(doc(firestore, 'system', 'schema'), {
+    schemaVersion: 3,
+    rebuiltAt: serverTimestamp(),
+    rebuiltBy: currentUser.uid,
+  });
+  bootstrappedOwners.add(`v2:${currentUser.uid}`);
+
+  return { deletedApps, deletedReports };
+}
+
 

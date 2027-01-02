@@ -1,5 +1,6 @@
 import type { SqlValue } from 'sql.js';
 import {
+  destroyAndRebuildSqliteDatabase,
   getSqliteDb,
   hashPassword,
   persistSqliteDb,
@@ -7,11 +8,15 @@ import {
   queryRows,
   readStoreConfigRow,
   safeJsonParse,
+  syncOwnerSqliteRecords,
   verifyPassword,
+  type DatabaseStats,
 } from '../db/sqliteEngine.ts';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   DEFAULT_STORE_CONFIG,
+  isBootstrapOwnerEmail,
+  isSupremeOwnerIdentity,
   DIAMONDS_DAILY_BONUS,
   DIAMONDS_PER_DOWNLOAD,
   STUDIO_PASS_DIAMOND_PRICE,
@@ -80,12 +85,16 @@ import {
   signOutUser,
 } from '../firebase.ts';
 import {
+  bootstrapOwnerCloudDatabase,
   commitCloudDiamondMutation,
   deleteCloudAdminEmail,
+  deleteCloudAdminUid,
   deleteCloudApp,
   deleteCloudPreRegistration,
   deleteCloudReview,
+  destroyAndRebuildCloudDatabase,
   fetchCloudAdminEmails,
+  fetchCloudAdmins,
   fetchCloudAllDeveloperProfiles,
   fetchCloudBookmarks,
   fetchCloudDailyStats,
@@ -102,11 +111,13 @@ import {
   fetchCloudStudioPass,
   fetchCloudUnlockedApps,
   fetchCloudUserDiamonds,
+  fetchCloudUserDownloads,
   fetchCloudUserOfferStates,
   getCloudAuthEmail,
   hasCloudAuthSession,
   incrementCloudDownloadCount,
   isOnlineWithDb,
+  purgeNonOwnerAdminsInCloud,
   resolveCloudReport,
   reviewCloudDeveloperProfile,
   saveCloudStoreConfig,
@@ -114,11 +125,14 @@ import {
   subscribeCloudPublishedApps,
   subscribeCloudStaffApps,
   subscribeCloudStoreConfig,
+  syncCloudAdminUid,
   syncCloudBookmark,
   syncCloudDeveloperProfile,
   syncCloudPreRegistration,
   syncCloudStaffEmail,
+  syncCloudUserDownload,
   syncCloudUserOfferState,
+  syncCloudUserPrivateProfile,
   updateCloudAppFeatured,
   updateCloudAppStatus,
   updateCloudAppStudioPass,
@@ -401,14 +415,15 @@ function rowToDevProfile(row: Record<string, SqlValue>): DeveloperProfile {
 }
 
 function rowToStoreUser(row: Record<string, SqlValue>): StoreUser {
+  const uid = String(row.uid || '');
   const email = String(row.email || '');
   return {
-    uid: String(row.uid || ''),
+    uid,
     email,
     displayName: String(row.display_name || 'Store Member'),
     photoURL: String(row.photo_url || ''),
     emailVerified: true,
-    isOwner: email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase(),
+    isOwner: isSupremeOwnerIdentity(uid, email),
   };
 }
 
@@ -524,7 +539,7 @@ export async function registerLocalAccount(
   }
 
   const db = await getSqliteDb();
-  const assignOwner = cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  const assignOwner = isBootstrapOwnerEmail(cleanEmail);
   const { saltHex, hashHex } = await hashPassword(password);
   const now = new Date().toISOString();
 
@@ -747,8 +762,7 @@ export async function syncGoogleUserToSqlite(
   const cleanName =
     sanitizeString(fbUser.displayName || fallbackName, FIELD_LIMITS.displayNameMax) || 'Member';
   const cleanPhoto = sanitizeString(fbUser.photoURL || '', FIELD_LIMITS.urlMax);
-  const isBootstrapOwner =
-    cleanEmail !== '' && cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  const isBootstrapOwner = isSupremeOwnerIdentity(fbUser.uid, cleanEmail);
   const now = new Date().toISOString();
 
   let existing = queryOne<Record<string, SqlValue>>(
@@ -862,19 +876,33 @@ export function validateAppForm(input: AppFormInput): string | null {
   if (input.platforms.length < 1 || input.platforms.length > 6) {
     return 'Select at least one supported platform.';
   }
-  if (!FIELD_PATTERNS.httpOrEmpty.test(normalizeApkDownloadUrl(input.downloadUrl))) {
+  const normalizedDownloadUrl = normalizeApkDownloadUrl(input.downloadUrl);
+  if (!FIELD_PATTERNS.httpOrEmpty.test(normalizedDownloadUrl)) {
     return 'Download URL must start with https://, http://, or /api/drive/download/ (or stay empty for metadata-only draft).';
   }
-  if (!FIELD_PATTERNS.githubOrEmpty.test(input.githubRepoUrl.trim())) {
+  const normalizedGithubUrl = input.githubRepoUrl
+    .trim()
+    .replace(/^(?:https?:\/\/)?(github\.com\/[^\s]+)$/i, 'https://$1');
+  if (!FIELD_PATTERNS.githubOrEmpty.test(normalizedGithubUrl)) {
     return 'GitHub Repo URL must start with https://github.com/ (or stay empty).';
+  }
+  const normalizedPromoUrl = normalizePromoVideoUrl(input.promoVideoUrl || '').trim();
+  if (normalizedPromoUrl && !FIELD_PATTERNS.httpOrEmpty.test(normalizedPromoUrl)) {
+    return 'YouTube promo video URL must be a valid https://youtube.com or https://youtu.be link.';
   }
   const coverTrimmed = input.coverUrl.trim();
   if (!isAllowedImageUrl(coverTrimmed, true)) {
-    return 'App icon must be a valid https:// URL, built-in preset, or uploaded PNG/JPEG/WebP image (under 100 KB).';
+    return 'App icon must be a valid https:// URL, built-in preset, or uploaded PNG/JPEG/WebP/GIF image (under 200 KB).';
   }
   const bgTrimmed = (input.featuredBgUrl || '').trim();
   if (!isAllowedImageUrl(bgTrimmed, true)) {
-    return 'Featured background must be a valid https:// URL or uploaded PNG/JPEG/WebP image (under 100 KB).';
+    return 'Featured background must be a valid https:// URL or uploaded PNG/JPEG/WebP/GIF image (under 200 KB).';
+  }
+  for (const shot of input.screenshots || []) {
+    const cleanShot = String(shot || '').trim();
+    if (cleanShot && !isAllowedImageUrl(cleanShot, false)) {
+      return 'Each screenshot must be a valid https:// image URL or uploaded PNG/JPEG/WebP/GIF image (under 200 KB).';
+    }
   }
   if (!FIELD_PATTERNS.sha256.test(input.sha256.trim())) {
     return 'SHA-256 checksum must be exactly 64 hex characters (or stay empty).';
@@ -916,7 +944,10 @@ export async function checkStaffAccess(user: StoreUser | null): Promise<StaffAcc
   if (!user) return none;
 
   const emailLower = (user.email || '').trim().toLowerCase();
-  if (emailLower !== '' && emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+  if (isSupremeOwnerIdentity(user.uid, emailLower)) {
+    if (hasCloudAuthSession() && isOnlineWithDb()) {
+      bootstrapOwnerCloudDatabase(user).catch(() => {});
+    }
     return { isStaff: true, isFullAdmin: true, isOwner: true, isDeveloper: true, role: 'owner' };
   }
 
@@ -991,6 +1022,9 @@ export async function checkIsAdmin(user: StoreUser | null): Promise<boolean> {
 }
 
 export async function syncUserProfile(user: StoreUser): Promise<void> {
+  if (hasCloudAuthSession() && isOnlineWithDb()) {
+    syncCloudUserPrivateProfile(user).catch(() => {});
+  }
   const db = await getSqliteDb();
   const existing = queryOne<Record<string, SqlValue>>(
     db,
@@ -1643,7 +1677,10 @@ export async function saveApp(
     license: sanitizeString(input.license, FIELD_LIMITS.licenseMax),
     platforms: cleanPlatforms,
     downloadUrl: sanitizeString(normalizeApkDownloadUrl(input.downloadUrl), FIELD_LIMITS.urlMax),
-    githubRepoUrl: sanitizeString(input.githubRepoUrl, FIELD_LIMITS.urlMax),
+    githubRepoUrl: sanitizeString(
+      input.githubRepoUrl.trim().replace(/^(?:https?:\/\/)?(github\.com\/[^\s]+)$/i, 'https://$1'),
+      FIELD_LIMITS.urlMax
+    ),
     coverUrl: sanitizeString(input.coverUrl, FIELD_LIMITS.coverDataUrlMax),
     coverPreset: sanitizeString(input.coverPreset || 'minimal-slate', 64),
     featuredBgUrl: sanitizeString(input.featuredBgUrl || '', FIELD_LIMITS.coverDataUrlMax),
@@ -2291,6 +2328,37 @@ export async function fetchTopStoreComments(
     .slice(0, maxComments);
 }
 
+function purgeAppReferencesFromLocalConfig(db: Awaited<ReturnType<typeof getSqliteDb>>, deletedIds: Set<string>): void {
+  if (deletedIds.size === 0) return;
+  try {
+    const cfg = readStoreConfigRow(db);
+    const nextFeatured = (cfg.featuredIds || []).filter((id) => !deletedIds.has(id));
+    const nextTrending = (cfg.trendingItems || []).filter((item) => !deletedIds.has(item.appId));
+    const nextOffers = (cfg.offers || [])
+      .filter((offer) => !deletedIds.has(offer.appId))
+      .map((offer) => ({
+        ...offer,
+        eligibleAppIds: (offer.eligibleAppIds || []).filter((id) => !deletedIds.has(id)),
+      }));
+    db.run(
+      `UPDATE store_config SET
+        featured_ids_json = ?,
+        trending_items_json = ?,
+        offers_json = ?,
+        updated_at = ?
+       WHERE id = 'main'`,
+      [
+        JSON.stringify(nextFeatured),
+        JSON.stringify(nextTrending),
+        JSON.stringify(nextOffers),
+        new Date().toISOString(),
+      ]
+    );
+  } catch {
+    // Non-fatal if store_config is not yet initialized
+  }
+}
+
 export async function deleteStoreApp(appId: string): Promise<void> {
   await deleteCloudApp(appId);
   const db = await getSqliteDb();
@@ -2298,13 +2366,20 @@ export async function deleteStoreApp(appId: string): Promise<void> {
   try {
     db.run('DELETE FROM releases WHERE app_id = ?', [appId]);
     db.run('DELETE FROM reviews WHERE app_id = ?', [appId]);
+    db.run('DELETE FROM reports WHERE app_id = ?', [appId]);
+    db.run('DELETE FROM user_downloads WHERE app_id = ?', [appId]);
+    db.run('DELETE FROM user_bookmarks WHERE app_id = ?', [appId]);
+    db.run('DELETE FROM user_unlocked_apps WHERE app_id = ?', [appId]);
+    db.run('DELETE FROM pre_registrations WHERE app_id = ?', [appId]);
     db.run('DELETE FROM apps WHERE id = ?', [appId]);
+    purgeAppReferencesFromLocalConfig(db, new Set([appId]));
     db.run('COMMIT');
   } catch (err) {
     db.run('ROLLBACK');
     throw err;
   }
   await persistSqliteDb();
+  clearStorefrontCache();
 }
 
 export async function deleteDraftApps(cloudApps?: StoreApp[]): Promise<number> {
@@ -2328,14 +2403,21 @@ export async function deleteDraftApps(cloudApps?: StoreApp[]): Promise<number> {
     for (const id of allDraftIds) {
       db.run('DELETE FROM releases WHERE app_id = ?', [id]);
       db.run('DELETE FROM reviews WHERE app_id = ?', [id]);
+      db.run('DELETE FROM reports WHERE app_id = ?', [id]);
+      db.run('DELETE FROM user_downloads WHERE app_id = ?', [id]);
+      db.run('DELETE FROM user_bookmarks WHERE app_id = ?', [id]);
+      db.run('DELETE FROM user_unlocked_apps WHERE app_id = ?', [id]);
+      db.run('DELETE FROM pre_registrations WHERE app_id = ?', [id]);
       db.run('DELETE FROM apps WHERE id = ?', [id]);
     }
+    purgeAppReferencesFromLocalConfig(db, new Set(allDraftIds));
     db.run('COMMIT');
   } catch (err) {
     db.run('ROLLBACK');
     throw err;
   }
   await persistSqliteDb();
+  clearStorefrontCache();
   return allDraftIds.length;
 }
 
@@ -2674,6 +2756,17 @@ export async function recordUserDownload(
   }
   await persistSqliteDb();
   incrementCloudDownloadCount(app.id).catch(() => {});
+  if (user && hasCloudAuthSession() && isOnlineWithDb()) {
+    syncCloudUserDownload(user.uid, {
+      id: dlId,
+      appId: app.id,
+      appTitle: sanitizeString(app.title, FIELD_LIMITS.titleMax),
+      version: sanitizeString(app.currentVersion, FIELD_LIMITS.versionMax),
+      category: app.category,
+      userId: user.uid,
+      downloadedAt: now,
+    }).catch(() => {});
+  }
   return true;
 }
 
@@ -2899,23 +2992,36 @@ export async function fetchUserLibrary(uid: string): Promise<{
     userId: String(r.user_id || uid),
     createdAt: String(r.created_at || ''),
   }));
-  const cloudBookmarks = await fetchCloudBookmarks(uid);
+  const [cloudBookmarks, cloudDownloads] = await Promise.all([
+    fetchCloudBookmarks(uid),
+    fetchCloudUserDownloads(uid),
+  ]);
   const bmByAppId = new Map<string, UserBookmark>();
   for (const bm of localBookmarks) bmByAppId.set(bm.appId, bm);
   if (cloudBookmarks) {
     for (const bm of cloudBookmarks) bmByAppId.set(bm.appId, bm);
   }
 
+  const localDownloads: UserDownload[] = dlRows.map((r) => ({
+    id: String(r.id || ''),
+    appId: String(r.app_id || ''),
+    appTitle: String(r.app_title || ''),
+    version: String(r.version || ''),
+    category: (r.category === 'tools' || r.category === 'games' ? r.category : 'apps') as AppCategory,
+    userId: String(r.user_id || uid),
+    downloadedAt: String(r.downloaded_at || ''),
+  }));
+  const dlById = new Map<string, UserDownload>();
+  for (const dl of localDownloads) dlById.set(dl.id, dl);
+  if (cloudDownloads) {
+    for (const dl of cloudDownloads) dlById.set(dl.id, dl);
+  }
+  const mergedDownloads = Array.from(dlById.values())
+    .sort((a, b) => String(b.downloadedAt || '').localeCompare(String(a.downloadedAt || '')))
+    .slice(0, 80);
+
   return {
-    downloads: dlRows.map((r) => ({
-      id: String(r.id || ''),
-      appId: String(r.app_id || ''),
-      appTitle: String(r.app_title || ''),
-      version: String(r.version || ''),
-      category: (r.category === 'tools' || r.category === 'games' ? r.category : 'apps') as AppCategory,
-      userId: String(r.user_id || uid),
-      downloadedAt: String(r.downloaded_at || ''),
-    })),
+    downloads: mergedDownloads,
     bookmarks: Array.from(bmByAppId.values()),
   };
 }
@@ -4067,6 +4173,8 @@ export async function toggleBookmark(
 // Team & Roles
 // ---------------------------------------------------------
 export async function fetchAdmins(): Promise<AdminRecord[]> {
+  const cloudAdmins = await fetchCloudAdmins();
+  if (cloudAdmins !== null) return cloudAdmins;
   const db = await getSqliteDb();
   const rows = queryRows<Record<string, SqlValue>>(db, 'SELECT * FROM admins ORDER BY created_at DESC');
   return rows.map((r) => ({
@@ -4104,8 +4212,8 @@ export async function addAdminEmailRecord(
   if (!FIELD_PATTERNS.emailId.test(cleanEmail) || cleanEmail.length > FIELD_LIMITS.emailMax) {
     throw new Error('Enter a valid email address.');
   }
-  if (cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
-    throw new Error('That email is already the primary store owner.');
+  if (isBootstrapOwnerEmail(cleanEmail)) {
+    throw new Error('That email is already a protected Supreme Owner.');
   }
   const cloudRole: StaffRole = role === 'admin' ? 'admin' : role === 'developer' ? 'developer' : 'moderator';
   await syncCloudStaffEmail(cleanEmail, cloudRole, currentUser.email);
@@ -4125,18 +4233,48 @@ export async function addAdminEmailRecord(
 }
 
 export async function updateAdminEmailRole(email: string, role: StaffRole): Promise<void> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (isBootstrapOwnerEmail(cleanEmail) && role !== 'admin') {
+    throw new Error('Supreme Owner accounts cannot be downgraded.');
+  }
   const cloudRole: StaffRole = role === 'admin' ? 'admin' : role === 'developer' ? 'developer' : 'moderator';
-  await syncCloudStaffEmail(email, cloudRole, getCloudAuthEmail());
+  await syncCloudStaffEmail(cleanEmail, cloudRole, getCloudAuthEmail());
   const db = await getSqliteDb();
-  db.run('UPDATE staff_emails SET role = ? WHERE email = ?', [cloudRole, email.trim().toLowerCase()]);
+  db.run('UPDATE staff_emails SET role = ? WHERE email = ?', [cloudRole, cleanEmail]);
   await persistSqliteDb();
 }
 
 export async function removeAdminEmailRecord(email: string): Promise<void> {
-  await deleteCloudAdminEmail(email);
+  const cleanEmail = email.trim().toLowerCase();
+  if (isBootstrapOwnerEmail(cleanEmail)) {
+    throw new Error('Protected Supreme Owner accounts cannot be removed.');
+  }
+  await deleteCloudAdminEmail(cleanEmail);
   const db = await getSqliteDb();
-  db.run('DELETE FROM staff_emails WHERE email = ?', [email.trim().toLowerCase()]);
+  db.run('DELETE FROM staff_emails WHERE email = ?', [cleanEmail]);
   await persistSqliteDb();
+}
+
+export async function purgeOtherAdminsEverywhere(): Promise<{
+  deletedEmails: number;
+  deletedUids: number;
+}> {
+  let deletedEmails = 0;
+  let deletedUids = 0;
+
+  if (hasCloudAuthSession() && isOnlineWithDb()) {
+    const cloudRes = await purgeNonOwnerAdminsInCloud();
+    deletedEmails += cloudRes.deletedEmails;
+    deletedUids += cloudRes.deletedUids;
+  }
+
+  const db = await getSqliteDb();
+  const changed = syncOwnerSqliteRecords(db);
+  if (changed) {
+    await persistSqliteDb();
+  }
+
+  return { deletedEmails, deletedUids };
 }
 
 export async function addAdminRecord(
@@ -4153,22 +4291,63 @@ export async function addAdminRecord(
   if (!cleanEmail.includes('@') || cleanEmail.length > FIELD_LIMITS.emailMax) {
     throw new Error('Enter a valid email address.');
   }
+  const normalizedRole: StaffRole =
+    role === 'admin' ? 'admin' : role === 'developer' ? 'developer' : 'moderator';
+  if (hasCloudAuthSession() && isOnlineWithDb()) {
+    await syncCloudAdminUid(cleanUid, cleanEmail, normalizedRole);
+  }
   const db = await getSqliteDb();
   db.run(
     'INSERT OR REPLACE INTO admins (uid, email, role, added_by, created_at) VALUES (?,?,?,?,?)',
-    [cleanUid, cleanEmail, role, currentUser.uid, new Date().toISOString()]
+    [cleanUid, cleanEmail, normalizedRole, currentUser.uid, new Date().toISOString()]
   );
   await persistSqliteDb();
 }
 
 export async function updateAdminRole(uid: string, role: StaffRole): Promise<void> {
+  const normalizedRole: StaffRole =
+    role === 'admin' ? 'admin' : role === 'developer' ? 'developer' : 'moderator';
   const db = await getSqliteDb();
-  db.run('UPDATE admins SET role = ? WHERE uid = ?', [role, uid]);
+  if (hasCloudAuthSession() && isOnlineWithDb()) {
+    const existingRow = queryOne<Record<string, SqlValue>>(
+      db,
+      'SELECT email FROM admins WHERE uid = ?',
+      [uid]
+    );
+    const cloudList = existingRow ? null : await fetchCloudAdmins();
+    const matchedCloud = cloudList?.find((a) => a.uid === uid);
+    const existingEmail = String(existingRow?.email || matchedCloud?.email || '');
+    await syncCloudAdminUid(uid, existingEmail, normalizedRole);
+  }
+  db.run('UPDATE admins SET role = ? WHERE uid = ?', [normalizedRole, uid]);
   await persistSqliteDb();
 }
 
 export async function removeAdminRecord(uid: string): Promise<void> {
+  if (hasCloudAuthSession() && isOnlineWithDb()) {
+    await deleteCloudAdminUid(uid);
+  }
   const db = await getSqliteDb();
   db.run('DELETE FROM admins WHERE uid = ?', [uid]);
   await persistSqliteDb();
+}
+
+export async function rebuildStoreDatabases(options: {
+  mode: 'schema_and_local' | 'wipe_all';
+}): Promise<{ deletedApps: number; deletedReports: number; stats: DatabaseStats }> {
+  let deletedApps = 0;
+  let deletedReports = 0;
+
+  if (hasCloudAuthSession() && isOnlineWithDb()) {
+    const cloudRes = await destroyAndRebuildCloudDatabase({
+      purgeCatalog: options.mode === 'wipe_all',
+    });
+    deletedApps = cloudRes.deletedApps;
+    deletedReports = cloudRes.deletedReports;
+  }
+
+  clearStorefrontCache();
+  const stats = await destroyAndRebuildSqliteDatabase();
+
+  return { deletedApps, deletedReports, stats };
 }

@@ -2,988 +2,345 @@
   "entities": {
     "Admin": {
       "title": "Admin",
-      "description": "Trusted administrator account record granting catalog write permissions.",
+      "description": "UID-based staff or developer role record.",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "maxLength": 200
-        },
-        "role": {
-          "type": "string",
-          "enum": ["admin", "moderator", "developer"]
-        },
-        "addedBy": {
-          "type": "string",
-          "maxLength": 128
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["admin", "moderator", "developer"] },
+        "addedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "addedBy", "createdAt"]
     },
     "AdminEmail": {
       "title": "AdminEmail",
-      "description": "Email-based administrator or moderator allowlist record granting role-scoped store management access.",
+      "description": "Email-based staff or developer allowlist record.",
       "type": "object",
       "properties": {
-        "email": {
-          "type": "string",
-          "format": "email",
-          "minLength": 3,
-          "maxLength": 200
-        },
-        "role": {
-          "type": "string",
-          "enum": ["admin", "moderator", "developer"]
-        },
-        "addedBy": {
-          "type": "string",
-          "maxLength": 128
-        },
-        "addedByEmail": {
-          "type": "string",
-          "maxLength": 200
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "role": { "type": "string", "enum": ["admin", "moderator", "developer"] },
+        "addedBy": { "type": "string", "maxLength": 128 },
+        "addedByEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "role", "addedBy", "createdAt"]
     },
     "DeveloperProfile": {
       "title": "DeveloperProfile",
-      "description": "Developer account application and approval record controlling private portal access.",
+      "description": "Developer application and approval record.",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "maxLength": 200
-        },
-        "displayName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100
-        },
-        "studioName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "contactEmail": {
-          "type": "string",
-          "format": "email",
-          "maxLength": 200
-        },
-        "website": {
-          "type": "string",
-          "maxLength": 500
-        },
-        "bio": {
-          "type": "string",
-          "maxLength": 800
-        },
-        "status": {
-          "type": "string",
-          "enum": ["pending", "approved", "rejected", "revoked"]
-        },
-        "adminNote": {
-          "type": "string",
-          "maxLength": 500
-        },
-        "reviewedBy": {
-          "type": "string",
-          "maxLength": 128
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "studioName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "contactEmail": { "type": "string", "maxLength": 200 },
+        "website": { "type": "string", "maxLength": 500 },
+        "bio": { "type": "string", "maxLength": 800 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "revoked"] },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "uid",
-        "email",
-        "displayName",
-        "studioName",
-        "contactEmail",
-        "website",
-        "bio",
-        "status",
-        "adminNote",
-        "reviewedBy",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["uid", "email", "displayName", "studioName", "status", "createdAt", "updatedAt"]
     },
     "StoreConfig": {
       "title": "StoreConfig",
-      "description": "Global storefront customization controlled by store administrators.",
+      "description": "Global storefront customization, trending spotlight cards, and offers.",
       "type": "object",
       "properties": {
-        "announcementEnabled": {
-          "type": "boolean"
-        },
-        "announcementText": {
-          "type": "string",
-          "maxLength": 240
-        },
-        "featuredIds": {
-          "type": "array"
-        },
-        "sectionOrder": {
-          "type": "array"
-        },
-        "categories": {
-          "type": "array"
-        },
-        "defaultTags": {
-          "type": "array"
-        },
-        "trendingItems": {
-          "type": "array"
-        },
-        "offers": {
-          "type": "array"
-        },
-        "hideDefaultCatalog": {
-          "type": "boolean"
-        },
-        "hiddenDefaultAppIds": {
-          "type": "array"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "announcementEnabled": { "type": "boolean" },
+        "announcementText": { "type": "string", "maxLength": 240 },
+        "featuredIds": { "type": "array" },
+        "sectionOrder": { "type": "array" },
+        "categories": { "type": "array" },
+        "defaultTags": { "type": "array" },
+        "trendingItems": { "type": "array" },
+        "offers": { "type": "array" },
+        "hideDefaultCatalog": { "type": "boolean" },
+        "hiddenDefaultAppIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "announcementEnabled",
-        "announcementText",
-        "featuredIds",
-        "sectionOrder",
-        "categories",
-        "defaultTags",
-        "updatedAt"
-      ]
+      "required": ["announcementEnabled", "announcementText", "sectionOrder", "categories", "updatedAt"]
     },
     "StoreApp": {
       "title": "StoreApp",
-      "description": "An app, tool, or game published in the BuildShelf catalog.",
+      "description": "Catalog application, game, or tool listing.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "title": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "tagline": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 140
-        },
-        "description": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4000
-        },
-        "category": {
-          "type": "string",
-          "enum": ["apps", "tools", "games"]
-        },
-        "listingCategory": {
-          "type": "string",
-          "enum": [
-            "apps",
-            "games",
-            "tools",
-            "art_design",
-            "auto_vehicles",
-            "books_reference",
-            "business",
-            "communication",
-            "dating_social",
-            "education",
-            "entertainment",
-            "health_fitness",
-            "music_audio",
-            "productivity"
-          ]
-        },
-        "releaseAvailability": {
-          "type": "string",
-          "enum": ["available", "coming_soon", "not_published"]
-        },
-        "countryMode": {
-          "type": "string",
-          "enum": ["all", "allow", "deny"]
-        },
-        "countries": {
-          "type": "array"
-        },
-        "authorName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "ownerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "currentVersion": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32,
-          "pattern": "^[0-9a-zA-Z._+\\-]+$"
-        },
-        "releaseDate": {
-          "type": "string",
-          "minLength": 8,
-          "maxLength": 20,
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
-        },
-        "fileName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 160
-        },
-        "fileSize": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32
-        },
-        "fileSizeBytes": {
-          "type": "integer"
-        },
-        "license": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 40
-        },
-        "platforms": {
-          "type": "array"
-        },
-        "downloadUrl": {
-          "type": "string",
-          "maxLength": 500
-        },
-        "githubRepoUrl": {
-          "type": "string",
-          "maxLength": 500
-        },
-        "coverUrl": {
-          "type": "string",
-          "maxLength": 140000
-        },
-        "coverPreset": {
-          "type": "string",
-          "maxLength": 64
-        },
-        "featuredBgUrl": {
-          "type": "string",
-          "maxLength": 140000
-        },
-        "promoVideoUrl": {
-          "type": "string",
-          "maxLength": 500
-        },
-        "featuredGradient": {
-          "type": "string",
-          "maxLength": 160
-        },
-        "featuredOrder": {
-          "type": "integer"
-        },
-        "sha256": {
-          "type": "string",
-          "maxLength": 64
-        },
-        "featured": {
-          "type": "boolean"
-        },
-        "status": {
-          "type": "string",
-          "enum": ["published", "draft", "pending_review", "unpublished"]
-        },
-        "downloadCount": {
-          "type": "integer"
-        },
-        "changelog": {
-          "type": "string",
-          "maxLength": 2000
-        },
-        "packageName": {
-          "type": "string",
-          "maxLength": 120,
-          "pattern": "^$|^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$"
-        },
-        "minAndroid": {
-          "type": "string",
-          "maxLength": 32
-        },
-        "apkArch": {
-          "type": "string",
-          "maxLength": 32
-        },
-        "ageRatingSystem": {
-          "type": "string",
-          "maxLength": 24
-        },
-        "ageRatingValue": {
-          "type": "string",
-          "maxLength": 24
-        },
-        "screenshots": {
-          "type": "array"
-        },
-        "tags": {
-          "type": "array"
-        },
-        "reviewNote": {
-          "type": "string",
-          "maxLength": 500
-        },
-        "diamondPrice": {
-          "type": "integer"
-        },
-        "downloadRewardDiamonds": {
-          "type": "integer"
-        },
-        "inStudioPass": {
-          "type": "boolean"
-        },
-        "passExclusive": {
-          "type": "boolean"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "tagline": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "category": { "type": "string", "enum": ["apps", "tools", "games"] },
+        "listingCategory": { "type": "string" },
+        "releaseAvailability": { "type": "string", "enum": ["available", "coming_soon", "not_published"] },
+        "countryMode": { "type": "string", "enum": ["all", "allow", "deny"] },
+        "countries": { "type": "array" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "currentVersion": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "releaseDate": { "type": "string", "maxLength": 20 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "fileSize": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "fileSizeBytes": { "type": "integer" },
+        "license": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "platforms": { "type": "array" },
+        "downloadUrl": { "type": "string", "maxLength": 500 },
+        "githubRepoUrl": { "type": "string", "maxLength": 500 },
+        "coverUrl": { "type": "string", "maxLength": 200000 },
+        "coverPreset": { "type": "string", "maxLength": 64 },
+        "featuredBgUrl": { "type": "string", "maxLength": 200000 },
+        "promoVideoUrl": { "type": "string", "maxLength": 500 },
+        "featuredGradient": { "type": "string", "maxLength": 160 },
+        "featuredOrder": { "type": "integer" },
+        "sha256": { "type": "string", "maxLength": 64 },
+        "featured": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["published", "draft", "pending_review", "unpublished"] },
+        "downloadCount": { "type": "integer" },
+        "changelog": { "type": "string", "maxLength": 2000 },
+        "packageName": { "type": "string", "maxLength": 160 },
+        "minAndroid": { "type": "string", "maxLength": 32 },
+        "apkArch": { "type": "string", "maxLength": 32 },
+        "ageRatingSystem": { "type": "string", "maxLength": 24 },
+        "ageRatingValue": { "type": "string", "maxLength": 24 },
+        "screenshots": { "type": "array" },
+        "tags": { "type": "array" },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "diamondPrice": { "type": "integer" },
+        "downloadRewardDiamonds": { "type": "integer" },
+        "inStudioPass": { "type": "boolean" },
+        "passExclusive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "id",
-        "title",
-        "tagline",
-        "description",
-        "category",
-        "authorName",
-        "ownerId",
-        "currentVersion",
-        "releaseDate",
-        "fileName",
-        "fileSize",
-        "fileSizeBytes",
-        "license",
-        "platforms",
-        "downloadUrl",
-        "githubRepoUrl",
-        "coverUrl",
-        "coverPreset",
-        "sha256",
-        "featured",
-        "status",
-        "downloadCount",
-        "changelog",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["id", "title", "category", "authorName", "ownerId", "currentVersion", "status", "downloadCount", "createdAt", "updatedAt"]
     },
     "Release": {
       "title": "Release",
-      "description": "A versioned release entry belonging to a StoreApp.",
+      "description": "Versioned release entry belonging to a StoreApp.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "appId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "version": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32,
-          "pattern": "^[0-9a-zA-Z._+\\-]+$"
-        },
-        "releaseDate": {
-          "type": "string",
-          "minLength": 8,
-          "maxLength": 20,
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
-        },
-        "notes": {
-          "type": "string",
-          "maxLength": 2000
-        },
-        "fileName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 160
-        },
-        "fileSize": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32
-        },
-        "downloadUrl": {
-          "type": "string",
-          "maxLength": 500
-        },
-        "sha256": {
-          "type": "string",
-          "maxLength": 64
-        },
-        "ownerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "maxLength": 80 },
+        "appId": { "type": "string", "maxLength": 80 },
+        "version": { "type": "string", "maxLength": 32 },
+        "releaseDate": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "fileName": { "type": "string", "maxLength": 160 },
+        "fileSize": { "type": "string", "maxLength": 32 },
+        "downloadUrl": { "type": "string", "maxLength": 500 },
+        "sha256": { "type": "string", "maxLength": 64 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "id",
-        "appId",
-        "version",
-        "releaseDate",
-        "notes",
-        "fileName",
-        "fileSize",
-        "downloadUrl",
-        "sha256",
-        "ownerId",
-        "createdAt"
-      ]
+      "required": ["id", "appId", "version", "releaseDate", "fileName", "fileSize", "ownerId", "createdAt"]
     },
     "AppReview": {
       "title": "AppReview",
-      "description": "User rating (1-5) and comment for a published app.",
+      "description": "User rating and comment for a published app.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "appId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "userId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "userName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100
-        },
-        "userPhoto": {
-          "type": "string",
-          "maxLength": 500
-        },
-        "rating": {
-          "type": "integer"
-        },
-        "comment": {
-          "type": "string",
-          "maxLength": 1200
-        },
-        "isPassSubscriber": {
-          "type": "boolean"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "maxLength": 128 },
+        "appId": { "type": "string", "maxLength": 80 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 100 },
+        "userPhoto": { "type": "string", "maxLength": 500 },
+        "rating": { "type": "integer" },
+        "comment": { "type": "string", "maxLength": 1200 },
+        "isPassSubscriber": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "id",
-        "appId",
-        "userId",
-        "userName",
-        "userPhoto",
-        "rating",
-        "comment",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["id", "appId", "userId", "userName", "rating", "createdAt", "updatedAt"]
+    },
+    "AppDailyStat": {
+      "title": "AppDailyStat",
+      "description": "Per-app daily download count keyed by UTC date.",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "maxLength": 10 },
+        "appId": { "type": "string", "maxLength": 80 },
+        "count": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["date", "appId", "count", "updatedAt"]
     },
     "AppReport": {
       "title": "AppReport",
-      "description": "User-submitted report against an app listing routed to moderation queue.",
+      "description": "Moderation report against an app listing.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "appId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "appTitle": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "appOwnerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "reporterId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "reporterEmail": {
-          "type": "string",
-          "maxLength": 200
-        },
-        "reason": {
-          "type": "string",
-          "enum": [
-            "suspicious_behavior",
-            "misleading_info",
-            "broken_download",
-            "copyright_concern",
-            "abusive_review",
-            "other"
-          ]
-        },
-        "details": {
-          "type": "string",
-          "maxLength": 1000
-        },
-        "status": {
-          "type": "string",
-          "enum": ["open", "reviewing", "changes_requested", "resolved", "dismissed"]
-        },
-        "resolutionNote": {
-          "type": "string",
-          "maxLength": 500
-        },
-        "reviewedBy": {
-          "type": "string",
-          "maxLength": 128
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "maxLength": 128 },
+        "appId": { "type": "string", "maxLength": 80 },
+        "appTitle": { "type": "string", "maxLength": 80 },
+        "appOwnerId": { "type": "string", "maxLength": 128 },
+        "reporterId": { "type": "string", "maxLength": 128 },
+        "reporterEmail": { "type": "string", "maxLength": 200 },
+        "reason": { "type": "string" },
+        "details": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["open", "reviewing", "changes_requested", "resolved", "dismissed"] },
+        "resolutionNote": { "type": "string", "maxLength": 500 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "id",
-        "appId",
-        "appTitle",
-        "appOwnerId",
-        "reporterId",
-        "reporterEmail",
-        "reason",
-        "details",
-        "status",
-        "resolutionNote",
-        "reviewedBy",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["id", "appId", "appTitle", "appOwnerId", "reporterId", "reason", "status", "createdAt", "updatedAt"]
     },
     "UserPrivateProfile": {
       "title": "UserPrivateProfile",
-      "description": "Private user account profile isolating PII fields.",
+      "description": "Private PII profile for a signed-in user.",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "maxLength": 200
-        },
-        "displayName": {
-          "type": "string",
-          "maxLength": 100
-        },
-        "photoURL": {
-          "type": "string",
-          "maxLength": 500
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "email", "displayName", "photoURL", "createdAt", "updatedAt"]
+      "required": ["uid", "email", "createdAt", "updatedAt"]
     },
     "UserDownload": {
       "title": "UserDownload",
-      "description": "Record of an app download saved to a user's personal library.",
+      "description": "Personal download history item.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "appId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "appTitle": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "version": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32
-        },
-        "category": {
-          "type": "string",
-          "enum": ["apps", "tools", "games"]
-        },
-        "userId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "downloadedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "maxLength": 80 },
+        "appId": { "type": "string", "maxLength": 80 },
+        "appTitle": { "type": "string", "maxLength": 80 },
+        "version": { "type": "string", "maxLength": 32 },
+        "category": { "type": "string", "enum": ["apps", "tools", "games"] },
+        "userId": { "type": "string", "maxLength": 128 },
+        "downloadedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "appId", "appTitle", "version", "category", "userId", "downloadedAt"]
     },
     "UserBookmark": {
       "title": "UserBookmark",
-      "description": "Saved/bookmarked app reference belonging to a user.",
+      "description": "Saved/bookmarked app belonging to a user.",
       "type": "object",
       "properties": {
-        "appId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "appTitle": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "category": {
-          "type": "string",
-          "enum": ["apps", "tools", "games"]
-        },
-        "version": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32
-        },
-        "userId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "appId": { "type": "string", "maxLength": 80 },
+        "appTitle": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "enum": ["apps", "tools", "games"] },
+        "version": { "type": "string", "maxLength": 32 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["appId", "appTitle", "category", "version", "userId", "createdAt"]
     },
     "DiamondSummary": {
       "title": "DiamondSummary",
-      "description": "Per-user diamond rewards balance earned by downloading apps and updates.",
+      "description": "Per-user diamond balance summary.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "diamonds": {
-          "type": "integer"
-        },
-        "totalEarned": {
-          "type": "integer"
-        },
-        "downloadsRewarded": {
-          "type": "integer"
-        },
-        "lastClaimId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "userId": { "type": "string", "maxLength": 128 },
+        "diamonds": { "type": "integer" },
+        "totalEarned": { "type": "integer" },
+        "downloadsRewarded": { "type": "integer" },
+        "lastClaimId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "diamonds", "totalEarned", "downloadsRewarded", "lastClaimId", "createdAt", "updatedAt"]
     },
     "DiamondClaim": {
       "title": "DiamondClaim",
-      "description": "Immutable record preventing duplicate diamond claims for the same app version.",
+      "description": "Per-user diamond reward and spend ledger entry.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "userId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "appId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "appTitle": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "version": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32,
-          "pattern": "^[0-9a-zA-Z._+\\-]+$"
-        },
-        "amount": {
-          "type": "integer"
-        },
-        "claimedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "appId": { "type": "string", "maxLength": 80 },
+        "appTitle": { "type": "string", "maxLength": 80 },
+        "version": { "type": "string", "maxLength": 32 },
+        "amount": { "type": "integer" },
+        "claimedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "appId", "appTitle", "version", "amount", "claimedAt"]
     },
-    "AppDailyStat": {
-      "title": "AppDailyStat",
-      "description": "Per-app daily download counter rolled up by UTC date (YYYY-MM-DD).",
-      "type": "object",
-      "properties": {
-        "date": {
-          "type": "string",
-          "minLength": 10,
-          "maxLength": 10,
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
-        },
-        "appId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "count": {
-          "type": "integer"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": ["date", "appId", "count", "updatedAt"]
-    },
     "StudioPass": {
       "title": "StudioPass",
-      "description": "Per-user Studio Store Pass monthly subscription record purchased with Diamonds (700/month).",
+      "description": "Per-user Studio Store Pass expiry record.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "expiresAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "userId": { "type": "string", "maxLength": 128 },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "expiresAt", "updatedAt"]
     },
     "UnlockedApp": {
       "title": "UnlockedApp",
-      "description": "Per-user Diamond app unlock persisted across reinstalls.",
+      "description": "Per-user app unlocked with Diamonds.",
       "type": "object",
       "properties": {
-        "appId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "userId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "diamondPrice": {
-          "type": "integer"
-        },
-        "unlockedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "appId": { "type": "string", "maxLength": 80 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "diamondPrice": { "type": "integer" },
+        "unlockedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["appId", "userId", "diamondPrice", "unlockedAt"]
     },
     "UserOfferState": {
       "title": "UserOfferState",
-      "description": "Per-user offer saved/read/dismissed state persisted in cloud storage.",
+      "description": "Per-user offer/notification state.",
       "type": "object",
       "properties": {
-        "offerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "userId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "saved": {
-          "type": "boolean"
-        },
-        "read": {
-          "type": "boolean"
-        },
-        "dismissed": {
-          "type": "boolean"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "offerId": { "type": "string", "maxLength": 64 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "saved": { "type": "boolean" },
+        "read": { "type": "boolean" },
+        "dismissed": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["offerId", "userId", "saved", "read", "dismissed", "updatedAt"]
     },
     "PreRegistration": {
       "title": "PreRegistration",
-      "description": "Per-user Coming Soon pre-registration record for automatic download on release.",
+      "description": "Per-user pre-registration for upcoming apps.",
       "type": "object",
       "properties": {
-        "appId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "appTitle": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "packageName": {
-          "type": "string",
-          "maxLength": 120
-        },
-        "userId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "autoTriggeredAt": {
-          "type": "string",
-          "maxLength": 48
-        },
-        "notified": {
-          "type": "boolean"
-        }
+        "appId": { "type": "string", "maxLength": 80 },
+        "appTitle": { "type": "string", "maxLength": 80 },
+        "packageName": { "type": "string", "maxLength": 120 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "autoTriggeredAt": { "type": "string", "maxLength": 48 },
+        "notified": { "type": "boolean" }
       },
-      "required": ["appId", "appTitle", "packageName", "userId", "createdAt"]
+      "required": ["appId", "appTitle", "userId", "createdAt"]
+    },
+    "SystemMetadata": {
+      "title": "SystemMetadata",
+      "description": "Database schema version and rebuild state metadata.",
+      "type": "object",
+      "properties": {
+        "schemaVersion": { "type": "integer" },
+        "rebuiltAt": { "type": "string", "format": "date-time" },
+        "rebuiltBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["schemaVersion", "rebuiltAt", "rebuiltBy"]
     }
   },
   "firestore": {
+    "/test/{docId}": {
+      "schema": { "type": "object" },
+      "description": "Connectivity verification document."
+    },
+    "/system/{docId}": {
+      "schema": { "$ref": "#/entities/SystemMetadata" },
+      "description": "Database schema version and rebuild metadata."
+    },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/Admin" },
-      "description": "UID-based administrator allowlist documents granting catalog management rights."
+      "description": "UID-based staff and developer permissions."
     },
     "/adminEmails/{emailId}": {
       "schema": { "$ref": "#/entities/AdminEmail" },
-      "description": "Email-based administrator and moderator allowlist documents."
+      "description": "Email-based staff and developer permissions."
     },
     "/developerProfiles/{uid}": {
       "schema": { "$ref": "#/entities/DeveloperProfile" },
@@ -991,27 +348,27 @@
     },
     "/storeConfig/{configId}": {
       "schema": { "$ref": "#/entities/StoreConfig" },
-      "description": "Global storefront layout and customization document (main)."
+      "description": "Global storefront configuration."
     },
     "/apps/{appId}": {
       "schema": { "$ref": "#/entities/StoreApp" },
-      "description": "Published, draft, pending_review, and unpublished apps in BuildShelf."
+      "description": "Catalog apps, games, and tools."
     },
     "/apps/{appId}/releases/{releaseId}": {
       "schema": { "$ref": "#/entities/Release" },
-      "description": "Versioned release history for each catalog item."
+      "description": "Versioned release history for each app."
     },
     "/apps/{appId}/reviews/{reviewId}": {
       "schema": { "$ref": "#/entities/AppReview" },
-      "description": "User ratings and written reviews for published apps (1 per user)."
+      "description": "User ratings and reviews for published apps."
     },
     "/apps/{appId}/dailyStats/{dateKey}": {
       "schema": { "$ref": "#/entities/AppDailyStat" },
-      "description": "Daily download counter documents readable only by store staff and the app owner."
+      "description": "Daily download counts per app."
     },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/AppReport" },
-      "description": "Moderation reports submitted by users against app listings."
+      "description": "Moderation reports submitted by users."
     },
     "/users/{userId}/private/profile": {
       "schema": { "$ref": "#/entities/UserPrivateProfile" },
@@ -1019,35 +376,35 @@
     },
     "/users/{userId}/downloads/{downloadId}": {
       "schema": { "$ref": "#/entities/UserDownload" },
-      "description": "Per-user download history library."
+      "description": "User personal download history."
     },
     "/users/{userId}/bookmarks/{appId}": {
       "schema": { "$ref": "#/entities/UserBookmark" },
-      "description": "Per-user saved apps list."
+      "description": "User saved apps list."
     },
     "/users/{userId}/rewards/summary": {
       "schema": { "$ref": "#/entities/DiamondSummary" },
-      "description": "Per-user diamond rewards balance and total downloads rewarded."
+      "description": "User diamond rewards balance summary."
     },
     "/users/{userId}/rewards/studioPass": {
       "schema": { "$ref": "#/entities/StudioPass" },
-      "description": "Per-user Studio Store Pass subscription expiry date."
+      "description": "User Studio Store Pass subscription."
     },
     "/users/{userId}/diamondClaims/{claimId}": {
       "schema": { "$ref": "#/entities/DiamondClaim" },
-      "description": "Per-user immutable diamond reward and spend ledger."
+      "description": "User diamond claim and spend ledger."
     },
     "/users/{userId}/unlockedApps/{appId}": {
       "schema": { "$ref": "#/entities/UnlockedApp" },
-      "description": "Per-user unlocked apps purchased with Diamonds."
+      "description": "User unlocked apps purchased with Diamonds."
     },
     "/users/{userId}/offerStates/{offerId}": {
       "schema": { "$ref": "#/entities/UserOfferState" },
-      "description": "Per-user offer saved/read/dismissed flags synced to cloud."
+      "description": "User saved/read/dismissed offer states."
     },
     "/users/{userId}/preRegistrations/{appId}": {
       "schema": { "$ref": "#/entities/PreRegistration" },
-      "description": "Per-user Coming Soon pre-registration records."
+      "description": "User Coming Soon pre-registration records."
     }
   }
 }

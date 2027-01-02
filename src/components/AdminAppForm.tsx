@@ -21,6 +21,7 @@ import {
   APK_ARCHITECTURES,
   FEATURED_GRADIENT_PRESETS,
   FIELD_LIMITS,
+  FIELD_PATTERNS,
   LISTING_CATEGORY_IDS,
   LISTING_CATEGORY_LABELS,
   listingCategoryToPrimary,
@@ -72,6 +73,7 @@ import {
   formatDriveSize,
   isGoogleDriveUrl,
   isHostedStoreUrl,
+  listDriveApkFiles,
   uploadApkToGoogleDrive,
   type DriveStorageStatus,
 } from '../utils/googleDriveStorage.ts';
@@ -261,6 +263,7 @@ export function AdminAppForm({
   const [uploadingBg, setUploadingBg] = useState(false);
   const [uploadedBgInfo, setUploadedBgInfo] = useState<string | null>(null);
   const [bgError, setBgError] = useState('');
+  const [screenshotError, setScreenshotError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -288,23 +291,47 @@ export function AdminAppForm({
     );
   };
 
-  const inspectAndPrepareApk = async (file: File): Promise<void> => {
+  const inspectAndPrepareApk = async (file: File): Promise<{ alreadyUploaded: boolean }> => {
     setError('');
     setDriveUploadError('');
     setDriveUploadInfo(null);
     setPendingDriveBlock(null);
-    setUploadedFileKey(null);
-    setUploadedDriveFileId(null);
     setScanReport(null);
+
+    const fileKey = getApkFileKey(file);
+    const existingUrl = normalizeApkDownloadUrl(downloadUrl);
+    const normalizedSize = Math.floor(file.size);
+    const matchesInitialListing = Boolean(
+      isEditing &&
+        initialApp &&
+        existingUrl &&
+        file.name.trim() === (initialApp.fileName || '').trim() &&
+        (!initialApp.fileSizeBytes || Math.floor(initialApp.fileSizeBytes) === normalizedSize)
+    );
+
     setSelectedApkFile(file);
     setFileName(file.name.slice(0, FIELD_LIMITS.fileNameMax));
     setFileSize(formatBytes(file.size));
-    setFileSizeBytes(Math.floor(file.size));
+    setFileSizeBytes(normalizedSize);
+
+    if (matchesInitialListing) {
+      setUploadedFileKey(fileKey);
+      const existingDriveId = extractGoogleDriveFileId(existingUrl);
+      if (existingDriveId) setUploadedDriveFileId(existingDriveId);
+      setDriveUploadInfo(
+        `"${file.name}" is already uploaded for this app — skipping redundant upload.`
+      );
+    } else {
+      setUploadedFileKey(null);
+      setUploadedDriveFileId(null);
+    }
 
     const verMatch = file.name.match(/v?(\d+\.\d+(?:\.\d+)?(?:-[a-zA-Z0-9.]+)?)/);
     if (verMatch && !isEditing) {
       setCurrentVersion(verMatch[1].slice(0, FIELD_LIMITS.versionMax));
     }
+
+    let alreadyUploaded = matchesInitialListing;
 
     setHashing(true);
     try {
@@ -315,10 +342,83 @@ export function AdminAppForm({
       });
       setSha256(report.sha256);
       setScanReport(report);
+
+      if (
+        !alreadyUploaded &&
+        isEditing &&
+        initialApp &&
+        existingUrl &&
+        initialApp.sha256 &&
+        report.sha256 &&
+        report.sha256.toLowerCase() === initialApp.sha256.toLowerCase()
+      ) {
+        alreadyUploaded = true;
+        setUploadedFileKey(fileKey);
+        const existingDriveId = extractGoogleDriveFileId(existingUrl);
+        if (existingDriveId) setUploadedDriveFileId(existingDriveId);
+        setDriveUploadInfo(
+          `"${file.name}" matches the already-uploaded APK checksum — skipping redundant upload.`
+        );
+      }
     } catch (err) {
       setError(getReadableErrorMessage(err, 'Could not scan this APK file.'));
     } finally {
       setHashing(false);
+    }
+
+    if (!alreadyUploaded && (driveConnected || hasDriveAccessToken())) {
+      try {
+        const existingFiles = await listDriveApkFiles({ interactive: false });
+        const targetName = file.name.trim().toLowerCase();
+        const targetAppId = id.trim().toLowerCase();
+        const matchingDriveFile =
+          existingFiles.find(
+            (f) =>
+              f.name.trim().toLowerCase() === targetName &&
+              f.sizeBytes === normalizedSize &&
+              (!targetAppId || !f.appId || f.appId.trim().toLowerCase() === targetAppId)
+          ) ||
+          existingFiles.find(
+            (f) => f.name.trim().toLowerCase() === targetName && f.sizeBytes === normalizedSize
+          );
+
+        if (matchingDriveFile) {
+          alreadyUploaded = true;
+          setDownloadUrl(matchingDriveFile.downloadUrl);
+          setUploadedDriveFileId(matchingDriveFile.id);
+          setUploadedFileKey(fileKey);
+          if (!matchingDriveFile.isPublic) {
+            await authorizeDriveFileForAllUsers(matchingDriveFile.id, { interactiveAuth: false }).catch(() => {});
+          }
+          setDriveLinkAuthorized(true);
+          setDriveUploadInfo(
+            `Found "${file.name}" (${formatBytes(matchingDriveFile.sizeBytes)}) already in Google Drive — linked existing file without re-uploading.`
+          );
+        }
+      } catch {
+        // Silent fallback: normal upload flow will handle upload if folder listing isn't available
+      }
+    }
+
+    return { alreadyUploaded };
+  };
+
+  const handleClearSelectedApk = () => {
+    setSelectedApkFile(null);
+    setScanReport(null);
+    setUploadedFileKey(null);
+    setDriveUploadInfo(null);
+    setDriveUploadError('');
+    setPendingDriveBlock(null);
+    if (isEditing && initialApp) {
+      setFileName(initialApp.fileName || 'app-release-1.0.0.apk');
+      setFileSize(initialApp.fileSize || '12.0 MB');
+      setFileSizeBytes(initialApp.fileSizeBytes || 0);
+      setSha256(initialApp.sha256 || '');
+      setDownloadUrl(initialApp.downloadUrl || '');
+      setUploadedDriveFileId(
+        initialApp.downloadUrl ? extractGoogleDriveFileId(initialApp.downloadUrl) : null
+      );
     }
   };
 
@@ -536,45 +636,53 @@ export function AdminAppForm({
       };
 
       setSubmitStage('saving');
+      const normalizedCover = coverUrl.trim();
+      const normalizedBg = featuredBgUrl.trim();
+      const normalizedGithub = githubRepoUrl
+        .trim()
+        .replace(/^(?:https?:\/\/)?(github\.com\/[^\s]+)$/i, 'https://$1');
+      const normalizedPromo = normalizePromoVideoUrl(promoVideoUrl);
+      const normalizedShots = screenshots.map((s) => s.trim()).filter(Boolean);
+
       await onSubmit(
         {
-          id,
-          title,
-          tagline,
-          description,
+          id: id.trim(),
+          title: title.trim(),
+          tagline: tagline.trim(),
+          description: description.trim(),
           category,
           listingCategory,
           releaseAvailability,
           countryMode,
           countries,
-          authorName,
-          currentVersion,
-          releaseDate,
-          fileName: effectiveFileName,
-          fileSize: effectiveFileSize,
+          authorName: authorName.trim(),
+          currentVersion: currentVersion.trim(),
+          releaseDate: releaseDate.trim(),
+          fileName: effectiveFileName.trim(),
+          fileSize: effectiveFileSize.trim(),
           fileSizeBytes: effectiveFileSizeBytes,
-          license,
+          license: license.trim(),
           platforms,
           downloadUrl: effectiveDownloadUrl,
-          githubRepoUrl,
-          coverUrl,
+          githubRepoUrl: normalizedGithub,
+          coverUrl: normalizedCover,
           coverPreset,
-          featuredBgUrl,
-          promoVideoUrl: normalizePromoVideoUrl(promoVideoUrl),
+          featuredBgUrl: normalizedBg,
+          promoVideoUrl: normalizedPromo,
           featuredGradient,
           featuredOrder,
-          sha256,
+          sha256: sha256.trim(),
           featured: isDeveloperMode ? false : featured,
           inStudioPass: isDeveloperMode ? false : Boolean(inStudioPass || passExclusive),
           passExclusive: isDeveloperMode ? false : passExclusive,
           status,
           changelog,
-          packageName,
+          packageName: packageName.trim(),
           minAndroid,
           apkArch,
           ageRatingSystem,
           ageRatingValue,
-          screenshots,
+          screenshots: normalizedShots,
           tags,
           diamondPrice,
           downloadRewardDiamonds: isDeveloperMode ? 0 : downloadRewardDiamonds,
@@ -786,29 +894,40 @@ export function AdminAppForm({
                       : `Uploads directly to your free Google Drive storage (15 GB free). Clicking Save uploads automatically.`}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={uploadingApkToDrive || hashing}
-                  onClick={() => handleUploadSelectedApkToDrive()}
-                  className="min-h-[38px] px-4 rounded-full bg-[#D91E18] hover:bg-[#B81D18] text-white text-xs font-semibold inline-flex items-center gap-2 transition-all active:scale-[0.98] disabled:opacity-60 shrink-0"
-                >
-                  {uploadingApkToDrive ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      Uploading… {driveUploadProgress}%
-                    </>
-                  ) : uploadedFileKey === getApkFileKey(selectedApkFile) ? (
-                    <>
-                      <CheckCircle2 className="w-3.5 h-3.5 animate-play-check-pop" />
-                      Re-upload to Google Drive
-                    </>
-                  ) : (
-                    <>
-                      <CloudUpload className="w-3.5 h-3.5" />
-                      Upload to Google Drive
-                    </>
-                  )}
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={uploadingApkToDrive || hashing}
+                    onClick={() => handleUploadSelectedApkToDrive()}
+                    className="min-h-[38px] px-4 rounded-full bg-[#D91E18] hover:bg-[#B81D18] text-white text-xs font-semibold inline-flex items-center gap-2 transition-all active:scale-[0.98] disabled:opacity-60 shrink-0"
+                  >
+                    {uploadingApkToDrive ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Uploading… {driveUploadProgress}%
+                      </>
+                    ) : uploadedFileKey === getApkFileKey(selectedApkFile) ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5 animate-play-check-pop" />
+                        Re-upload to Google Drive
+                      </>
+                    ) : (
+                      <>
+                        <CloudUpload className="w-3.5 h-3.5" />
+                        Upload to Google Drive
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploadingApkToDrive || hashing}
+                    onClick={handleClearSelectedApk}
+                    title="Clear selected local APK"
+                    className="min-h-[38px] px-3 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#1E232D] text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-60"
+                  >
+                    Clear
+                  </button>
+                </div>
               </div>
               {uploadingApkToDrive && (
                 <div className="space-y-1">
@@ -1566,8 +1685,10 @@ export function AdminAppForm({
                     accept={getApkFileAccept()}
                     disabled={uploadingApkToDrive || hashing}
                     onFileSelect={async (file) => {
-                      await inspectAndPrepareApk(file);
-                      await handleUploadSelectedApkToDrive(file, true);
+                      const prep = await inspectAndPrepareApk(file);
+                      if (!prep.alreadyUploaded) {
+                        await handleUploadSelectedApkToDrive(file, true);
+                      }
                     }}
                     className="min-h-[36px] px-4 rounded-full border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#1E232D] text-xs font-semibold text-slate-800 dark:text-zinc-100 inline-flex items-center gap-2 cursor-pointer hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                   >
@@ -1705,7 +1826,11 @@ export function AdminAppForm({
                     inputMode="url"
                     maxLength={FIELD_LIMITS.urlMax}
                     value={downloadUrl}
-                    onChange={(e) => setDownloadUrl(e.target.value)}
+                    onChange={(e) => {
+                      setDownloadUrl(e.target.value);
+                      setPendingDriveBlock(null);
+                      setError('');
+                    }}
                     placeholder="/api/drive/download/... or https://..."
                     className={`${inputClass} font-mono text-xs`}
                   />
@@ -1796,6 +1921,7 @@ export function AdminAppForm({
                       setCoverPreset('vec-term-slate');
                       setUploadedIconInfo(null);
                       setIconError('');
+                      setError('');
                     }}
                     className="px-3.5 py-2 rounded-full border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1E232D] text-xs font-medium text-slate-600 dark:text-zinc-300 hover:text-[#D91E18] inline-flex items-center gap-1.5"
                   >
@@ -1861,10 +1987,12 @@ export function AdminAppForm({
               maxLength={FIELD_LIMITS.urlMax}
               value={coverUrl.startsWith('data:') ? '' : coverUrl}
               onChange={(e) => {
-                setCoverUrl(e.target.value);
-                setCoverPreset('custom');
+                const nextVal = e.target.value;
+                setCoverUrl(nextVal);
+                setCoverPreset(nextVal.trim() ? 'custom' : 'vec-term-slate');
                 setUploadedIconInfo(null);
                 setIconError('');
+                setError('');
               }}
               placeholder={
                 coverUrl.startsWith('data:')
@@ -1908,6 +2036,7 @@ export function AdminAppForm({
                   setFeaturedBgUrl('');
                   setUploadedBgInfo(null);
                   setBgError('');
+                  setError('');
                 }}
                 className="px-3.5 py-2 rounded-full border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1E232D] text-xs font-medium text-slate-600 dark:text-zinc-300 hover:text-[#D91E18] inline-flex items-center gap-1.5"
               >
@@ -1937,6 +2066,7 @@ export function AdminAppForm({
               setFeaturedBgUrl(e.target.value);
               setUploadedBgInfo(null);
               setBgError('');
+              setError('');
             }}
             placeholder={
               featuredBgUrl.startsWith('data:')
@@ -2080,7 +2210,11 @@ export function AdminAppForm({
                   <img src={resolveImageUrl(shot)} alt={`Screenshot ${idx + 1}`} className="h-full w-full object-cover" />
                   <button
                     type="button"
-                    onClick={() => setScreenshots((prev) => prev.filter((_, i) => i !== idx))}
+                    onClick={() => {
+                      setScreenshots((prev) => prev.filter((_, i) => i !== idx));
+                      setScreenshotError('');
+                      setError('');
+                    }}
                     aria-label="Remove screenshot"
                     className="absolute right-1 top-1 h-6 w-6 rounded-full bg-black/70 text-white text-xs flex items-center justify-center"
                   >
@@ -2096,14 +2230,20 @@ export function AdminAppForm({
               disabled={uploadingShot || screenshots.length >= FIELD_LIMITS.screenshotsCountMax}
               onFileSelect={async (file) => {
                 if (screenshots.length >= FIELD_LIMITS.screenshotsCountMax) return;
+                setScreenshotError('');
+                setError('');
                 setUploadingShot(true);
                 try {
                   const res = await compressUploadedFeaturedBackground(file);
                   setScreenshots((prev) =>
-                    [...prev, res.dataUrl].slice(0, FIELD_LIMITS.screenshotsCountMax)
+                    prev.includes(res.dataUrl)
+                      ? prev
+                      : [...prev, res.dataUrl].slice(0, FIELD_LIMITS.screenshotsCountMax)
                   );
                 } catch (err) {
-                  setError(err instanceof Error ? err.message : 'Could not upload screenshot.');
+                  const msg = err instanceof Error ? err.message : 'Could not upload screenshot.';
+                  setScreenshotError(msg);
+                  setError(msg);
                 } finally {
                   setUploadingShot(false);
                 }
@@ -2117,7 +2257,10 @@ export function AdminAppForm({
               type="text"
               inputMode="url"
               value={screenshotUrlDraft}
-              onChange={(e) => setScreenshotUrlDraft(e.target.value)}
+              onChange={(e) => {
+                setScreenshotUrlDraft(e.target.value);
+                if (screenshotError) setScreenshotError('');
+              }}
               placeholder="Or paste https:// screenshot URL"
               className={`${inputClass} flex-1 min-w-[180px] text-xs font-mono`}
             />
@@ -2125,16 +2268,38 @@ export function AdminAppForm({
               type="button"
               onClick={() => {
                 const url = screenshotUrlDraft.trim();
-                if (url && screenshots.length < FIELD_LIMITS.screenshotsCountMax) {
-                  setScreenshots((prev) => [...prev, url]);
-                  setScreenshotUrlDraft('');
+                if (!url) return;
+                if (screenshots.length >= FIELD_LIMITS.screenshotsCountMax) {
+                  setScreenshotError(`Maximum of ${FIELD_LIMITS.screenshotsCountMax} screenshots reached.`);
+                  return;
                 }
+                if (
+                  url.length > FIELD_LIMITS.urlMax ||
+                  url.includes('..') ||
+                  !FIELD_PATTERNS.httpOrEmpty.test(url)
+                ) {
+                  setScreenshotError('Screenshot URL must start with https:// or http:// (or / path).');
+                  return;
+                }
+                if (screenshots.includes(url)) {
+                  setScreenshotError('That screenshot URL is already added.');
+                  return;
+                }
+                setScreenshotError('');
+                setError('');
+                setScreenshots((prev) => [...prev, url]);
+                setScreenshotUrlDraft('');
               }}
               className="px-3.5 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
             >
               Add URL
             </button>
           </div>
+          {screenshotError && (
+            <p role="alert" className="text-[11.5px] font-medium text-red-600 dark:text-red-400">
+              {screenshotError}
+            </p>
+          )}
         </div>
 
         {/* Changelog */}

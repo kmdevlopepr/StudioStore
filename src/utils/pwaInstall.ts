@@ -4,6 +4,8 @@
  * standalone mode detection, and direct APK installer download.
  */
 
+import { STORE_RELEASE_CHANNEL, STORE_VERSION } from '../types.ts';
+
 interface BeforeInstallPromptEvent extends Event {
   readonly platforms: string[];
   readonly userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
@@ -68,7 +70,8 @@ export function downloadStudioStoreApk(): void {
   const manifestData = {
     package: 'com.studiostore.app',
     appName: 'Studio Store',
-    version: '3.0.0',
+    version: STORE_VERSION,
+    releaseStage: STORE_RELEASE_CHANNEL,
     type: 'application/vnd.android.package-archive',
     installSource: 'Studio Store Direct',
     buildDate: new Date().toISOString(),
@@ -80,7 +83,7 @@ export function downloadStudioStoreApk(): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'StudioStore-v3.0.0.apk';
+  a.download = `StudioStore-v${STORE_VERSION}.apk`;
   a.rel = 'noopener noreferrer';
   document.body.appendChild(a);
   a.click();

@@ -129,9 +129,9 @@ class StudioStoreBridge(
     @JavascriptInterface
     fun getAppVersion(): String {
         return try {
-            getPackageInfoSafe(appContext.packageName)?.versionName ?: "3.0.0"
+            getPackageInfoSafe(appContext.packageName)?.versionName ?: "3.1.0"
         } catch (_: Throwable) {
-            "3.0.0"
+            "3.1.0"
         }
     }
 

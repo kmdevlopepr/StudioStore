@@ -706,7 +706,7 @@ async function compressRasterUpload(
           if (fmt.mime === 'image/webp' && !dataUrl.startsWith('data:image/webp;base64,')) {
             continue;
           }
-          if (dataUrl.length <= FIELD_LIMITS.coverDataUrlMax) {
+          if (dataUrl.length <= Math.min(140000, FIELD_LIMITS.coverDataUrlMax)) {
             return {
               dataUrl,
               byteEstimate: Math.round((dataUrl.length * 3) / 4),

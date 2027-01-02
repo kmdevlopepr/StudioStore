@@ -2,13 +2,13 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Global default-deny safety net
+    // Default-deny safety net for any unspecified path
     match /{document=**} {
       allow read, write: if false;
     }
 
     // ---------------------------------------------------------
-    // Global Primitives
+    // Authentication & Role Primitives
     // ---------------------------------------------------------
     function isSignedIn() {
       return request.auth != null;
@@ -28,33 +28,37 @@ service cloud.firestore {
         : '';
     }
 
-    function isBootstrapAdmin() {
+    function isSupremeOwner() {
       return isSignedIn() && (
         request.auth.uid == 'NooVIPZmBqUGrVqr9DStEoBn5tS2' ||
-        userEmail() == 'khaleddzbessnes1@gmail.com' ||
-        (
-          'email' in request.auth.token &&
-          request.auth.token.email is string &&
-          request.auth.token.email.lower() == 'khaleddzbessnes1@gmail.com'
-        )
+        (isVerified() && (
+          userEmail() == 'khaledmokdad831@gmail.com' ||
+          userEmail() == 'khaleddzbessnes1@gmail.com'
+        ))
       );
+    }
+
+    function isBootstrapAdmin() {
+      return isSupremeOwner();
+    }
+
+    function adminRoleByUid() {
+      return exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('role', 'admin')
+        : '';
+    }
+
+    function adminRoleByEmail() {
+      return (userEmail() != '' && exists(/databases/$(database)/documents/adminEmails/$(userEmail())))
+        ? get(/databases/$(database)/documents/adminEmails/$(userEmail())).data.get('role', '')
+        : '';
     }
 
     function isFullAdmin() {
       return isBootstrapAdmin() || (
         isVerified() && (
-          (
-            exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-            (
-              !('role' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data) ||
-              get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin'
-            )
-          ) ||
-          (
-            userEmail() != '' &&
-            exists(/databases/$(database)/documents/adminEmails/$(userEmail())) &&
-            get(/databases/$(database)/documents/adminEmails/$(userEmail())).data.role == 'admin'
-          )
+          adminRoleByUid() == 'admin' ||
+          adminRoleByEmail() == 'admin'
         )
       );
     }
@@ -62,63 +66,23 @@ service cloud.firestore {
     function isStaff() {
       return isBootstrapAdmin() || (
         isVerified() && (
-          (
-            exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-            (
-              !('role' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data) ||
-              get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in ['admin', 'moderator']
-            )
-          ) ||
-          (
-            userEmail() != '' &&
-            exists(/databases/$(database)/documents/adminEmails/$(userEmail())) &&
-            get(/databases/$(database)/documents/adminEmails/$(userEmail())).data.role in ['admin', 'moderator']
-          )
+          adminRoleByUid() in ['admin', 'moderator'] ||
+          adminRoleByEmail() in ['admin', 'moderator']
         )
       );
-    }
-
-    function isAdmin() {
-      return isFullAdmin();
     }
 
     function isApprovedDeveloper() {
-      return isVerified() && (
-        (
-          exists(/databases/$(database)/documents/developerProfiles/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/developerProfiles/$(request.auth.uid)).data.status == 'approved'
-        ) ||
-        (
-          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'developer'
-        ) ||
-        (
-          userEmail() != '' &&
-          exists(/databases/$(database)/documents/adminEmails/$(userEmail())) &&
-          get(/databases/$(database)/documents/adminEmails/$(userEmail())).data.role == 'developer'
+      return isBootstrapAdmin() || (
+        isVerified() && (
+          (
+            exists(/databases/$(database)/documents/developerProfiles/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/developerProfiles/$(request.auth.uid)).data.get('status', '') == 'approved'
+          ) ||
+          adminRoleByUid() == 'developer' ||
+          adminRoleByEmail() == 'developer'
         )
       );
-    }
-
-    function isValidId(id) {
-      return id is string &&
-        id.size() >= 1 &&
-        id.size() <= 128 &&
-        id.matches('^[a-zA-Z0-9_-]+$');
-    }
-
-    function isValidEmailId(emailId) {
-      return emailId is string &&
-        emailId.size() >= 3 &&
-        emailId.size() <= 200 &&
-        emailId.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
-    }
-
-    function isValidAppId(id) {
-      return id is string &&
-        id.size() >= 1 &&
-        id.size() <= 80 &&
-        id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function incoming() {
@@ -129,416 +93,219 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isValidHttpOrEmptyUrl(url) {
-      return url is string &&
-        url.size() <= 500 &&
+    // ---------------------------------------------------------
+    // Safe Input & Media Validators
+    // ---------------------------------------------------------
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidAppId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 80 &&
+        id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidEmailId(emailId) {
+      return emailId is string &&
+        emailId.size() >= 3 &&
+        emailId.size() <= 200 &&
+        emailId.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
+    }
+
+    function isStr(v, maxLen) {
+      return v is string && v.size() <= maxLen;
+    }
+
+    function isReqStr(v, maxLen) {
+      return v is string && v.size() >= 1 && v.size() <= maxLen;
+    }
+
+    function isSafeUrlOrEmpty(v, maxLen) {
+      return v is string &&
+        v.size() <= maxLen &&
         (
-          url == '' ||
-          url.matches('^https?://.*') ||
-          url.matches('^\\.?/.*') ||
-          (url >= 'https://' && url < 'https:~') ||
-          (url >= 'http://' && url < 'http:~') ||
-          (url >= '/' && url < '0') ||
-          (url >= './' && url < '.0')
+          v == '' ||
+          v.lower().matches('^https?://.*') ||
+          v.matches('^\\.?/.*')
         );
     }
 
-    function isValidDataImageCover(url) {
-      return url is string &&
-        url.size() >= 24 &&
-        url.size() <= 200000 &&
-        (
-          (url >= 'data:image/png;base64,' && url < 'data:image/png;base64-') ||
-          (url >= 'data:image/jpeg;base64,' && url < 'data:image/jpeg;base64-') ||
-          (url >= 'data:image/webp;base64,' && url < 'data:image/webp;base64-') ||
-          (url >= 'data:image/gif;base64,' && url < 'data:image/gif;base64-') ||
-          (url >= 'data:image/svg+xml;base64,' && url < 'data:image/svg+xml;base64-')
-        );
+    function isSafeImageOrEmpty(v) {
+      return v is string && (
+        (v.size() <= 500 && (v == '' || v.lower().matches('^https?://.*') || v.matches('^\\.?/.*'))) ||
+        (v.size() >= 24 && v.size() <= 128 && v.lower().matches('^data:image/(png|jpeg|jpg|webp|gif|avif|bmp|x-icon|vnd\\.microsoft\\.icon|svg\\+xml);base64,[a-z0-9+/=]+$')) ||
+        (v.size() > 128 && v.size() <= 200000 && v[0:48].lower().matches('^data:image/(png|jpeg|jpg|webp|gif|avif|bmp|x-icon|vnd\\.microsoft\\.icon|svg\\+xml);base64,[a-z0-9+/=]+.*'))
+      );
     }
 
-    function isValidCoverUrl(url) {
-      return isValidHttpOrEmptyUrl(url) || isValidDataImageCover(url);
-    }
-
-    function isValidGithubOrEmptyUrl(url) {
-      return url is string &&
-        url.size() <= 500 &&
-        (
-          url == '' ||
-          url.lower().matches('^https://github\\.com/.*') ||
-          (url.lower() >= 'https://github.com/' && url.lower() < 'https://github.com~')
-        );
-    }
-
-    function isCurrentServerTime(ts) {
+    function isRecentTimestamp(ts) {
       return ts is timestamp && (
         ts == request.time ||
         (
-          ts >= request.time - duration.value(60, 'm') &&
-          ts <= request.time + duration.value(60, 'm')
+          ts >= request.time - duration.value(120, 'm') &&
+          ts <= request.time + duration.value(120, 'm')
         )
       );
     }
 
-    function isValidDateString(d) {
-      return d is string &&
-        d.size() >= 8 &&
-        d.size() <= 20 &&
-        d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
-    }
-
-    function isValidVersion(v) {
-      return v is string &&
-        v.size() >= 1 &&
-        v.size() <= 32 &&
-        v.matches('^[0-9a-zA-Z._+-]+$');
-    }
-
-    function isValidCategory(c) {
-      return c in ['apps', 'tools', 'games'];
-    }
-
-    function isValidAppStatus(s) {
-      return s in ['published', 'draft', 'pending_review', 'unpublished'];
-    }
-
-    function isStr(v, max) {
-      return v is string && v.size() <= max;
-    }
-
-    function isReqStr(v, max) {
-      return v is string && v.size() > 0 && v.size() <= max;
-    }
-
-    function isIntMax(v, max) {
-      return v is int && v >= 0 && v <= max;
-    }
-
-    function isOptSha256(v) {
-      return v is string && (v == '' || (v.size() == 64 && v.matches('^[a-fA-F0-9]{64}$')));
-    }
-
-    function isOptPackageName(v) {
-      return v is string && (
-        v == '' ||
-        (v.size() <= 160 && (
-          v.matches('^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$') ||
-          v.matches('^[a-zA-Z0-9._-]+$')
-        ))
-      );
-    }
-
-    function isValidTagsList(tags) {
-      return tags is list &&
-        tags.size() <= 10 &&
-        (tags.size() == 0 || isStr(tags[0], 32));
-    }
-
-    function isValidListingCategory(c) {
-      return c in [
-        'apps', 'games', 'tools', 'art_design', 'auto_vehicles',
-        'books_reference', 'business', 'communication', 'dating_social',
-        'education', 'entertainment', 'health_fitness', 'music_audio',
-        'productivity'
-      ];
-    }
-
-    function isValidCountriesList(items) {
-      return items is list &&
-        items.size() <= 60 &&
-        (items.size() == 0 || (items[0] is string && items[0].matches('^[A-Z]{2}$')));
-    }
-
-    function isValidScreenshotsList(shots) {
-      return shots is list &&
-        shots.size() <= 8 &&
-        shots.hasOnly([isValidCoverUrl]);
+    function isValidDateKey(d) {
+      return d is string && d.size() == 10 && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
     // ---------------------------------------------------------
-    // Validation Blueprints
+    // Document Schema Validators
     // ---------------------------------------------------------
     function isValidAdminDoc(data, docId) {
-      return data.keys().hasAll(['uid', 'email', 'addedBy', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'role', 'addedBy', 'createdAt']) &&
-        data.uid is string && data.uid == docId && isValidId(data.uid) &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
-        (!('role' in data) || data.role in ['admin', 'moderator', 'developer']) &&
-        data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128 &&
+      return data.uid is string &&
+        data.uid == docId &&
+        isValidId(data.uid) &&
+        isReqStr(data.email, 200) &&
+        data.get('role', 'admin') in ['admin', 'moderator', 'developer'] &&
+        isReqStr(data.addedBy, 128) &&
         data.createdAt is timestamp;
     }
 
     function isValidAdminEmailDoc(data, emailId) {
-      return data.keys().hasAll(['email', 'role', 'addedBy', 'createdAt']) &&
-        data.keys().hasOnly(['email', 'role', 'addedBy', 'addedByEmail', 'createdAt']) &&
-        data.email is string && data.email == emailId && isValidEmailId(data.email) &&
+      return data.email is string &&
+        data.email == emailId &&
+        isValidEmailId(data.email) &&
         data.role in ['admin', 'moderator', 'developer'] &&
-        data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128 &&
-        (!('addedByEmail' in data) || (data.addedByEmail is string && data.addedByEmail.size() <= 200)) &&
+        isReqStr(data.addedBy, 128) &&
+        isStr(data.get('addedByEmail', ''), 200) &&
         data.createdAt is timestamp;
     }
 
     function isValidDeveloperProfile(data, uid) {
-      return data.keys().hasAll([
-          'uid', 'email', 'displayName', 'studioName', 'contactEmail',
-          'website', 'bio', 'status', 'adminNote', 'reviewedBy',
-          'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'uid', 'email', 'displayName', 'studioName', 'contactEmail',
-          'website', 'bio', 'status', 'adminNote', 'reviewedBy',
-          'createdAt', 'updatedAt'
-        ]) &&
-        data.uid is string && data.uid == uid && isValidId(data.uid) &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
-        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
-        data.studioName is string && data.studioName.size() >= 1 && data.studioName.size() <= 80 &&
-        data.contactEmail is string && data.contactEmail.size() >= 3 && data.contactEmail.size() <= 200 &&
-        isValidHttpOrEmptyUrl(data.website) &&
-        data.bio is string && data.bio.size() <= 800 &&
+      return data.uid is string &&
+        data.uid == uid &&
+        isValidId(data.uid) &&
+        isReqStr(data.email, 200) &&
+        isReqStr(data.displayName, 100) &&
+        isReqStr(data.studioName, 80) &&
+        isReqStr(data.get('contactEmail', data.email), 200) &&
+        isSafeUrlOrEmpty(data.get('website', ''), 500) &&
+        isStr(data.get('bio', ''), 800) &&
         data.status in ['pending', 'approved', 'rejected', 'revoked'] &&
-        data.adminNote is string && data.adminNote.size() <= 500 &&
-        data.reviewedBy is string && data.reviewedBy.size() <= 128 &&
+        isStr(data.get('adminNote', ''), 500) &&
+        isStr(data.get('reviewedBy', ''), 128) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
-    function isValidTrendingItem(item) {
-      return item is map &&
-        item.keys().hasAll(['id', 'eyebrow', 'title', 'subtitle', 'imageUrl', 'appId', 'ctaLabel', 'enabled']) &&
-        item.keys().hasOnly(['id', 'eyebrow', 'title', 'subtitle', 'imageUrl', 'appId', 'ctaLabel', 'enabled']) &&
-        item.id is string && item.id.size() >= 1 && item.id.size() <= 64 && item.id.matches('^[a-zA-Z0-9_-]+$') &&
-        item.eyebrow is string && item.eyebrow.size() <= 40 &&
-        item.title is string && item.title.size() >= 1 && item.title.size() <= 100 &&
-        item.subtitle is string && item.subtitle.size() <= 220 &&
-        isValidCoverUrl(item.imageUrl) &&
-        item.appId is string && item.appId.size() <= 80 &&
-        item.ctaLabel is string && item.ctaLabel.size() <= 32 &&
-        item.enabled is bool;
-    }
-
-    function isValidTrendingItems(items) {
-      return items is list &&
-        items.size() <= 6 &&
-        (items.size() == 0 || isValidTrendingItem(items[0]));
-    }
-
-    function isValidOfferItem(item) {
-      return item is map &&
-        item.keys().hasAll([
-          'id', 'kind', 'badgeKind', 'title', 'summary', 'description', 'terms',
-          'howToUse', 'endsAtLabel', 'createdAt', 'appId', 'eligibleAppIds',
-          'rewardDiamonds', 'bannerUrl', 'enabled'
-        ]) &&
-        item.keys().hasOnly([
-          'id', 'kind', 'badgeKind', 'title', 'summary', 'description', 'terms',
-          'howToUse', 'endsAtLabel', 'endsAt', 'createdAt', 'appId', 'eligibleAppIds',
-          'rewardDiamonds', 'bannerUrl', 'targetSection', 'enabled'
-        ]) &&
-        item.id is string && item.id.size() >= 1 && item.id.size() <= 64 && item.id.matches('^[a-zA-Z0-9_-]+$') &&
-        item.kind in ['offer', 'notification'] &&
-        item.badgeKind in ['gift', 'diamonds', 'app', 'store', 'cleanup'] &&
-        item.title is string && item.title.size() >= 1 && item.title.size() <= 120 &&
-        item.summary is string && item.summary.size() <= 240 &&
-        item.description is string && item.description.size() <= 1000 &&
-        item.terms is string && item.terms.size() <= 1000 &&
-        item.howToUse is list && item.howToUse.size() <= 6 &&
-        (item.howToUse.size() == 0 || (item.howToUse[0] is string && item.howToUse[0].size() <= 220)) &&
-        item.endsAtLabel is string && item.endsAtLabel.size() <= 60 &&
-        (!('endsAt' in item) || (item.endsAt is string && item.endsAt.size() <= 48)) &&
-        item.createdAt is string && item.createdAt.size() <= 48 &&
-        item.appId is string && item.appId.size() <= 80 &&
-        item.eligibleAppIds is list && item.eligibleAppIds.size() <= 12 &&
-        (item.eligibleAppIds.size() == 0 || (item.eligibleAppIds[0] is string && item.eligibleAppIds[0].size() <= 80)) &&
-        item.rewardDiamonds is int && item.rewardDiamonds >= 0 && item.rewardDiamonds <= 5000 &&
-        isValidCoverUrl(item.bannerUrl) &&
-        (!('targetSection' in item) || item.targetSection in ['', 'apps', 'games', 'tools', 'updates', 'downloads']) &&
-        item.enabled is bool;
-    }
-
-    function isValidOffersList(offers) {
-      return offers is list &&
-        offers.size() <= 20 &&
-        (offers.size() == 0 || isValidOfferItem(offers[0]));
-    }
-
-    function isValidHiddenDefaultIds(items) {
-      return items is list &&
-        items.size() <= 20 &&
-        (items.size() == 0 || (items[0] is string && items[0].size() <= 80));
-    }
-
     function isValidStoreConfig(data) {
-      let k = data.keys();
-      return k.hasAll([
-          'announcementEnabled', 'announcementText', 'featuredIds',
-          'sectionOrder', 'categories', 'defaultTags', 'updatedAt'
-        ]) &&
-        k.hasOnly([
-          'announcementEnabled', 'announcementText', 'featuredIds',
-          'sectionOrder', 'categories', 'defaultTags', 'trendingItems',
-          'offers', 'hideDefaultCatalog', 'hiddenDefaultAppIds', 'updatedAt'
-        ]) &&
-        data.announcementEnabled is bool &&
-        isStr(data.announcementText, 240) &&
-        data.featuredIds is list && data.featuredIds.size() <= 12 &&
-        (data.featuredIds.size() == 0 || isStr(data.featuredIds[0], 80)) &&
-        data.sectionOrder is list && data.sectionOrder.size() > 0 && data.sectionOrder.size() <= 10 &&
-        data.sectionOrder.hasOnly(['featured', 'trending', 'suggested', 'apps', 'tools', 'games', 'recent']) &&
-        data.categories is list && data.categories.size() > 0 && data.categories.size() <= 10 &&
-        data.categories.hasOnly(['apps', 'tools', 'games']) &&
-        data.defaultTags is list && data.defaultTags.size() <= 24 &&
-        (data.defaultTags.size() == 0 || isStr(data.defaultTags[0], 32)) &&
-        isValidTrendingItems(data.get('trendingItems', [])) &&
-        isValidOffersList(data.get('offers', [])) &&
+      return data.get('announcementEnabled', false) is bool &&
+        isStr(data.get('announcementText', ''), 240) &&
+        data.get('featuredIds', []) is list &&
+        data.get('featuredIds', []).size() <= 12 &&
+        data.get('sectionOrder', []) is list &&
+        data.get('sectionOrder', []).size() >= 1 &&
+        data.get('sectionOrder', []).size() <= 10 &&
+        data.get('categories', []) is list &&
+        data.get('categories', []).size() >= 1 &&
+        data.get('categories', []).size() <= 10 &&
+        data.get('defaultTags', []) is list &&
+        data.get('defaultTags', []).size() <= 24 &&
+        data.get('trendingItems', []) is list &&
+        data.get('trendingItems', []).size() <= 6 &&
+        data.get('offers', []) is list &&
+        data.get('offers', []).size() <= 20 &&
         data.get('hideDefaultCatalog', false) is bool &&
-        isValidHiddenDefaultIds(data.get('hiddenDefaultAppIds', [])) &&
+        data.get('hiddenDefaultAppIds', []) is list &&
+        data.get('hiddenDefaultAppIds', []).size() <= 20 &&
         data.updatedAt is timestamp;
     }
 
-    function isValidAppCore(data) {
-      return data.keys().hasOnly([
-          'id', 'title', 'tagline', 'description', 'category', 'listingCategory',
-          'releaseAvailability', 'countryMode', 'countries', 'authorName',
-          'ownerId', 'currentVersion', 'releaseDate', 'fileName', 'fileSize',
-          'fileSizeBytes', 'license', 'platforms', 'downloadUrl', 'githubRepoUrl',
-          'coverUrl', 'coverPreset', 'featuredBgUrl', 'promoVideoUrl', 'featuredGradient',
-          'featuredOrder', 'sha256', 'featured', 'status',
-          'downloadCount', 'changelog', 'packageName', 'minAndroid', 'apkArch',
-          'ageRatingSystem', 'ageRatingValue', 'screenshots', 'tags',
-          'reviewNote', 'diamondPrice', 'downloadRewardDiamonds', 'inStudioPass', 'passExclusive', 'createdAt', 'updatedAt'
-        ]) &&
+    function isValidAppDocument(data, appId) {
+      let shots = data.get('screenshots', []);
+      return data.id is string &&
+        data.id == appId &&
+        isValidAppId(data.id) &&
         isReqStr(data.title, 80) &&
         isReqStr(data.tagline, 140) &&
         isReqStr(data.description, 4000) &&
-        isValidCategory(data.category) &&
-        isValidListingCategory(data.get('listingCategory', 'apps')) &&
+        data.category in ['apps', 'tools', 'games'] &&
+        isStr(data.get('listingCategory', 'apps'), 40) &&
         data.get('releaseAvailability', 'available') in ['available', 'coming_soon', 'not_published'] &&
         data.get('countryMode', 'all') in ['all', 'allow', 'deny'] &&
-        isValidCountriesList(data.get('countries', [])) &&
+        data.get('countries', []) is list &&
+        data.get('countries', []).size() <= 60 &&
         isReqStr(data.authorName, 80) &&
-        isValidVersion(data.currentVersion) &&
-        isValidDateString(data.releaseDate) &&
+        isReqStr(data.ownerId, 128) &&
+        isReqStr(data.currentVersion, 32) &&
+        isStr(data.get('releaseDate', ''), 20) &&
         isReqStr(data.fileName, 160) &&
         isReqStr(data.fileSize, 32) &&
-        data.fileSizeBytes is int && data.fileSizeBytes >= 0 &&
+        (data.get('fileSizeBytes', 0) is int || data.get('fileSizeBytes', 0) is float) &&
+        data.get('fileSizeBytes', 0) >= 0 &&
         isReqStr(data.license, 40) &&
-        data.platforms is list && data.platforms.size() > 0 && data.platforms.size() <= 6 &&
-        data.platforms[0] is string &&
-        data.platforms.hasOnly(['Windows', 'macOS', 'Linux', 'Android', 'iOS', 'Web']) &&
-        isValidHttpOrEmptyUrl(data.downloadUrl) &&
-        isValidGithubOrEmptyUrl(data.githubRepoUrl) &&
-        isValidCoverUrl(data.coverUrl) &&
-        isStr(data.coverPreset, 64) &&
-        isValidCoverUrl(data.get('featuredBgUrl', '')) &&
-        isValidHttpOrEmptyUrl(data.get('promoVideoUrl', '')) &&
+        data.get('platforms', []) is list &&
+        data.get('platforms', []).size() >= 1 &&
+        data.get('platforms', []).size() <= 6 &&
+        isSafeUrlOrEmpty(data.get('downloadUrl', ''), 500) &&
+        isSafeUrlOrEmpty(data.get('githubRepoUrl', ''), 500) &&
+        isSafeImageOrEmpty(data.get('coverUrl', '')) &&
+        isStr(data.get('coverPreset', ''), 64) &&
+        isSafeImageOrEmpty(data.get('featuredBgUrl', '')) &&
+        isSafeUrlOrEmpty(data.get('promoVideoUrl', ''), 500) &&
         isStr(data.get('featuredGradient', ''), 160) &&
-        isIntMax(data.get('featuredOrder', 0), 999) &&
-        isOptSha256(data.sha256) &&
-        data.featured is bool &&
-        isValidAppStatus(data.status) &&
-        isStr(data.changelog, 2000) &&
-        isOptPackageName(data.get('packageName', '')) &&
+        (data.get('featuredOrder', 0) is int || data.get('featuredOrder', 0) is float) &&
+        data.get('featuredOrder', 0) >= 0 &&
+        data.get('featuredOrder', 0) <= 999 &&
+        isStr(data.get('sha256', ''), 64) &&
+        data.get('featured', false) is bool &&
+        data.status in ['published', 'draft', 'pending_review', 'unpublished'] &&
+        (data.get('downloadCount', 0) is int || data.get('downloadCount', 0) is float) &&
+        data.get('downloadCount', 0) >= 0 &&
+        isStr(data.get('changelog', ''), 2000) &&
+        isStr(data.get('packageName', ''), 160) &&
         isStr(data.get('minAndroid', ''), 32) &&
         isStr(data.get('apkArch', ''), 32) &&
         isStr(data.get('ageRatingSystem', ''), 24) &&
         isStr(data.get('ageRatingValue', ''), 24) &&
-        isValidScreenshotsList(data.get('screenshots', [])) &&
-        isValidTagsList(data.get('tags', [])) &&
+        shots is list &&
+        shots.size() <= 8 &&
+        (shots.size() < 1 || isSafeImageOrEmpty(shots[0])) &&
+        (shots.size() < 2 || isSafeImageOrEmpty(shots[1])) &&
+        (shots.size() < 3 || isSafeImageOrEmpty(shots[2])) &&
+        (shots.size() < 4 || isSafeImageOrEmpty(shots[3])) &&
+        (shots.size() < 5 || isSafeImageOrEmpty(shots[4])) &&
+        (shots.size() < 6 || isSafeImageOrEmpty(shots[5])) &&
+        (shots.size() < 7 || isSafeImageOrEmpty(shots[6])) &&
+        (shots.size() < 8 || isSafeImageOrEmpty(shots[7])) &&
+        data.get('tags', []) is list &&
+        data.get('tags', []).size() <= 10 &&
         isStr(data.get('reviewNote', ''), 500) &&
-        isIntMax(data.get('diamondPrice', 0), 10000) &&
-        isIntMax(data.get('downloadRewardDiamonds', 0), 50000) &&
+        (data.get('diamondPrice', 0) is int || data.get('diamondPrice', 0) is float) &&
+        data.get('diamondPrice', 0) >= 0 &&
+        data.get('diamondPrice', 0) <= 10000 &&
+        (data.get('downloadRewardDiamonds', 0) is int || data.get('downloadRewardDiamonds', 0) is float) &&
+        data.get('downloadRewardDiamonds', 0) >= 0 &&
+        data.get('downloadRewardDiamonds', 0) <= 50000 &&
         data.get('inStudioPass', false) is bool &&
-        data.get('passExclusive', false) is bool;
-    }
-
-    function isValidApp(data) {
-      return isValidAppId(data.id) &&
-        isReqStr(data.ownerId, 128) &&
-        data.downloadCount is int && data.downloadCount >= 0 &&
+        data.get('passExclusive', false) is bool &&
         data.createdAt is timestamp &&
-        data.updatedAt is timestamp &&
-        isValidAppCore(data);
-    }
-
-    function canCreateApp(appId, data) {
-      return isValidAppId(appId) &&
-        data.id == appId &&
-        data.ownerId == request.auth.uid &&
-        data.downloadCount == 0 &&
-        (
-          isStaff() ||
-          (
-            isApprovedDeveloper() &&
-            data.status in ['draft', 'pending_review', 'published', 'unpublished'] &&
-            data.featured == false &&
-            data.get('diamondPrice', 0) == 0 &&
-            data.get('downloadRewardDiamonds', 0) == 0 &&
-            data.get('inStudioPass', false) == false &&
-            data.get('passExclusive', false) == false
-          )
-        ) &&
-        isCurrentServerTime(data.createdAt) &&
-        isCurrentServerTime(data.updatedAt) &&
-        isValidAppCore(data);
-    }
-
-    function canUpdateApp(appId, data, prev) {
-      return isValidAppId(appId) &&
-        data.get('id', appId) == prev.get('id', appId) &&
-        data.get('ownerId', prev.get('ownerId', '')) == prev.get('ownerId', '') &&
-        (!('createdAt' in prev) || !('createdAt' in data) || data.createdAt == prev.createdAt) &&
-        (!('downloadCount' in prev) || !('downloadCount' in data) || data.downloadCount == prev.downloadCount) &&
-        isCurrentServerTime(data.get('updatedAt', request.time)) &&
-        (
-          (
-            (isStaff() || isOwner(prev.get('ownerId', '')) || isOwner(data.get('ownerId', ''))) &&
-            isValidAppCore(data)
-          ) ||
-          (
-            isApprovedDeveloper() &&
-            prev.get('ownerId', '') == request.auth.uid &&
-            data.get('downloadCount', 0) == prev.get('downloadCount', 0) &&
-            data.get('featured', false) == prev.get('featured', false) &&
-            data.get('featuredGradient', '') == prev.get('featuredGradient', '') &&
-            data.get('featuredOrder', 0) == prev.get('featuredOrder', 0) &&
-            data.get('reviewNote', '') == prev.get('reviewNote', '') &&
-            data.get('diamondPrice', 0) == prev.get('diamondPrice', 0) &&
-            data.get('downloadRewardDiamonds', 0) == prev.get('downloadRewardDiamonds', 0) &&
-            data.get('inStudioPass', false) == prev.get('inStudioPass', false) &&
-            data.get('passExclusive', false) == prev.get('passExclusive', false) &&
-            data.get('status', 'draft') in ['draft', 'pending_review', 'published', 'unpublished'] &&
-            isValidAppCore(data)
-          ) ||
-          (
-            isVerified() &&
-            prev.get('status', '') == 'published' &&
-            data.diff(prev).affectedKeys().hasOnly(['downloadCount', 'updatedAt']) &&
-            data.get('downloadCount', 0) == prev.get('downloadCount', 0) + 1
-          )
-        );
+        data.updatedAt is timestamp;
     }
 
     function isValidRelease(data, appId, releaseId) {
-      return data.keys().hasAll([
-          'id', 'appId', 'version', 'releaseDate', 'notes', 'fileName',
-          'fileSize', 'downloadUrl', 'sha256', 'ownerId', 'createdAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'appId', 'version', 'releaseDate', 'notes', 'fileName',
-          'fileSize', 'downloadUrl', 'sha256', 'ownerId', 'createdAt'
-        ]) &&
-        isValidAppId(data.id) && data.id == releaseId &&
-        isValidAppId(data.appId) && data.appId == appId &&
-        isValidVersion(data.version) &&
-        isValidDateString(data.releaseDate) &&
-        data.notes is string && data.notes.size() <= 2000 &&
-        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160 &&
-        data.fileSize is string && data.fileSize.size() >= 1 && data.fileSize.size() <= 32 &&
-        isValidHttpOrEmptyUrl(data.downloadUrl) &&
-        data.sha256 is string && data.sha256.size() <= 64 &&
-        (data.sha256 == '' || data.sha256.matches('^[a-fA-F0-9]{64}$')) &&
-        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+      return data.id is string &&
+        data.id == releaseId &&
+        isValidAppId(data.id) &&
+        data.appId is string &&
+        data.appId == appId &&
+        isReqStr(data.version, 32) &&
+        isStr(data.releaseDate, 20) &&
+        isStr(data.get('notes', ''), 2000) &&
+        isReqStr(data.fileName, 160) &&
+        isReqStr(data.fileSize, 32) &&
+        isSafeUrlOrEmpty(data.get('downloadUrl', ''), 500) &&
+        isStr(data.get('sha256', ''), 64) &&
+        isReqStr(data.ownerId, 128) &&
         data.createdAt is timestamp;
     }
 
@@ -549,33 +316,24 @@ service cloud.firestore {
     }
 
     function isValidReview(data, appId, reviewId) {
-      return data.keys().hasAll([
-          'id', 'appId', 'userId', 'userName', 'userPhoto',
-          'rating', 'comment', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'appId', 'userId', 'userName', 'userPhoto',
-          'rating', 'comment', 'isPassSubscriber', 'createdAt', 'updatedAt'
-        ]) &&
-        data.id is string && data.id == reviewId && isValidId(data.id) &&
-        isValidAppId(data.appId) && data.appId == appId &&
-        data.userId is string && data.userId == reviewId && isValidId(data.userId) &&
-        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
-        isValidHttpOrEmptyUrl(data.userPhoto) &&
-        data.rating is int && data.rating >= 1 && data.rating <= 5 &&
-        data.comment is string && data.comment.size() <= 1200 &&
+      return data.id == reviewId &&
+        isValidId(data.id) &&
+        data.appId == appId &&
+        data.userId == reviewId &&
+        isReqStr(data.userName, 100) &&
+        isSafeUrlOrEmpty(data.get('userPhoto', ''), 500) &&
+        data.rating is int &&
+        data.rating >= 1 &&
+        data.rating <= 5 &&
+        isStr(data.get('comment', ''), 1200) &&
         data.get('isPassSubscriber', false) is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidDailyStat(data, appId, dateKey) {
-      return data.keys().hasAll(['date', 'appId', 'count', 'updatedAt']) &&
-        data.keys().hasOnly(['date', 'appId', 'count', 'updatedAt']) &&
-        isValidDateString(data.date) &&
-        data.date.size() == 10 &&
+      return isValidDateKey(data.date) &&
         data.date == dateKey &&
-        isValidAppId(data.appId) &&
         data.appId == appId &&
         data.count is int &&
         data.count >= 1 &&
@@ -584,69 +342,56 @@ service cloud.firestore {
     }
 
     function isValidReport(data, reportId) {
-      return data.keys().hasAll([
-          'id', 'appId', 'appTitle', 'appOwnerId', 'reporterId',
-          'reporterEmail', 'reason', 'details', 'status',
-          'resolutionNote', 'reviewedBy', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'appId', 'appTitle', 'appOwnerId', 'reporterId',
-          'reporterEmail', 'reason', 'details', 'status',
-          'resolutionNote', 'reviewedBy', 'createdAt', 'updatedAt'
-        ]) &&
-        data.id is string && data.id == reportId && isValidId(data.id) &&
+      return data.id == reportId &&
+        isValidId(data.id) &&
         isValidAppId(data.appId) &&
-        data.appTitle is string && data.appTitle.size() >= 1 && data.appTitle.size() <= 80 &&
-        data.appOwnerId is string && data.appOwnerId.size() >= 1 && data.appOwnerId.size() <= 128 &&
-        data.reporterId is string && isValidId(data.reporterId) &&
-        data.reporterEmail is string && data.reporterEmail.size() <= 200 &&
+        isReqStr(data.appTitle, 80) &&
+        isReqStr(data.appOwnerId, 128) &&
+        isValidId(data.reporterId) &&
+        isStr(data.get('reporterEmail', ''), 200) &&
         data.reason in ['suspicious_behavior', 'misleading_info', 'broken_download', 'copyright_concern', 'abusive_review', 'other'] &&
-        data.details is string && data.details.size() <= 1000 &&
+        isStr(data.get('details', ''), 1000) &&
         data.status in ['open', 'reviewing', 'changes_requested', 'resolved', 'dismissed'] &&
-        data.resolutionNote is string && data.resolutionNote.size() <= 500 &&
-        data.reviewedBy is string && data.reviewedBy.size() <= 128 &&
+        isStr(data.get('resolutionNote', ''), 500) &&
+        isStr(data.get('reviewedBy', ''), 128) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidUserProfile(data, userId) {
-      return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt']) &&
-        data.uid is string && data.uid == userId && isValidId(data.uid) &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
-        data.displayName is string && data.displayName.size() <= 100 &&
-        isValidHttpOrEmptyUrl(data.photoURL) &&
+      return data.uid == userId &&
+        isValidId(data.uid) &&
+        isReqStr(data.email, 200) &&
+        isStr(data.get('displayName', ''), 100) &&
+        isSafeUrlOrEmpty(data.get('photoURL', ''), 500) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidUserDownload(data, userId, docId) {
-      return data.keys().hasAll(['id', 'appId', 'appTitle', 'version', 'category', 'userId', 'downloadedAt']) &&
-        data.keys().hasOnly(['id', 'appId', 'appTitle', 'version', 'category', 'userId', 'downloadedAt']) &&
-        data.id is string && data.id == docId && isValidId(data.id) &&
+      return data.id == docId &&
+        isValidId(data.id) &&
         isValidAppId(data.appId) &&
-        data.appTitle is string && data.appTitle.size() >= 1 && data.appTitle.size() <= 80 &&
-        isValidVersion(data.version) &&
-        isValidCategory(data.category) &&
-        data.userId is string && data.userId == userId &&
+        isReqStr(data.appTitle, 80) &&
+        isReqStr(data.version, 32) &&
+        data.category in ['apps', 'tools', 'games'] &&
+        data.userId == userId &&
         data.downloadedAt is timestamp;
     }
 
     function isValidUserBookmark(data, userId, appId) {
-      return data.keys().hasAll(['appId', 'appTitle', 'category', 'version', 'userId', 'createdAt']) &&
-        data.keys().hasOnly(['appId', 'appTitle', 'category', 'version', 'userId', 'createdAt']) &&
-        isValidAppId(data.appId) && data.appId == appId &&
-        data.appTitle is string && data.appTitle.size() >= 1 && data.appTitle.size() <= 80 &&
-        isValidCategory(data.category) &&
-        isValidVersion(data.version) &&
-        data.userId is string && data.userId == userId &&
+      return data.appId == appId &&
+        isValidAppId(data.appId) &&
+        isReqStr(data.appTitle, 80) &&
+        data.category in ['apps', 'tools', 'games'] &&
+        isReqStr(data.version, 32) &&
+        data.userId == userId &&
         data.createdAt is timestamp;
     }
 
     function isValidRewardSummary(data, userId) {
-      return data.keys().hasAll(['userId', 'diamonds', 'totalEarned', 'downloadsRewarded', 'lastClaimId', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['userId', 'diamonds', 'totalEarned', 'downloadsRewarded', 'lastClaimId', 'createdAt', 'updatedAt']) &&
-        data.userId is string && data.userId == userId && isValidId(data.userId) &&
+      return data.userId == userId &&
+        isValidId(data.userId) &&
         data.diamonds is int && data.diamonds >= 0 &&
         data.totalEarned is int && data.totalEarned >= 0 &&
         data.downloadsRewarded is int && data.downloadsRewarded >= 0 &&
@@ -655,22 +400,13 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidStudioPass(data, userId) {
-      return data.keys().hasAll(['userId', 'expiresAt', 'updatedAt']) &&
-        data.keys().hasOnly(['userId', 'expiresAt', 'updatedAt']) &&
-        data.userId is string && data.userId == userId && isValidId(data.userId) &&
-        data.expiresAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
     function expectedDownloadReward(appId) {
       return (
         exists(/databases/$(database)/documents/apps/$(appId)) &&
-        'downloadRewardDiamonds' in get(/databases/$(database)/documents/apps/$(appId)).data &&
-        get(/databases/$(database)/documents/apps/$(appId)).data.downloadRewardDiamonds is int &&
-        get(/databases/$(database)/documents/apps/$(appId)).data.downloadRewardDiamonds > 0
+        get(/databases/$(database)/documents/apps/$(appId)).data.get('downloadRewardDiamonds', 0) is int &&
+        get(/databases/$(database)/documents/apps/$(appId)).data.get('downloadRewardDiamonds', 0) > 0
       )
-        ? get(/databases/$(database)/documents/apps/$(appId)).data.downloadRewardDiamonds
+        ? get(/databases/$(database)/documents/apps/$(appId)).data.get('downloadRewardDiamonds', 25)
         : 25;
     }
 
@@ -702,10 +438,8 @@ service cloud.firestore {
           claimId.matches('^unlock_[a-zA-Z0-9_-]+$') &&
           isValidAppId(data.appId) &&
           exists(/databases/$(database)/documents/apps/$(data.appId)) &&
-          'diamondPrice' in get(/databases/$(database)/documents/apps/$(data.appId)).data &&
-          get(/databases/$(database)/documents/apps/$(data.appId)).data.diamondPrice is int &&
-          get(/databases/$(database)/documents/apps/$(data.appId)).data.diamondPrice > 0 &&
-          data.amount == -get(/databases/$(database)/documents/apps/$(data.appId)).data.diamondPrice
+          get(/databases/$(database)/documents/apps/$(data.appId)).data.get('diamondPrice', 0) > 0 &&
+          data.amount == -get(/databases/$(database)/documents/apps/$(data.appId)).data.get('diamondPrice', 0)
         ) ||
         (
           isValidAppId(data.appId) &&
@@ -723,192 +457,216 @@ service cloud.firestore {
     }
 
     function isValidDiamondClaim(data, userId, claimId) {
-      return data.keys().hasAll(['id', 'userId', 'appId', 'appTitle', 'version', 'amount', 'claimedAt']) &&
-        data.keys().hasOnly(['id', 'userId', 'appId', 'appTitle', 'version', 'amount', 'claimedAt']) &&
-        data.id is string && data.id == claimId && isValidId(data.id) &&
-        data.userId is string && data.userId == userId && isValidId(data.userId) &&
+      return data.id == claimId &&
+        isValidId(data.id) &&
+        data.userId == userId &&
+        isValidId(data.userId) &&
         isValidAppId(data.appId) &&
-        data.appTitle is string && data.appTitle.size() >= 1 && data.appTitle.size() <= 80 &&
-        isValidVersion(data.version) &&
+        isReqStr(data.appTitle, 80) &&
+        isReqStr(data.version, 32) &&
         data.amount is int &&
         isValidDiamondClaimAmount(data, userId, claimId) &&
         data.claimedAt is timestamp;
     }
 
-    function isValidUnlockedApp(data, userId, appId) {
-      return data.keys().hasAll(['appId', 'userId', 'diamondPrice', 'unlockedAt']) &&
-        data.keys().hasOnly(['appId', 'userId', 'diamondPrice', 'unlockedAt']) &&
-        isValidAppId(data.appId) && data.appId == appId &&
-        data.userId is string && data.userId == userId && isValidId(data.userId) &&
-        data.diamondPrice is int && data.diamondPrice > 0 && data.diamondPrice <= 10000 &&
-        data.unlockedAt is timestamp;
+    // ---------------------------------------------------------
+    // System & Health Checks
+    // ---------------------------------------------------------
+    match /test/{docId} {
+      allow get: if docId == 'connection' || isSupremeOwner();
+      allow list, create, update, delete: if isSupremeOwner();
     }
 
-    function isValidUserOfferState(data, userId, offerId) {
-      return data.keys().hasAll(['offerId', 'userId', 'saved', 'read', 'dismissed', 'updatedAt']) &&
-        data.keys().hasOnly(['offerId', 'userId', 'saved', 'read', 'dismissed', 'updatedAt']) &&
-        isValidId(data.offerId) && data.offerId == offerId && data.offerId.size() <= 64 &&
-        data.userId is string && data.userId == userId && isValidId(data.userId) &&
-        data.saved is bool &&
-        data.read is bool &&
-        data.dismissed is bool &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidPreRegistration(data, userId, appId) {
-      return data.keys().hasAll(['appId', 'appTitle', 'packageName', 'userId', 'createdAt']) &&
-        data.keys().hasOnly(['appId', 'appTitle', 'packageName', 'userId', 'createdAt', 'autoTriggeredAt', 'notified']) &&
-        isValidAppId(data.appId) && data.appId == appId &&
-        data.appTitle is string && data.appTitle.size() >= 1 && data.appTitle.size() <= 80 &&
-        isOptPackageName(data.packageName) &&
-        data.userId is string && data.userId == userId && isValidId(data.userId) &&
-        data.createdAt is timestamp &&
-        (!('autoTriggeredAt' in data) || (data.autoTriggeredAt is string && data.autoTriggeredAt.size() <= 48)) &&
-        (!('notified' in data) || data.notified is bool);
+    match /system/{docId} {
+      allow get: if docId == 'schema' || isStaff();
+      allow list: if isStaff();
+      allow create, update, delete: if isSupremeOwner() || isFullAdmin();
     }
 
     // ---------------------------------------------------------
-    // Admins & Staff
+    // Admins, Staff & Team Roles
     // ---------------------------------------------------------
     match /admins/{adminId} {
-      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isValidId(adminId) &&
+      allow get: if isSupremeOwner() || (isValidId(adminId) && (isOwner(adminId) || isStaff()));
+      allow list: if isSupremeOwner() || isStaff();
+      allow create: if isSupremeOwner() || (
+        isValidId(adminId) &&
+        isFullAdmin() &&
+        isValidAdminDoc(incoming(), adminId)
+      );
+      allow update: if isSupremeOwner() || (
+        isValidId(adminId) &&
+        isFullAdmin() &&
         isValidAdminDoc(incoming(), adminId) &&
-        isAdmin() &&
-        incoming().addedBy == request.auth.uid &&
-        isCurrentServerTime(incoming().createdAt);
-      allow update: if isValidId(adminId) &&
-        isValidAdminDoc(incoming(), adminId) &&
-        isAdmin() &&
-        incoming().uid == existing().uid &&
-        incoming().email == existing().email &&
-        incoming().addedBy == existing().addedBy &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['role']);
-      allow delete: if isValidId(adminId) && isAdmin();
+        incoming().uid == existing().uid
+      );
+      allow delete: if (isSupremeOwner() || (isValidId(adminId) && isFullAdmin())) &&
+        adminId != 'NooVIPZmBqUGrVqr9DStEoBn5tS2';
     }
 
     match /adminEmails/{emailId} {
-      allow get: if isValidEmailId(emailId) && ((isVerified() && userEmail() == emailId) || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isValidEmailId(emailId) &&
+      allow get: if isSupremeOwner() || (
+        isValidEmailId(emailId) &&
+        ((isVerified() && userEmail() == emailId) || isStaff())
+      );
+      allow list: if isSupremeOwner() || isStaff();
+      allow create: if isSupremeOwner() || (
+        isValidEmailId(emailId) &&
+        isFullAdmin() &&
+        isValidAdminEmailDoc(incoming(), emailId)
+      );
+      allow update: if isSupremeOwner() || (
+        isValidEmailId(emailId) &&
+        isFullAdmin() &&
         isValidAdminEmailDoc(incoming(), emailId) &&
-        isAdmin() &&
-        emailId != 'khaleddzbessnes1@gmail.com' &&
-        incoming().addedBy == request.auth.uid &&
-        isCurrentServerTime(incoming().createdAt);
-      allow update: if isValidEmailId(emailId) &&
-        isValidAdminEmailDoc(incoming(), emailId) &&
-        isAdmin() &&
-        emailId != 'khaleddzbessnes1@gmail.com' &&
-        incoming().email == existing().email &&
-        incoming().addedBy == existing().addedBy &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['role']);
-      allow delete: if isValidEmailId(emailId) && isAdmin() && emailId != 'khaleddzbessnes1@gmail.com';
+        (!(emailId in ['khaledmokdad831@gmail.com', 'khaleddzbessnes1@gmail.com']) || incoming().role == 'admin')
+      );
+      allow delete: if (isSupremeOwner() || (isValidEmailId(emailId) && isFullAdmin())) &&
+        !(emailId in ['khaledmokdad831@gmail.com', 'khaleddzbessnes1@gmail.com']);
     }
 
     // ---------------------------------------------------------
-    // Developer Profiles & Approval
+    // Developer Profiles & Approval Queue
     // ---------------------------------------------------------
     match /developerProfiles/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || isStaff());
-      allow list: if isStaff();
-      allow create: if isValidId(uid) &&
-        isVerified() &&
-        isOwner(uid) &&
+      allow get: if isSupremeOwner() || (isValidId(uid) && (isOwner(uid) || isStaff()));
+      allow list: if isSupremeOwner() || isStaff();
+      allow create: if isSupremeOwner() || (
+        isValidId(uid) &&
         isValidDeveloperProfile(incoming(), uid) &&
-        incoming().status == 'pending' &&
-        incoming().adminNote == '' &&
-        incoming().reviewedBy == '' &&
-        isCurrentServerTime(incoming().createdAt) &&
-        isCurrentServerTime(incoming().updatedAt);
-      allow update: if isValidId(uid) &&
-        isValidDeveloperProfile(incoming(), uid) &&
-        incoming().uid == existing().uid &&
-        incoming().email == existing().email &&
-        incoming().createdAt == existing().createdAt &&
-        isCurrentServerTime(incoming().updatedAt) &&
         (
-          (
-            isFullAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'adminNote', 'reviewedBy', 'updatedAt'
-            ])
-          ) ||
+          isFullAdmin() ||
           (
             isVerified() &&
             isOwner(uid) &&
+            incoming().status == 'pending' &&
+            incoming().get('adminNote', '') == '' &&
+            incoming().get('reviewedBy', '') == ''
+          )
+        )
+      );
+      allow update: if isSupremeOwner() || (
+        isValidId(uid) &&
+        isValidDeveloperProfile(incoming(), uid) &&
+        (
+          isFullAdmin() ||
+          (
+            incoming().uid == existing().uid &&
+            incoming().email == existing().email &&
+            isVerified() &&
+            isOwner(uid) &&
             existing().status != 'revoked' &&
-            incoming().adminNote == existing().adminNote &&
-            incoming().reviewedBy == existing().reviewedBy &&
+            incoming().get('adminNote', '') == existing().get('adminNote', '') &&
+            incoming().get('reviewedBy', '') == existing().get('reviewedBy', '') &&
             (
-              (
-                incoming().status == existing().status &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'displayName', 'studioName', 'contactEmail', 'website', 'bio', 'updatedAt'
-                ])
-              ) ||
-              (
-                existing().status == 'rejected' &&
-                incoming().status == 'pending' &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'displayName', 'studioName', 'contactEmail', 'website', 'bio', 'status', 'updatedAt'
-                ])
-              )
+              incoming().status == existing().status ||
+              (existing().status == 'rejected' && incoming().status == 'pending')
             )
           )
-        );
-      allow delete: if isValidId(uid) && isFullAdmin();
+        )
+      );
+      allow delete: if isSupremeOwner() || (isValidId(uid) && isFullAdmin());
     }
 
     // ---------------------------------------------------------
-    // Storefront Config (Global, public read, admin write)
+    // Storefront Configuration
     // ---------------------------------------------------------
     match /storeConfig/{configId} {
-      allow get: if configId == 'main';
-      allow list: if false;
-      allow create: if configId == 'main' &&
+      allow get: if isSupremeOwner() || configId == 'main' || isStaff();
+      allow list: if isSupremeOwner() || isStaff();
+      allow create, update: if isSupremeOwner() || (
+        configId == 'main' &&
         isFullAdmin() &&
-        isValidStoreConfig(incoming()) &&
-        isCurrentServerTime(incoming().updatedAt);
-      allow update: if configId == 'main' &&
-        isFullAdmin() &&
-        isValidStoreConfig(incoming()) &&
-        isCurrentServerTime(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'announcementEnabled', 'announcementText', 'featuredIds',
-          'sectionOrder', 'categories', 'defaultTags', 'trendingItems',
-          'offers', 'hideDefaultCatalog', 'hiddenDefaultAppIds', 'updatedAt'
-        ]);
-      allow delete: if false;
+        isValidStoreConfig(incoming())
+      );
+      allow delete: if isSupremeOwner() || isFullAdmin();
     }
 
     // ---------------------------------------------------------
-    // Catalog Apps
+    // Catalog Apps & Subcollections
     // ---------------------------------------------------------
     match /apps/{appId} {
-      allow get: if isValidAppId(appId) && (
-        isStaff() ||
-        (resource == null && isApprovedDeveloper()) ||
-        (resource != null && (
-          existing().status == 'published' ||
-          (isSignedIn() && existing().ownerId == request.auth.uid)
-        ))
+      allow get: if isSupremeOwner() || (
+        isValidAppId(appId) && (
+          isStaff() ||
+          (resource == null && isApprovedDeveloper()) ||
+          (resource != null && (
+            existing().status == 'published' ||
+            (isSignedIn() && existing().ownerId == request.auth.uid)
+          ))
+        )
       );
-      allow list: if isStaff() ||
+
+      allow list: if isSupremeOwner() || isStaff() ||
         existing().status == 'published' ||
         (isSignedIn() && existing().ownerId == request.auth.uid);
 
-      allow create: if canCreateApp(appId, request.resource.data);
-      allow update: if canUpdateApp(appId, request.resource.data, resource.data);
+      allow create: if isSupremeOwner() || (
+        isValidAppId(appId) &&
+        isValidAppDocument(incoming(), appId) &&
+        (
+          isStaff() ||
+          (
+            isApprovedDeveloper() &&
+            incoming().ownerId == request.auth.uid &&
+            isRecentTimestamp(incoming().createdAt) &&
+            isRecentTimestamp(incoming().updatedAt) &&
+            incoming().get('downloadCount', 0) == 0 &&
+            incoming().get('featured', false) == false &&
+            incoming().get('diamondPrice', 0) == 0 &&
+            incoming().get('downloadRewardDiamonds', 0) == 0 &&
+            incoming().get('inStudioPass', false) == false &&
+            incoming().get('passExclusive', false) == false
+          )
+        )
+      );
 
-      allow delete: if isValidAppId(appId) && isAdmin();
+      allow update: if isSupremeOwner() || (
+        isValidAppId(appId) && (
+          (
+            isStaff() &&
+            isValidAppDocument(incoming(), appId) &&
+            (incoming().id == existing().get('id', appId) || isFullAdmin()) &&
+            (
+              incoming().ownerId == existing().get('ownerId', incoming().ownerId) ||
+              existing().get('ownerId', '') == '' ||
+              isFullAdmin()
+            )
+          ) ||
+          (
+            isApprovedDeveloper() &&
+            existing().ownerId == request.auth.uid &&
+            incoming().id == existing().id &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().get('downloadCount', 0) == existing().get('downloadCount', 0) &&
+            incoming().get('featured', false) == existing().get('featured', false) &&
+            incoming().get('featuredOrder', 0) == existing().get('featuredOrder', 0) &&
+            incoming().get('reviewNote', '') == existing().get('reviewNote', '') &&
+            incoming().get('diamondPrice', 0) == existing().get('diamondPrice', 0) &&
+            incoming().get('downloadRewardDiamonds', 0) == existing().get('downloadRewardDiamonds', 0) &&
+            incoming().get('inStudioPass', false) == existing().get('inStudioPass', false) &&
+            incoming().get('passExclusive', false) == existing().get('passExclusive', false) &&
+            isValidAppDocument(incoming(), appId)
+          ) ||
+          (
+            isVerified() &&
+            existing().status == 'published' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['downloadCount', 'updatedAt']) &&
+            incoming().downloadCount == existing().get('downloadCount', 0) + 1
+          )
+        )
+      );
 
-      // Versioned release history subcollection
+      allow delete: if isSupremeOwner() || (
+        isValidAppId(appId) && (
+          isStaff() ||
+          (isApprovedDeveloper() && existing().ownerId == request.auth.uid)
+        )
+      );
+
       match /releases/{releaseId} {
-        allow get: if isValidAppId(appId) &&
+        allow get: if isSupremeOwner() || (
+          isValidAppId(appId) &&
           isValidAppId(releaseId) &&
           (
             isStaff() ||
@@ -920,9 +678,11 @@ service cloud.firestore {
                 (isSignedIn() && get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid)
               )
             )
-          );
+          )
+        );
 
-        allow list: if isValidAppId(appId) &&
+        allow list: if isSupremeOwner() || (
+          isValidAppId(appId) &&
           (
             isStaff() ||
             (
@@ -932,91 +692,113 @@ service cloud.firestore {
                 (isSignedIn() && get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid)
               )
             )
-          );
+          )
+        );
 
-        allow create: if isValidAppId(appId) &&
+        allow create: if isSupremeOwner() || (
+          isValidAppId(appId) &&
           isValidAppId(releaseId) &&
           isValidRelease(incoming(), appId, releaseId) &&
-          incoming().ownerId == request.auth.uid &&
-          isCurrentServerTime(incoming().createdAt) &&
           existsAfter(/databases/$(database)/documents/apps/$(appId)) &&
           (
             isStaff() ||
             (
               isApprovedDeveloper() &&
+              incoming().ownerId == request.auth.uid &&
               getAfter(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid
             )
-          );
+          )
+        );
 
-        allow update: if isValidAppId(appId) &&
+        allow update: if isSupremeOwner() || (
+          isValidAppId(appId) &&
           isValidAppId(releaseId) &&
           isValidRelease(incoming(), appId, releaseId) &&
-          incoming().ownerId == existing().ownerId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'version', 'releaseDate', 'notes', 'fileName', 'fileSize', 'downloadUrl', 'sha256'
-          ]) &&
+          (
+            isFullAdmin() ||
+            (
+              incoming().ownerId == existing().get('ownerId', incoming().ownerId) &&
+              (
+                isStaff() ||
+                (isApprovedDeveloper() && existing().ownerId == request.auth.uid)
+              )
+            )
+          )
+        );
+
+        allow delete: if isSupremeOwner() || (
+          isValidAppId(appId) &&
+          isValidAppId(releaseId) &&
           (
             isStaff() ||
-            (
-              isApprovedDeveloper() &&
-              existing().ownerId == request.auth.uid
-            )
-          );
-
-        allow delete: if isValidAppId(appId) && isValidAppId(releaseId) && isAdmin();
+            (isApprovedDeveloper() && existing().ownerId == request.auth.uid)
+          )
+        );
       }
 
-      // User ratings & reviews (1 per user, docId == uid)
       match /reviews/{reviewId} {
-        allow get: if isValidAppId(appId) &&
+        allow get: if isSupremeOwner() || (
+          isValidAppId(appId) &&
           isValidId(reviewId) &&
           (
             isStaff() ||
             isOwner(reviewId) ||
-            get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' ||
-            (isSignedIn() && get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid)
-          );
+            (
+              exists(/databases/$(database)/documents/apps/$(appId)) &&
+              (
+                get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' ||
+                (isSignedIn() && get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid)
+              )
+            )
+          )
+        );
 
-        allow list: if isValidAppId(appId) &&
+        allow list: if isSupremeOwner() || (
+          isValidAppId(appId) &&
           (
             isStaff() ||
-            get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' ||
-            (isSignedIn() && get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid)
-          );
+            (
+              exists(/databases/$(database)/documents/apps/$(appId)) &&
+              (
+                get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' ||
+                (isSignedIn() && get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid)
+              )
+            )
+          )
+        );
 
-        allow create: if isValidAppId(appId) &&
+        allow create: if isSupremeOwner() || (
+          isValidAppId(appId) &&
           isValidId(reviewId) &&
           isVerified() &&
           isOwner(reviewId) &&
+          exists(/databases/$(database)/documents/apps/$(appId)) &&
           get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' &&
           isValidReview(incoming(), appId, reviewId) &&
-          (incoming().get('isPassSubscriber', false) == false || isActiveStudioPassHolder(request.auth.uid)) &&
-          isCurrentServerTime(incoming().createdAt) &&
-          isCurrentServerTime(incoming().updatedAt);
+          (incoming().get('isPassSubscriber', false) == false || isActiveStudioPassHolder(request.auth.uid))
+        );
 
-        allow update: if isValidAppId(appId) &&
+        allow update: if isSupremeOwner() || (
+          isValidAppId(appId) &&
           isValidId(reviewId) &&
           isVerified() &&
           isOwner(reviewId) &&
           isValidReview(incoming(), appId, reviewId) &&
-          (incoming().get('isPassSubscriber', false) == false || isActiveStudioPassHolder(request.auth.uid)) &&
           incoming().userId == existing().userId &&
           incoming().appId == existing().appId &&
-          incoming().createdAt == existing().createdAt &&
-          isCurrentServerTime(incoming().updatedAt) &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'rating', 'comment', 'userName', 'userPhoto', 'isPassSubscriber', 'updatedAt'
-          ]);
+          (incoming().get('isPassSubscriber', false) == false || isActiveStudioPassHolder(request.auth.uid))
+        );
 
-        allow delete: if isValidAppId(appId) && isValidId(reviewId) && (isOwner(reviewId) || isStaff());
+        allow delete: if isSupremeOwner() || (
+          isValidAppId(appId) &&
+          ((isValidId(reviewId) && isOwner(reviewId)) || isStaff())
+        );
       }
 
-      // Per-app daily download counters (readable only by staff and app owner; written atomically with downloadCount +1)
       match /dailyStats/{dateKey} {
-        allow get: if isValidAppId(appId) &&
-          isValidDateString(dateKey) &&
-          dateKey.size() == 10 &&
+        allow get: if isSupremeOwner() || (
+          isValidAppId(appId) &&
+          isValidDateKey(dateKey) &&
           (
             isStaff() ||
             (
@@ -1024,9 +806,11 @@ service cloud.firestore {
               exists(/databases/$(database)/documents/apps/$(appId)) &&
               get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid
             )
-          );
+          )
+        );
 
-        allow list: if isValidAppId(appId) &&
+        allow list: if isSupremeOwner() || (
+          isValidAppId(appId) &&
           (
             isStaff() ||
             (
@@ -1034,36 +818,46 @@ service cloud.firestore {
               exists(/databases/$(database)/documents/apps/$(appId)) &&
               get(/databases/$(database)/documents/apps/$(appId)).data.ownerId == request.auth.uid
             )
-          );
+          )
+        );
 
-        allow create: if isValidAppId(appId) &&
-          isValidDateString(dateKey) &&
-          dateKey.size() == 10 &&
-          isVerified() &&
+        allow create: if isSupremeOwner() || (
+          isValidAppId(appId) &&
+          isValidDateKey(dateKey) &&
           isValidDailyStat(incoming(), appId, dateKey) &&
-          incoming().count == 1 &&
-          isCurrentServerTime(incoming().updatedAt) &&
-          exists(/databases/$(database)/documents/apps/$(appId)) &&
-          get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' &&
-          getAfter(/databases/$(database)/documents/apps/$(appId)).data.downloadCount ==
-            get(/databases/$(database)/documents/apps/$(appId)).data.downloadCount + 1;
+          (
+            isFullAdmin() ||
+            (
+              isVerified() &&
+              incoming().count == 1 &&
+              exists(/databases/$(database)/documents/apps/$(appId)) &&
+              get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' &&
+              getAfter(/databases/$(database)/documents/apps/$(appId)).data.downloadCount ==
+                get(/databases/$(database)/documents/apps/$(appId)).data.get('downloadCount', 0) + 1
+            )
+          )
+        );
 
-        allow update: if isValidAppId(appId) &&
-          isValidDateString(dateKey) &&
-          dateKey.size() == 10 &&
-          isVerified() &&
+        allow update: if isSupremeOwner() || (
+          isValidAppId(appId) &&
+          isValidDateKey(dateKey) &&
           isValidDailyStat(incoming(), appId, dateKey) &&
-          incoming().date == existing().date &&
-          incoming().appId == existing().appId &&
-          incoming().count == existing().count + 1 &&
-          isCurrentServerTime(incoming().updatedAt) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt']) &&
-          exists(/databases/$(database)/documents/apps/$(appId)) &&
-          get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' &&
-          getAfter(/databases/$(database)/documents/apps/$(appId)).data.downloadCount ==
-            get(/databases/$(database)/documents/apps/$(appId)).data.downloadCount + 1;
+          (
+            isFullAdmin() ||
+            (
+              isVerified() &&
+              incoming().date == existing().date &&
+              incoming().appId == existing().appId &&
+              incoming().count == existing().count + 1 &&
+              exists(/databases/$(database)/documents/apps/$(appId)) &&
+              get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' &&
+              getAfter(/databases/$(database)/documents/apps/$(appId)).data.downloadCount ==
+                get(/databases/$(database)/documents/apps/$(appId)).data.get('downloadCount', 0) + 1
+            )
+          )
+        );
 
-        allow delete: if isValidAppId(appId) && isValidDateString(dateKey) && dateKey.size() == 10 && isAdmin();
+        allow delete: if isSupremeOwner() || (isValidAppId(appId) && isStaff());
       }
     }
 
@@ -1071,237 +865,228 @@ service cloud.firestore {
     // Moderation Reports
     // ---------------------------------------------------------
     match /reports/{reportId} {
-      allow get: if isValidId(reportId) && (
-        isStaff() ||
-        (resource != null && isSignedIn() && (
-          existing().reporterId == request.auth.uid ||
-          existing().appOwnerId == request.auth.uid
-        ))
+      allow get: if isSupremeOwner() || (
+        isValidId(reportId) && (
+          isStaff() ||
+          (resource != null && isSignedIn() && (
+            existing().reporterId == request.auth.uid ||
+            existing().appOwnerId == request.auth.uid
+          ))
+        )
       );
-      allow list: if isStaff() || (
+
+      allow list: if isSupremeOwner() || isStaff() || (
         isSignedIn() && (
           existing().reporterId == request.auth.uid ||
           existing().appOwnerId == request.auth.uid
         )
       );
-      allow create: if isValidId(reportId) &&
+
+      allow create: if isSupremeOwner() || (
+        isValidId(reportId) &&
         isVerified() &&
         isValidReport(incoming(), reportId) &&
         incoming().reporterId == request.auth.uid &&
         incoming().status == 'open' &&
-        incoming().resolutionNote == '' &&
-        incoming().reviewedBy == '' &&
-        isCurrentServerTime(incoming().createdAt) &&
-        isCurrentServerTime(incoming().updatedAt);
-      allow update: if isValidId(reportId) &&
+        incoming().get('resolutionNote', '') == '' &&
+        incoming().get('reviewedBy', '') == ''
+      );
+
+      allow update: if isSupremeOwner() || (
+        isValidId(reportId) &&
         isStaff() &&
         isValidReport(incoming(), reportId) &&
         incoming().id == existing().id &&
         incoming().appId == existing().appId &&
-        incoming().appTitle == existing().appTitle &&
-        incoming().appOwnerId == existing().appOwnerId &&
-        incoming().reporterId == existing().reporterId &&
-        incoming().reporterEmail == existing().reporterEmail &&
-        incoming().reason == existing().reason &&
-        incoming().details == existing().details &&
-        incoming().createdAt == existing().createdAt &&
-        isCurrentServerTime(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'resolutionNote', 'reviewedBy', 'updatedAt'
-        ]);
-      allow delete: if isValidId(reportId) && isFullAdmin();
+        incoming().reporterId == existing().reporterId
+      );
+
+      allow delete: if isSupremeOwner() || (isValidId(reportId) && isStaff());
     }
 
     // ---------------------------------------------------------
-    // Users (PII Isolation)
+    // Per-User Private Data, Rewards & Personal Library
     // ---------------------------------------------------------
+    match /users/{userId} {
+      allow get, list, create, update, delete: if isSupremeOwner();
+    }
+
     match /users/{userId}/private/profile {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow create: if isValidId(userId) &&
-        isValidUserProfile(incoming(), userId) &&
-        isOwner(userId) &&
-        isCurrentServerTime(incoming().createdAt) &&
-        isCurrentServerTime(incoming().updatedAt);
-      allow update: if isValidId(userId) &&
-        isValidUserProfile(incoming(), userId) &&
-        isOwner(userId) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
-        isCurrentServerTime(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'updatedAt']);
-      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow get: if isSupremeOwner() || (isValidId(userId) && (isOwner(userId) || isFullAdmin()));
+      allow create, update: if isSupremeOwner() || (
+        isValidId(userId) &&
+        (isOwner(userId) || isFullAdmin()) &&
+        isValidUserProfile(incoming(), userId)
+      );
+      allow delete: if isSupremeOwner() || (isValidId(userId) && (isOwner(userId) || isFullAdmin()));
     }
 
     match /users/{userId}/downloads/{downloadId} {
-      allow get: if isValidId(userId) && isValidId(downloadId) && isOwner(userId);
-      allow list: if isOwner(userId) && existing().userId == request.auth.uid;
-      allow create: if isValidId(userId) &&
+      allow get: if isSupremeOwner() || (isValidId(userId) && isValidId(downloadId) && (isOwner(userId) || isFullAdmin()));
+      allow list: if isSupremeOwner() || isFullAdmin() || (isOwner(userId) && existing().userId == request.auth.uid);
+      allow create: if isSupremeOwner() || (
+        isValidId(userId) &&
         isValidId(downloadId) &&
         isValidUserDownload(incoming(), userId, downloadId) &&
-        isOwner(userId) &&
-        isCurrentServerTime(incoming().downloadedAt) &&
-        (
-          get(/databases/$(database)/documents/apps/$(incoming().appId)).data.status == 'published' ||
-          isAdmin()
-        );
-      allow update: if false;
-      allow delete: if isValidId(userId) && isValidId(downloadId) && isOwner(userId);
+        (isOwner(userId) || isFullAdmin())
+      );
+      allow update: if isSupremeOwner() || (isValidId(userId) && isValidId(downloadId) && isFullAdmin());
+      allow delete: if isSupremeOwner() || (isValidId(userId) && isValidId(downloadId) && (isOwner(userId) || isFullAdmin()));
     }
 
     match /users/{userId}/bookmarks/{appId} {
-      allow get: if isValidId(userId) && isValidAppId(appId) && isOwner(userId);
-      allow list: if isOwner(userId) && existing().userId == request.auth.uid;
-      allow create: if isValidId(userId) &&
+      allow get: if isSupremeOwner() || (isValidId(userId) && isValidAppId(appId) && (isOwner(userId) || isFullAdmin()));
+      allow list: if isSupremeOwner() || isFullAdmin() || (isOwner(userId) && existing().userId == request.auth.uid);
+      allow create, update: if isSupremeOwner() || (
+        isValidId(userId) &&
         isValidAppId(appId) &&
         isValidUserBookmark(incoming(), userId, appId) &&
-        isOwner(userId) &&
-        isCurrentServerTime(incoming().createdAt) &&
-        (
-          get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' ||
-          isAdmin()
-        );
-      allow update: if false;
-      allow delete: if isValidId(userId) && isValidAppId(appId) && isOwner(userId);
+        (isOwner(userId) || isFullAdmin())
+      );
+      allow delete: if isSupremeOwner() || (isValidId(userId) && isValidAppId(appId) && (isOwner(userId) || isFullAdmin()));
     }
 
     match /users/{userId}/rewards/summary {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow create: if isValidId(userId) &&
+      allow get: if isSupremeOwner() || (isValidId(userId) && (isOwner(userId) || isFullAdmin()));
+      allow create: if isSupremeOwner() || (
+        isValidId(userId) &&
         isValidRewardSummary(incoming(), userId) &&
-        isOwner(userId) &&
-        isCurrentServerTime(incoming().createdAt) &&
-        isCurrentServerTime(incoming().updatedAt) &&
-        !exists(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
-        existsAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
-        getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount > 0 &&
-        incoming().diamonds == getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount &&
-        incoming().totalEarned == getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount &&
-        incoming().downloadsRewarded in [0, 1];
-      allow update: if isValidId(userId) &&
+        (
+          isFullAdmin() ||
+          (
+            isOwner(userId) &&
+            !exists(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
+            existsAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
+            getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount > 0 &&
+            incoming().diamonds == getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount &&
+            incoming().totalEarned == getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount &&
+            incoming().downloadsRewarded in [0, 1]
+          )
+        )
+      );
+      allow update: if isSupremeOwner() || (
+        isValidId(userId) &&
         isValidRewardSummary(incoming(), userId) &&
-        isOwner(userId) &&
-        incoming().userId == existing().userId &&
-        incoming().createdAt == existing().createdAt &&
-        isCurrentServerTime(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['diamonds', 'totalEarned', 'downloadsRewarded', 'lastClaimId', 'updatedAt']) &&
-        !exists(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
-        existsAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
-        incoming().diamonds == existing().diamonds + getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount &&
-        incoming().totalEarned == existing().totalEarned + (
-          getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount > 0
-            ? getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount
-            : 0
-        ) &&
-        incoming().downloadsRewarded >= existing().downloadsRewarded &&
-        incoming().downloadsRewarded <= existing().downloadsRewarded + 1;
-      allow delete: if false;
+        (
+          isFullAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().userId == existing().userId &&
+            !exists(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
+            existsAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)) &&
+            incoming().diamonds == existing().diamonds + getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount &&
+            incoming().totalEarned == existing().totalEarned + (
+              getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount > 0
+                ? getAfter(/databases/$(database)/documents/users/$(userId)/diamondClaims/$(incoming().lastClaimId)).data.amount
+                : 0
+            ) &&
+            incoming().downloadsRewarded >= existing().downloadsRewarded &&
+            incoming().downloadsRewarded <= existing().downloadsRewarded + 1
+          )
+        )
+      );
+      allow delete: if isSupremeOwner() || (isValidId(userId) && (isOwner(userId) || isFullAdmin()));
     }
 
     match /users/{userId}/rewards/studioPass {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow create: if isValidId(userId) &&
-        isOwner(userId) &&
-        isValidStudioPass(incoming(), userId) &&
-        isCurrentServerTime(incoming().updatedAt) &&
+      allow get: if isSupremeOwner() || (isValidId(userId) && (isOwner(userId) || isFullAdmin()));
+      allow create, update: if isSupremeOwner() || (
+        isValidId(userId) &&
+        incoming().userId == userId &&
+        incoming().expiresAt is timestamp &&
+        incoming().updatedAt is timestamp &&
         incoming().expiresAt <= request.time + duration.value(366, 'd') &&
         (
-          isAdmin() ||
+          isFullAdmin() ||
           (
+            isOwner(userId) &&
             exists(/databases/$(database)/documents/users/$(userId)/rewards/summary) &&
             getAfter(/databases/$(database)/documents/users/$(userId)/rewards/summary).data.diamonds ==
               get(/databases/$(database)/documents/users/$(userId)/rewards/summary).data.diamonds - 700
           )
-        );
-      allow update: if isValidId(userId) &&
-        isOwner(userId) &&
-        isValidStudioPass(incoming(), userId) &&
-        incoming().userId == existing().userId &&
-        isCurrentServerTime(incoming().updatedAt) &&
-        incoming().expiresAt <= request.time + duration.value(366, 'd') &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['expiresAt', 'updatedAt']) &&
-        (
-          isAdmin() ||
-          (
-            exists(/databases/$(database)/documents/users/$(userId)/rewards/summary) &&
-            getAfter(/databases/$(database)/documents/users/$(userId)/rewards/summary).data.diamonds ==
-              get(/databases/$(database)/documents/users/$(userId)/rewards/summary).data.diamonds - 700
-          )
-        );
-      allow delete: if isValidId(userId) && isAdmin();
+        )
+      );
+      allow delete: if isSupremeOwner() || (isValidId(userId) && (isOwner(userId) || isFullAdmin()));
     }
 
     match /users/{userId}/diamondClaims/{claimId} {
-      allow get: if isValidId(userId) && isValidId(claimId) && isOwner(userId);
-      allow list: if isOwner(userId) && existing().userId == request.auth.uid;
-      allow create: if isValidId(userId) &&
+      allow get: if isSupremeOwner() || (isValidId(userId) && isValidId(claimId) && (isOwner(userId) || isFullAdmin()));
+      allow list: if isSupremeOwner() || isFullAdmin() || (isOwner(userId) && existing().userId == request.auth.uid);
+      allow create: if isSupremeOwner() || (
+        isValidId(userId) &&
         isValidId(claimId) &&
         isValidDiamondClaim(incoming(), userId, claimId) &&
-        isOwner(userId) &&
-        isCurrentServerTime(incoming().claimedAt) &&
-        getAfter(/databases/$(database)/documents/users/$(userId)/rewards/summary).data.lastClaimId == claimId;
-      allow update: if false;
-      allow delete: if false;
+        (
+          isFullAdmin() ||
+          (
+            isOwner(userId) &&
+            getAfter(/databases/$(database)/documents/users/$(userId)/rewards/summary).data.lastClaimId == claimId
+          )
+        )
+      );
+      allow update: if isSupremeOwner();
+      allow delete: if isSupremeOwner() || (isValidId(userId) && isValidId(claimId) && isFullAdmin());
     }
 
     match /users/{userId}/unlockedApps/{appId} {
-      allow get: if isValidId(userId) && isValidAppId(appId) && isOwner(userId);
-      allow list: if isOwner(userId) && existing().userId == request.auth.uid;
-      allow create: if isValidId(userId) &&
+      allow get: if isSupremeOwner() || (isValidId(userId) && isValidAppId(appId) && (isOwner(userId) || isFullAdmin()));
+      allow list: if isSupremeOwner() || isFullAdmin() || (isOwner(userId) && existing().userId == request.auth.uid);
+      allow create: if isSupremeOwner() || (
+        isValidId(userId) &&
         isValidAppId(appId) &&
-        isValidUnlockedApp(incoming(), userId, appId) &&
-        isOwner(userId) &&
-        isCurrentServerTime(incoming().unlockedAt) &&
+        incoming().appId == appId &&
+        incoming().userId == userId &&
+        incoming().diamondPrice is int &&
+        incoming().diamondPrice > 0 &&
+        incoming().diamondPrice <= 10000 &&
+        incoming().unlockedAt is timestamp &&
         (
-          isAdmin() ||
+          isFullAdmin() ||
           (
+            isOwner(userId) &&
             exists(/databases/$(database)/documents/users/$(userId)/rewards/summary) &&
             exists(/databases/$(database)/documents/apps/$(appId)) &&
             getAfter(/databases/$(database)/documents/users/$(userId)/rewards/summary).data.diamonds ==
               get(/databases/$(database)/documents/users/$(userId)/rewards/summary).data.diamonds - incoming().diamondPrice &&
             incoming().diamondPrice == get(/databases/$(database)/documents/apps/$(appId)).data.diamondPrice
           )
-        );
-      allow update: if false;
-      allow delete: if isValidId(userId) && isValidAppId(appId) && isAdmin();
+        )
+      );
+      allow update: if isSupremeOwner();
+      allow delete: if isSupremeOwner() || (isValidId(userId) && isValidAppId(appId) && (isOwner(userId) || isFullAdmin()));
     }
 
     match /users/{userId}/offerStates/{offerId} {
-      allow get: if isValidId(userId) && isValidId(offerId) && isOwner(userId);
-      allow list: if isOwner(userId) && existing().userId == request.auth.uid;
-      allow create: if isValidId(userId) &&
+      allow get: if isSupremeOwner() || (isValidId(userId) && isValidId(offerId) && (isOwner(userId) || isFullAdmin()));
+      allow list: if isSupremeOwner() || isFullAdmin() || (isOwner(userId) && existing().userId == request.auth.uid);
+      allow create, update: if isSupremeOwner() || (
+        isValidId(userId) &&
         isValidId(offerId) &&
-        isValidUserOfferState(incoming(), userId, offerId) &&
-        isOwner(userId) &&
-        isCurrentServerTime(incoming().updatedAt);
-      allow update: if isValidId(userId) &&
-        isValidId(offerId) &&
-        isValidUserOfferState(incoming(), userId, offerId) &&
-        isOwner(userId) &&
-        incoming().offerId == existing().offerId &&
-        incoming().userId == existing().userId &&
-        isCurrentServerTime(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['saved', 'read', 'dismissed', 'updatedAt']);
-      allow delete: if isValidId(userId) && isValidId(offerId) && isOwner(userId);
+        incoming().offerId == offerId &&
+        incoming().userId == userId &&
+        incoming().saved is bool &&
+        incoming().read is bool &&
+        incoming().dismissed is bool &&
+        incoming().updatedAt is timestamp &&
+        (isOwner(userId) || isFullAdmin())
+      );
+      allow delete: if isSupremeOwner() || (isValidId(userId) && isValidId(offerId) && (isOwner(userId) || isFullAdmin()));
     }
 
     match /users/{userId}/preRegistrations/{appId} {
-      allow get: if isValidId(userId) && isValidAppId(appId) && isOwner(userId);
-      allow list: if isOwner(userId) && existing().userId == request.auth.uid;
-      allow create: if isValidId(userId) &&
+      allow get: if isSupremeOwner() || (isValidId(userId) && isValidAppId(appId) && (isOwner(userId) || isFullAdmin()));
+      allow list: if isSupremeOwner() || isFullAdmin() || (isOwner(userId) && existing().userId == request.auth.uid);
+      allow create, update: if isSupremeOwner() || (
+        isValidId(userId) &&
         isValidAppId(appId) &&
-        isValidPreRegistration(incoming(), userId, appId) &&
-        isOwner(userId) &&
-        isCurrentServerTime(incoming().createdAt) &&
-        exists(/databases/$(database)/documents/apps/$(appId));
-      allow update: if isValidId(userId) &&
-        isValidAppId(appId) &&
-        isValidPreRegistration(incoming(), userId, appId) &&
-        isOwner(userId) &&
-        incoming().appId == existing().appId &&
-        incoming().userId == existing().userId &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['autoTriggeredAt', 'notified', 'appTitle', 'packageName']);
-      allow delete: if isValidId(userId) && isValidAppId(appId) && isOwner(userId);
+        incoming().appId == appId &&
+        incoming().userId == userId &&
+        isReqStr(incoming().appTitle, 80) &&
+        isStr(incoming().get('packageName', ''), 160) &&
+        incoming().createdAt is timestamp &&
+        (isOwner(userId) || isFullAdmin())
+      );
+      allow delete: if isSupremeOwner() || (isValidId(userId) && isValidAppId(appId) && (isOwner(userId) || isFullAdmin()));
     }
   }
 }

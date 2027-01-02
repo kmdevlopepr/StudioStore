@@ -14,7 +14,7 @@ import {
   subscribeToInstallPrompt,
 } from '../utils/pwaInstall.ts';
 import { BRAND_ICON_SRC } from './SplashScreen.tsx';
-import { STORE_VERSION } from '../types.ts';
+import { STORE_RELEASE_CHANNEL, STORE_VERSION } from '../types.ts';
 
 interface InstallAndroidModalProps {
   open: boolean;
@@ -57,7 +57,7 @@ export function InstallAndroidModal({
 
   const handleDownloadApkClick = () => {
     downloadStudioStoreApk();
-    onNotify?.('StudioStore-v3.0.0.apk downloaded. Tap to open and install.');
+    onNotify?.(`StudioStore-v${STORE_VERSION}.apk downloaded. Tap to open and install.`);
   };
 
   return (
@@ -87,7 +87,9 @@ export function InstallAndroidModal({
                 Studio Store for Android
               </h2>
               <div className="flex items-center gap-2 mt-0.5">
-                <span className="text-xs text-[var(--md-on-surface-variant)]">v{STORE_VERSION}</span>
+                <span className="text-xs text-[var(--md-on-surface-variant)]">
+                  v{STORE_VERSION} · {STORE_RELEASE_CHANNEL}
+                </span>
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
                   <CheckCircle2 className="w-3 h-3" />
                   Verified APK &amp; PWA

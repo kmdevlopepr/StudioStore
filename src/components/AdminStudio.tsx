@@ -44,8 +44,11 @@ import { getReadableErrorMessage } from '../utils/errors.ts';
 import {
   APP_STATUS_LABELS,
   BOOTSTRAP_ADMIN_EMAIL,
+  BOOTSTRAP_OWNER_EMAILS,
   CATEGORY_LABELS,
   DEFAULT_STORE_CONFIG,
+  isBootstrapOwnerEmail,
+  isSupremeOwnerIdentity,
   type AdminEmailRecord,
   type AdminRecord,
   type AppFormInput,
@@ -67,6 +70,7 @@ import {
   getUnsyncedLocalApps,
   hasCloudAuthSession,
   publishNewRelease,
+  purgeOtherAdminsEverywhere,
   removeAdminEmailRecord,
   removeAdminRecord,
   saveApp,
@@ -342,6 +346,7 @@ export function AdminStudio({
   const [newUidRole, setNewUidRole] = useState<StaffRole>('moderator');
   const [teamError, setTeamError] = useState('');
   const [savingMember, setSavingMember] = useState(false);
+  const [purgingAdmins, setPurgingAdmins] = useState(false);
 
   // New Release Modal State
   const [relVersion, setRelVersion] = useState('');
@@ -376,13 +381,38 @@ export function AdminStudio({
     setLoadingTeam(true);
     try {
       const [emails, uids] = await Promise.all([fetchAdminEmails(), fetchAdmins()]);
-      setEmailMembers(emails.sort((a, b) => a.email.localeCompare(b.email)));
-      setUidMembers(uids.sort((a, b) => a.email.localeCompare(b.email)));
+      setEmailMembers(
+        emails
+          .filter((m) => !isBootstrapOwnerEmail(m.email))
+          .sort((a, b) => a.email.localeCompare(b.email))
+      );
+      setUidMembers(
+        uids
+          .filter((m) => !isSupremeOwnerIdentity(m.uid, m.email))
+          .sort((a, b) => a.email.localeCompare(b.email))
+      );
     } catch {
       setEmailMembers([]);
       setUidMembers([]);
     } finally {
       setLoadingTeam(false);
+    }
+  };
+
+  const handlePurgeOtherAdmins = async () => {
+    if (!staffAccess.isOwner && !staffAccess.isFullAdmin) return;
+    setTeamError('');
+    setPurgingAdmins(true);
+    try {
+      const res = await purgeOtherAdminsEverywhere();
+      await loadTeam();
+      onNotify(
+        `Removed ${res.deletedEmails + res.deletedUids} non-owner admin record(s) and synced Supreme Owners.`
+      );
+    } catch (err) {
+      setTeamError(getReadableErrorMessage(err, 'Could not purge other admins.'));
+    } finally {
+      setPurgingAdmins(false);
     }
   };
 
@@ -486,16 +516,25 @@ export function AdminStudio({
   };
 
   const handleDeleteDrafts = async () => {
-    const draftCount = apps.filter((a) => a.status === 'draft' || a.status === 'unpublished').length;
-    if (draftCount === 0) {
+    const draftApps = apps.filter((a) => a.status === 'draft' || a.status === 'unpublished');
+    if (draftApps.length === 0) {
       onNotify('No draft apps found.');
       return;
     }
     setDeletingDrafts(true);
     try {
+      if (driveConnected) {
+        for (const draft of draftApps) {
+          const driveId = extractGoogleDriveFileId(draft.downloadUrl || '');
+          if (driveId) {
+            await deleteDriveApkFile(driveId).catch(() => {});
+            setDriveFiles((prev) => (prev ? prev.filter((f) => f.id !== driveId) : prev));
+          }
+        }
+      }
       const deleted = await deleteDraftApps(apps);
       await onRefresh();
-      onNotify(`Deleted ${deleted} draft and unpublished app(s).`);
+      onNotify(`Deleted ${deleted} draft and unpublished app(s) and their assets.`);
     } catch (err) {
       onNotify(getReadableErrorMessage(err, 'Could not delete draft apps.'));
     } finally {
@@ -619,8 +658,8 @@ export function AdminStudio({
       await onRefresh();
       onNotify(
         linkedDriveId
-          ? `Deleted ${app.title} and removed its APK from Google Drive.`
-          : `Deleted ${app.title} and all release records.`
+          ? `Deleted ${app.title}, its images, reviews, reports, and APK from Google Drive.`
+          : `Deleted ${app.title} and all associated records, images, reviews, and reports.`
       );
     } catch (err) {
       setDeleteError(getReadableErrorMessage(err, 'Could not delete app.'));
@@ -867,7 +906,7 @@ export function AdminStudio({
               <Shield className="w-4 h-4 text-[#D91E18]" />
               <p className="font-display text-base font-bold text-[#111318] dark:text-white">
                 {staffAccess.isOwner
-                  ? 'Owner Panel'
+                  ? 'Supreme Owner Panel'
                   : staffAccess.isFullAdmin
                   ? 'Admin Panel'
                   : 'Moderator Panel'}
@@ -878,7 +917,7 @@ export function AdminStudio({
             </p>
             <p className="mt-1.5 inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]">
               {staffAccess.isOwner
-                ? 'Full access'
+                ? 'Supreme access'
                 : staffAccess.isFullAdmin
                 ? 'Admin access'
                 : 'Upload & edit access'}
@@ -1559,6 +1598,9 @@ export function AdminStudio({
                                     type="button"
                                     onClick={() => {
                                       setDeleteError('');
+                                      setDeleteLinkedDriveFile(
+                                        Boolean(extractGoogleDriveFileId(app.downloadUrl || ''))
+                                      );
                                       setDeleteTargetApp(app);
                                     }}
                                     title="Delete app"
@@ -1697,6 +1739,7 @@ export function AdminStudio({
           {tab === 'sql' && (
             <GitHubSqlExportPanel
               apps={apps}
+              isFullAdmin={staffAccess.isFullAdmin}
               onNotify={onNotify}
               onDatabaseChanged={() => {
                 void onRefresh();
@@ -1706,13 +1749,23 @@ export function AdminStudio({
 
           {tab === 'admins' && staffAccess.isFullAdmin && (
             <div className="space-y-6 max-w-2xl">
-              <div>
-                <h2 className="font-display text-2xl font-bold text-[#111318] dark:text-white">
-                  Administrators &amp; Moderators
-                </h2>
-                <p className="mt-1 text-sm text-slate-600 dark:text-zinc-400">
-                  Add people by email. <strong>Moderators</strong> can upload, edit, and release apps. <strong>Administrators</strong> can also delete apps, manage store backups, and manage the team.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-2xl font-bold text-[#111318] dark:text-white">
+                    Administrators &amp; Moderators
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-600 dark:text-zinc-400">
+                    Supreme Owner accounts have unrestricted database and app store access. Remove all extra staff or invite a moderator or administrator by email.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handlePurgeOtherAdmins}
+                  disabled={purgingAdmins}
+                  className="px-4 py-2 rounded-full border border-[#D91E18]/40 text-xs font-semibold text-[#D91E18] dark:text-[#FF8A85] hover:bg-[#FDECEC] dark:hover:bg-[#D91E18]/15 transition-colors disabled:opacity-60 shrink-0"
+                >
+                  {purgingAdmins ? 'Purging...' : 'Purge other admins'}
+                </button>
               </div>
 
               {/* Add by Email Form */}
@@ -1821,20 +1874,22 @@ export function AdminStudio({
 
               {/* Active Team List */}
               <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#15181F] divide-y divide-slate-100 dark:divide-zinc-800 overflow-hidden">
-                <div className="p-4 flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">
-                      {BOOTSTRAP_ADMIN_EMAIL}
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                      Primary store owner (protected)
-                    </p>
+                {BOOTSTRAP_OWNER_EMAILS.map((ownerEmail) => (
+                  <div key={ownerEmail} className="p-4 flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                        {ownerEmail}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                        Supreme Owner — Full database &amp; app store access (protected)
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#D91E18] dark:text-[#FF8A85] shrink-0">
+                      <Lock className="w-3.5 h-3.5" />
+                      Supreme Owner
+                    </span>
                   </div>
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#D91E18] dark:text-[#FF8A85] shrink-0">
-                    <Lock className="w-3.5 h-3.5" />
-                    Owner
-                  </span>
-                </div>
+                ))}
 
                 {loadingTeam ? (
                   <div className="p-6 text-center text-xs text-slate-500 dark:text-zinc-400">
@@ -2219,7 +2274,7 @@ export function AdminStudio({
                   Delete {deleteTargetApp.title}?
                 </h3>
                 <p className="mt-1 text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
-                  This permanently deletes the listing and all older release records from the store database. This cannot be undone.
+                  This permanently deletes the listing, icon and banner images, screenshots, release history, reviews, stats, and linked reports from the store database. This cannot be undone.
                 </p>
               </div>
             </div>

@@ -1,14 +1,18 @@
 import initSqlJs, { type Database, type SqlJsStatic, type SqlValue } from 'sql.js';
 import {
+  BOOTSTRAP_OWNER_EMAILS,
+  BOOTSTRAP_OWNER_UID,
   DEFAULT_STORE_CONFIG,
   type AppCategory,
   type StoreConfig,
 } from '../types.ts';
 
-const IDB_NAME = 'studiostore-sqlite-v1';
+const IDB_NAME = 'studiostore-sqlite-v2';
+const LEGACY_IDB_NAME = 'studiostore-sqlite-v1';
 const IDB_STORE = 'databases';
 const IDB_KEY = 'main';
 const SQLITE_MAGIC = 'SQLite format 3\0';
+const CURRENT_SCHEMA_VERSION = '6';
 
 let sqlModulePromise: Promise<SqlJsStatic> | null = null;
 let dbInstancePromise: Promise<Database> | null = null;
@@ -51,6 +55,16 @@ function hasSqliteMagic(bytes: Uint8Array): boolean {
     if (bytes[i] !== SQLITE_MAGIC.charCodeAt(i)) return false;
   }
   return true;
+}
+
+function deleteLegacyIdb(): void {
+  try {
+    if (typeof indexedDB !== 'undefined') {
+      indexedDB.deleteDatabase(LEGACY_IDB_NAME);
+    }
+  } catch {
+    // Ignore legacy cleanup errors
+  }
 }
 
 function openIdb(): Promise<IDBDatabase> {
@@ -429,6 +443,13 @@ CREATE TABLE IF NOT EXISTS pre_registrations (
   PRIMARY KEY (user_id, app_id)
 );
 
+CREATE TABLE IF NOT EXISTS app_daily_downloads (
+  app_id TEXT NOT NULL,
+  day    TEXT NOT NULL,
+  count  INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (app_id, day)
+);
+
 CREATE INDEX IF NOT EXISTS idx_apps_category ON apps(category);
 CREATE INDEX IF NOT EXISTS idx_apps_status ON apps(status);
 CREATE INDEX IF NOT EXISTS idx_apps_owner ON apps(owner_id);
@@ -516,7 +537,7 @@ function seedStarterCatalog(db: Database, force = false): void {
   try {
     ensureMainStoreConfigRow(db, now);
     db.run(
-      "INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded', '1'), ('schema_version', '5'), ('store_name', 'Studio Store')"
+      `INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded', '1'), ('schema_version', '${CURRENT_SCHEMA_VERSION}'), ('store_name', 'Studio Store')`
     );
     db.run('COMMIT');
   } catch (err) {
@@ -592,13 +613,77 @@ function seedCommunityDiamondsMigration(db: Database): boolean {
   }
 }
 
+export function syncOwnerSqliteRecords(db: Database): boolean {
+  const now = new Date().toISOString();
+  const ownerSet = new Set(BOOTSTRAP_OWNER_EMAILS.map((e) => e.toLowerCase()));
+  let changed = false;
+
+  const emailRows = db.exec('SELECT email, role FROM staff_emails');
+  const existingEmailRows = emailRows[0]?.values || [];
+  for (const row of existingEmailRows) {
+    const email = String(row[0] || '').trim().toLowerCase();
+    const role = String(row[1] || '');
+    if (!ownerSet.has(email)) {
+      db.run('DELETE FROM staff_emails WHERE LOWER(email) = ?', [email]);
+      changed = true;
+    } else if (role !== 'admin') {
+      db.run("UPDATE staff_emails SET role = 'admin' WHERE LOWER(email) = ?", [email]);
+      changed = true;
+    }
+  }
+
+  for (const ownerEmail of ownerSet) {
+    const found = db.exec(`SELECT role FROM staff_emails WHERE LOWER(email) = '${ownerEmail.replace(/'/g, "''")}'`);
+    if (!found[0]?.values?.length) {
+      db.run(
+        `INSERT OR REPLACE INTO staff_emails (email, role, added_by, added_by_email, created_at)
+         VALUES (?,?,?,?,?)`,
+        [ownerEmail, 'admin', BOOTSTRAP_OWNER_UID, ownerEmail, now]
+      );
+      changed = true;
+    }
+  }
+
+  const adminRows = db.exec('SELECT uid, email, role FROM admins');
+  const existingAdmins = adminRows[0]?.values || [];
+  for (const row of existingAdmins) {
+    const uid = String(row[0] || '').trim();
+    const email = String(row[1] || '').trim().toLowerCase();
+    const role = String(row[2] || '');
+    if (uid !== BOOTSTRAP_OWNER_UID && !ownerSet.has(email)) {
+      db.run('DELETE FROM admins WHERE uid = ?', [uid]);
+      changed = true;
+    } else if (role !== 'admin') {
+      db.run("UPDATE admins SET role = 'admin' WHERE uid = ?", [uid]);
+      changed = true;
+    }
+  }
+
+  const userRows = db.exec('SELECT uid, email, is_owner FROM users');
+  for (const row of userRows[0]?.values || []) {
+    const uid = String(row[0] || '').trim();
+    const email = String(row[1] || '').trim().toLowerCase();
+    const isOwnerFlag = Number(row[2] || 0) === 1;
+    const shouldBeOwner = uid === BOOTSTRAP_OWNER_UID || ownerSet.has(email);
+    if (isOwnerFlag !== shouldBeOwner) {
+      db.run('UPDATE users SET is_owner = ? WHERE uid = ?', [shouldBeOwner ? 1 : 0, uid]);
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
 export async function getSqliteDb(): Promise<Database> {
   if (dbInstance) return dbInstance;
   if (!dbInstancePromise) {
     dbInstancePromise = (async () => {
       const SQL = await loadSqlModule();
 
-      // 1. Prefer user's persisted browser SQLite database in IndexedDB
+      // Clean up legacy v1 browser SQLite store so v2 initializes cleanly
+      deleteLegacyIdb();
+
+      // 1. Prefer user's persisted browser SQLite database in IndexedDB (v2)
       let db: Database | null = null;
       const savedBytes = await readDbBytesFromIdb();
       if (savedBytes && hasSqliteMagic(savedBytes)) {
@@ -625,7 +710,7 @@ export async function getSqliteDb(): Promise<Database> {
         }
       }
 
-      // 3. Otherwise initialize a fresh standalone SQLite database with starter catalog
+      // 3. Otherwise initialize a fresh standalone SQLite database
       if (!db) {
         db = new SQL.Database();
         currentDbSource = 'fresh';
@@ -634,9 +719,10 @@ export async function getSqliteDb(): Promise<Database> {
       ensureSchema(db);
       ensureMainStoreConfigRow(db);
       const migratedRanking = seedCommunityDiamondsMigration(db);
+      const syncedOwners = syncOwnerSqliteRecords(db);
       dbInstance = db;
 
-      if (currentDbSource === 'fresh' || currentDbSource === 'repo' || migratedRanking) {
+      if (currentDbSource === 'fresh' || currentDbSource === 'repo' || migratedRanking || syncedOwners) {
         await persistSqliteDb();
       }
 
@@ -756,6 +842,7 @@ export async function syncFromRepositoryDatabase(): Promise<{ loaded: boolean; s
 }
 
 export async function resetSqliteDatabase(includeStarterCatalog = true): Promise<DatabaseStats> {
+  deleteLegacyIdb();
   const SQL = await loadSqlModule();
   const fresh = new SQL.Database();
   ensureSchema(fresh);
@@ -767,8 +854,9 @@ export async function resetSqliteDatabase(includeStarterCatalog = true): Promise
       `INSERT INTO store_config (
         id, announcement_enabled, announcement_text, featured_ids_json,
         section_order_json, categories_json, default_tags_json,
-        trending_items_json, offers_json, hide_default_catalog, updated_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        trending_items_json, offers_json, hide_default_catalog,
+        hidden_default_app_ids_json, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         'main',
         0,
@@ -780,13 +868,16 @@ export async function resetSqliteDatabase(includeStarterCatalog = true): Promise
         '[]',
         '[]',
         1,
+        '[]',
         now,
       ]
     );
     fresh.run(
-      "INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded', '1'), ('schema_version', '5'), ('store_name', 'Studio Store')"
+      `INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded', '1'), ('schema_version', '${CURRENT_SCHEMA_VERSION}'), ('store_name', 'Studio Store')`
     );
   }
+
+  syncOwnerSqliteRecords(fresh);
 
   const prev = dbInstance;
   dbInstance = fresh;
@@ -801,6 +892,10 @@ export async function resetSqliteDatabase(includeStarterCatalog = true): Promise
     }
   }
   return getDatabaseStats();
+}
+
+export async function destroyAndRebuildSqliteDatabase(): Promise<DatabaseStats> {
+  return resetSqliteDatabase(false);
 }
 
 export async function getDatabaseStats(): Promise<DatabaseStats> {
