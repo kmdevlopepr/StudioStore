@@ -44,6 +44,7 @@ import { getReadableErrorMessage } from '../utils/errors.ts';
 import { SHOWCASE_RELEASES } from '../data/showcaseCatalog.ts';
 import {
   DownloadMilestoneBadge,
+  InstalledMiniIcon,
   M3Badge,
   PassExclusiveBadge,
   PassMemberBadge,
@@ -81,6 +82,7 @@ interface AppDetailModalProps {
   deviceMatch?: DeviceUpdateMatch;
   isNativeInstalled?: boolean;
   onOpenNativeApp?: (app: StoreApp) => void;
+  onUninstallNativeApp?: (app: StoreApp) => void;
   user: StoreUser | null;
   onSignIn: () => void;
   hasEarnedDiamonds?: boolean;
@@ -115,6 +117,7 @@ export function AppDetailModal({
   deviceMatch,
   isNativeInstalled,
   onOpenNativeApp,
+  onUninstallNativeApp,
   user,
   onSignIn,
   hasEarnedDiamonds = false,
@@ -462,11 +465,28 @@ export function AppDetailModal({
 
   const isDownloading =
     activeDownload?.status === 'downloading' || activeDownload?.status === 'paused';
-  const effectiveInstallState: PlayInstallState = installState && installState.phase !== 'idle'
-    ? installState
-    : isDownloading
-    ? { phase: 'downloading', progress: activeDownload?.progress ?? 0 }
-    : { phase: 'idle', progress: 0 };
+  const effectiveInstallState: PlayInstallState =
+    installState && installState.phase !== 'idle'
+      ? {
+          ...installState,
+          downloadedBytes: installState.downloadedBytes ?? activeDownload?.downloadedBytes,
+          totalBytes: installState.totalBytes ?? activeDownload?.totalBytes,
+          speedBps: installState.speedBps ?? activeDownload?.speedBps,
+          etaSeconds:
+            installState.etaSeconds !== undefined
+              ? installState.etaSeconds
+              : activeDownload?.etaSeconds,
+        }
+      : isDownloading
+      ? {
+          phase: 'downloading',
+          progress: activeDownload?.progress ?? 0,
+          downloadedBytes: activeDownload?.downloadedBytes,
+          totalBytes: activeDownload?.totalBytes,
+          speedBps: activeDownload?.speedBps,
+          etaSeconds: activeDownload?.etaSeconds,
+        }
+      : { phase: 'idle', progress: 0 };
   const isInstalling = effectiveInstallState.phase === 'installing';
   const isJustInstalled = effectiveInstallState.phase === 'installed';
   const isBusyInstall = effectiveInstallState.phase === 'downloading' || isInstalling;
@@ -567,7 +587,7 @@ export function AppDetailModal({
           />
 
           <div className="relative z-10 flex flex-col gap-5 px-5 pb-6 pt-20 sm:flex-row sm:items-end sm:px-7 sm:pb-7 sm:pt-28">
-            <div className="shrink-0 self-start sm:self-end drop-shadow-2xl">
+            <div className="relative shrink-0 self-start sm:self-end drop-shadow-2xl">
               <PlayIconProgressRing
                 phase={effectiveInstallState.phase}
                 progress={effectiveInstallState.progress}
@@ -581,6 +601,12 @@ export function AppDetailModal({
                   sizeClass="w-20 h-20 sm:w-24 sm:h-24 ring-2 ring-white/25 shadow-2xl"
                 />
               </PlayIconProgressRing>
+              {(isInstalledOnDevice || isJustInstalled) && (
+                <InstalledMiniIcon
+                  size="lg"
+                  className="pointer-events-none absolute -bottom-1 -end-1 ring-2 ring-white shadow-lg"
+                />
+              )}
             </div>
 
             <div className="min-w-0 flex-1">
@@ -730,16 +756,28 @@ export function AppDetailModal({
                     )}
                   </div>
                 ) : (isInstalledOnDevice || isJustInstalled) && !hasUpdate && onOpenNativeApp ? (
-                  <button
-                    type="button"
-                    onClick={() => onOpenNativeApp(app)}
-                    className={`inline-flex h-11 min-w-[140px] items-center justify-center gap-2 rounded-full bg-emerald-600 px-6 text-sm font-semibold text-white shadow-lg transition hover:bg-emerald-700 ${
-                      isJustInstalled ? 'animate-play-check-pop' : ''
-                    }`}
-                  >
-                    {isJustInstalled && <Check className="h-4 w-4" strokeWidth={2.8} />}
-                    {t.open}
-                  </button>
+                  <div className="inline-flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenNativeApp(app)}
+                      className={`inline-flex h-11 min-w-[140px] items-center justify-center gap-2 rounded-full bg-emerald-600 px-6 text-sm font-semibold text-white shadow-lg transition hover:bg-emerald-700 active:scale-[0.98] ${
+                        isJustInstalled ? 'animate-play-check-pop' : ''
+                      }`}
+                    >
+                      {isJustInstalled && <Check className="h-4 w-4" strokeWidth={2.8} />}
+                      {t.open}
+                    </button>
+                    {onUninstallNativeApp && (
+                      <button
+                        type="button"
+                        onClick={() => onUninstallNativeApp(app)}
+                        className="inline-flex h-11 items-center justify-center gap-2 rounded-full border border-rose-400/50 bg-rose-600/20 backdrop-blur-md px-5 text-sm font-semibold text-rose-100 shadow-lg transition hover:bg-rose-600/35 active:scale-[0.98]"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        {t.uninstall}
+                      </button>
+                    )}
+                  </div>
                 ) : isJustInstalled ? (
                   <button
                     type="button"

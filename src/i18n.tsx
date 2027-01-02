@@ -46,6 +46,7 @@ interface Translations {
   scanPhone: string;
   install: string;
   open: string;
+  uninstall: string;
   update: string;
   get: string;
   latest: string;
@@ -243,6 +244,7 @@ const EN: Translations = {
   scanPhone: 'Scan phone',
   install: 'Install',
   open: 'Open',
+  uninstall: 'Uninstall',
   update: 'Update',
   get: 'Download',
   latest: 'Latest',
@@ -443,6 +445,7 @@ const AR: Translations = {
   scanPhone: 'فحص الهاتف',
   install: 'تثبيت',
   open: 'فتح',
+  uninstall: 'إلغاء التثبيت',
   update: 'تحديث',
   get: 'تنزيل',
   latest: 'مُحدَّث',

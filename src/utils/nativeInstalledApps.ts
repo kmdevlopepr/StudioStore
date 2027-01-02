@@ -5,6 +5,9 @@ export interface BuildShelfNativeBridge {
   getInstalledVersions?: (packageNamesJson: string) => string;
   getInstalledVersion?: (packageName: string) => string;
   openApp?: (packageName: string) => boolean;
+  openAppSettings?: (packageName: string) => boolean;
+  uninstallApp?: (packageName: string) => boolean;
+  uninstallAppForApp?: (appId: string, packageName: string) => boolean;
   installOrUpdateApk?: (url: string, packageName: string, appTitle: string) => boolean;
   installOrUpdateApkForApp?: (
     url: string,
@@ -27,6 +30,7 @@ export interface BuildShelfNativeBridge {
   notifyNewApp?: (appId: string, title: string, body: string) => boolean;
   requestNotificationPermission?: () => void;
   getSystemTheme?: () => string;
+  setSystemBarTheme?: (isDark: boolean) => void;
   getNetworkType?: () => string;
   getPermissionsStatus?: () => string;
   requestAllPermissions?: () => void;
@@ -43,12 +47,14 @@ declare global {
   interface Window {
     StudioStoreNative?: BuildShelfNativeBridge;
     BuildShelfNative?: BuildShelfNativeBridge;
+    __studioStoreHandleBack?: () => 'handled' | 'exit';
   }
 }
 
 export const NATIVE_INSTALLED_APPS_EVENT = 'buildshelf:installed-apps';
 export const NATIVE_INSTALL_PROGRESS_EVENT = 'studiostore:install-progress';
 export const NATIVE_INSTALL_COMPLETE_EVENT = 'studiostore:install-complete';
+export const NATIVE_UNINSTALL_COMPLETE_EVENT = 'studiostore:uninstall-complete';
 export const NATIVE_GOOGLE_AUTH_RESULT_EVENT = 'studiostore:google-auth-result';
 export const NATIVE_BIOMETRIC_RESULT_EVENT = 'studiostore:biometric-result';
 export const NATIVE_FOLDER_PICKER_RESULT_EVENT = 'studiostore:folder-picker-result';
@@ -64,6 +70,7 @@ export type InstalledAppsMap = Record<string, boolean>;
 export type InstalledVersionsMap = Record<string, string>;
 
 const SAFE_PKG_REGEX = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/;
+const SAFE_PKG_ANY_CASE_REGEX = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
 const SAFE_VER_REGEX = /^[0-9][0-9a-zA-Z._+-]{0,31}$/;
 
 /** Normalize and validate an untrusted JSON map `{ packageName: boolean | { installed, version } }` from the native bridge. */
@@ -140,10 +147,62 @@ export function hasNativeAppDetector(): boolean {
 export function launchNativeApp(packageName: string): boolean {
   const bridge = getNativeBridge();
   if (!bridge || typeof bridge.openApp !== 'function') return false;
-  const pkg = packageName.trim().toLowerCase();
-  if (!SAFE_PKG_REGEX.test(pkg)) return false;
+  const pkg = packageName.trim();
+  if (!SAFE_PKG_ANY_CASE_REGEX.test(pkg)) return false;
   try {
     return Boolean(bridge.openApp(pkg));
+  } catch {
+    return false;
+  }
+}
+
+/** Open Android's App Info screen as a fallback when an app has no launcher activity. */
+export function openNativeAppSettings(packageName: string): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.openAppSettings !== 'function') return false;
+  const pkg = packageName.trim();
+  if (!SAFE_PKG_ANY_CASE_REGEX.test(pkg)) return false;
+  try {
+    return Boolean(bridge.openAppSettings(pkg));
+  } catch {
+    return false;
+  }
+}
+
+/** Sync the Android system navigation bar and status bar background with the active app theme. */
+export function setNativeSystemBarTheme(isDark: boolean): void {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.setSystemBarTheme !== 'function') return;
+  try {
+    bridge.setSystemBarTheme(Boolean(isDark));
+  } catch {
+    // Ignore bridge errors outside wrapper origin
+  }
+}
+
+/** True when the Android APK bridge exposes native uninstall support. */
+export function hasNativeUninstall(): boolean {
+  const bridge = getNativeBridge();
+  return Boolean(
+    bridge &&
+      (typeof bridge.uninstallAppForApp === 'function' || typeof bridge.uninstallApp === 'function')
+  );
+}
+
+/** Ask the Android WebView bridge to open the system uninstall dialog for a package. */
+export function uninstallNativeApp(packageName: string, appId?: string): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge) return false;
+  const pkg = packageName.trim();
+  if (!SAFE_PKG_ANY_CASE_REGEX.test(pkg)) return false;
+  try {
+    if (typeof bridge.uninstallAppForApp === 'function') {
+      return Boolean(bridge.uninstallAppForApp((appId || '').trim(), pkg));
+    }
+    if (typeof bridge.uninstallApp === 'function') {
+      return Boolean(bridge.uninstallApp(pkg));
+    }
+    return false;
   } catch {
     return false;
   }

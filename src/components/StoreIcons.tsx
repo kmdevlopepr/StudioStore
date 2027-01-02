@@ -348,6 +348,43 @@ function UiInstalledIcon({ className = '' }: { className?: string }) {
   );
 }
 
+export const INSTALLED_MINI_ICON_SRC = '/assets/aistudio/1798895703705_09d1b178.png';
+
+/** Crisp mini icon marking an app as installed on this device */
+export function InstalledMiniIcon({
+  size = 'sm',
+  className = '',
+  title = 'Installed on this device',
+}: {
+  size?: 'xs' | 'sm' | 'md' | 'lg';
+  className?: string;
+  title?: string;
+}) {
+  const dims =
+    size === 'xs'
+      ? 'w-3.5 h-3.5 rounded-[4px] p-[1px]'
+      : size === 'lg'
+      ? 'w-7 h-7 rounded-[9px] p-[2.5px]'
+      : size === 'md'
+      ? 'w-6 h-6 rounded-[7px] p-[2px]'
+      : 'w-5 h-5 rounded-[6px] p-[1.5px]';
+
+  return (
+    <span
+      title={title}
+      aria-label={title}
+      className={`inline-flex items-center justify-center shrink-0 bg-white ring-1 ring-black/15 shadow-sm overflow-hidden select-none ${dims} ${className}`}
+    >
+      <img
+        src={INSTALLED_MINI_ICON_SRC}
+        alt="Installed"
+        draggable={false}
+        className="w-full h-full object-contain"
+      />
+    </span>
+  );
+}
+
 function UiShieldIcon({ className = '' }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`shrink-0 ${className}`}>
@@ -450,7 +487,9 @@ export function M3Badge({
     <span
       className={`inline-flex items-center gap-1 rounded-[8px] px-1.5 py-[2px] text-[10.5px] leading-[1.35] font-sans font-semibold tracking-[0.01em] whitespace-nowrap tabular-nums ${styles[kind]} ${className}`}
     >
-      {kind === 'installed' || kind === 'downloaded' || kind === 'unlocked' ? (
+      {kind === 'installed' ? (
+        <InstalledMiniIcon size="xs" />
+      ) : kind === 'downloaded' || kind === 'unlocked' ? (
         <UiInstalledIcon className="w-[12px] h-[12px]" />
       ) : kind === 'diamond_price' || kind === 'reward_diamonds' ? (
         <UiDiamondIcon className="w-[12px] h-[12px]" />

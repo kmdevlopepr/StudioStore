@@ -610,7 +610,7 @@ export function Header({
       {/* Material Design 3 Bottom Navigation Bar */}
       <nav
         aria-label="Mobile store navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--md-surface-container)] pb-safe"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--md-surface-container)] border-t border-[var(--md-outline-variant)]/35 shadow-[0_-4px_18px_rgba(0,0,0,0.10)] pb-safe"
       >
         <div className="grid grid-cols-5 h-[76px]">
           {BOTTOM_TABS.map((tab) => {

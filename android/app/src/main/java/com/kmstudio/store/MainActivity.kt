@@ -25,9 +25,13 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.WebViewListener
 import android.app.Dialog
+import android.graphics.Color
 import android.os.Message
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import android.webkit.WebChromeClient
 import android.webkit.WebViewClient
 import com.google.android.gms.auth.api.signin.GoogleSignIn
@@ -40,9 +44,56 @@ class MainActivity : BridgeActivity() {
     private var storeBridge: StudioStoreBridge? = null
     private var downloadReceiverRegistered = false
     private var installReceiverRegistered = false
+    private var packageRemovedReceiverRegistered = false
     private var activePopupDialog: Dialog? = null
     private var pendingFilePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingFolderRequestId: String? = null
+    private var explicitSystemBarDark: Boolean? = null
+
+    private fun isSystemNightMode(): Boolean {
+        val nightFlags = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        return nightFlags == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applySystemBarTheme(isDark: Boolean) {
+        try {
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+            window.clearFlags(
+                WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION or
+                    WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+            )
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            window.navigationBarColor = if (isDark) {
+                Color.parseColor("#231F1E")
+            } else {
+                Color.parseColor("#F5EBEA")
+            }
+            window.statusBarColor = if (isDark) {
+                Color.parseColor("#161211")
+            } else {
+                Color.parseColor("#FFF8F7")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.navigationBarDividerColor = if (isDark) {
+                    Color.parseColor("#393433")
+                } else {
+                    Color.parseColor("#D8C2BF")
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = true
+            }
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.isAppearanceLightNavigationBars = !isDark
+            controller.isAppearanceLightStatusBars = !isDark
+            window.decorView.setBackgroundColor(
+                if (isDark) Color.parseColor("#161211") else Color.parseColor("#FFF8F7")
+            )
+        } catch (_: Throwable) {
+            // Non-fatal on customized Android skins
+        }
+    }
 
     private val folderPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -411,10 +462,21 @@ class MainActivity : BridgeActivity() {
         }
     }
 
+    private val packageRemovedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_PACKAGE_REMOVED) return
+            // Ignore package replacement during an in-place app update
+            if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+            val removedPkg = intent.data?.schemeSpecificPart ?: return
+            storeBridge?.handlePackageRemoved(removedPkg)
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        applySystemBarTheme(isSystemNightMode())
 
         val webView = bridge?.webView ?: return
         val baseUa = webView.settings.userAgentString
@@ -595,6 +657,10 @@ class MainActivity : BridgeActivity() {
                     storeBridge?.dispatchFolderPickerResult(requestId, null)
                 }
             },
+            onSetSystemBarTheme = { isDark ->
+                explicitSystemBarDark = isDark
+                applySystemBarTheme(isDark)
+            },
         )
         storeBridge = nativeBridge
 
@@ -637,6 +703,16 @@ class MainActivity : BridgeActivity() {
         )
         installReceiverRegistered = true
 
+        ContextCompat.registerReceiver(
+            this,
+            packageRemovedReceiver,
+            IntentFilter(Intent.ACTION_PACKAGE_REMOVED).apply {
+                addDataScheme("package")
+            },
+            ContextCompat.RECEIVER_EXPORTED,
+        )
+        packageRemovedReceiverRegistered = true
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 val dialog = activePopupDialog
@@ -646,10 +722,22 @@ class MainActivity : BridgeActivity() {
                     return
                 }
                 val wv = bridge?.webView
-                if (wv != null && wv.canGoBack()) {
-                    wv.goBack()
-                } else {
+                if (wv == null) {
                     moveTaskToBack(true)
+                    return
+                }
+                wv.evaluateJavascript(
+                    "(function(){try{return window.__studioStoreHandleBack?window.__studioStoreHandleBack():'exit';}catch(e){return 'exit';}})();"
+                ) { result ->
+                    val cleaned = result?.trim()?.trim('"') ?: "exit"
+                    if (cleaned == "handled") {
+                        return@evaluateJavascript
+                    }
+                    if (wv.canGoBack()) {
+                        wv.goBack()
+                    } else {
+                        moveTaskToBack(true)
+                    }
                 }
             }
         })
@@ -657,12 +745,17 @@ class MainActivity : BridgeActivity() {
 
     override fun onResume() {
         super.onResume()
+        applySystemBarTheme(explicitSystemBarDark ?: isSystemNightMode())
         storeBridge?.dispatchSystemThemeChanged()
         storeBridge?.dispatchPermissionsUpdated()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (explicitSystemBarDark == null) {
+            val isDark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            applySystemBarTheme(isDark)
+        }
         storeBridge?.dispatchSystemThemeChanged()
     }
 
@@ -706,6 +799,14 @@ class MainActivity : BridgeActivity() {
                 // Ignore
             }
             installReceiverRegistered = false
+        }
+        if (packageRemovedReceiverRegistered) {
+            try {
+                unregisterReceiver(packageRemovedReceiver)
+            } catch (_: Throwable) {
+                // Ignore
+            }
+            packageRemovedReceiverRegistered = false
         }
         bridge?.webView?.let { wv ->
             wv.removeJavascriptInterface(StudioStoreBridge.JS_INTERFACE_PRIMARY)

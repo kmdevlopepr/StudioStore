@@ -10,6 +10,12 @@
         <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
         <item name="colorAccent">@color/colorAccent</item>
         <item name="android:windowBackground">#161211</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:windowTranslucentNavigation">false</item>
+        <item name="android:windowTranslucentStatus">false</item>
+        <item name="android:navigationBarColor">#231F1E</item>
+        <item name="android:statusBarColor">#161211</item>
+        <item name="android:enforceNavigationBarContrast">true</item>
     </style>
 
     <style name="Theme.App.Starting" parent="Theme.SplashScreen">

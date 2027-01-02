@@ -51,6 +51,7 @@ import {
   claimDailyDiamonds,
   claimOfferReward,
   claimStudioPassMonthlyGift,
+  fetchAppReviews,
   fetchDiamondsLeaderboard,
   fetchMyDeveloperProfile,
   fetchStoreApps,
@@ -165,6 +166,7 @@ import {
   NATIVE_INSTALLED_APPS_EVENT,
   NATIVE_INSTALL_COMPLETE_EVENT,
   NATIVE_INSTALL_PROGRESS_EVENT,
+  NATIVE_UNINSTALL_COMPLETE_EVENT,
   NATIVE_SYSTEM_THEME_EVENT,
   hasNativeAppDetector,
   hasNativeBiometric,
@@ -173,11 +175,13 @@ import {
   normalizeInstalledVersionsMap,
   notifyNativeAppUpdate,
   notifyNativeNewApp,
+  openNativeAppSettings,
   requestNativeBiometric,
   requestNativeInstalledScan,
   requestNativeNotificationPermission,
   requestWebNotificationPermission,
   showWebNotification,
+  uninstallNativeApp,
   type InstalledAppsMap,
   type InstalledVersionsMap,
 } from './utils/nativeInstalledApps.ts';
@@ -272,6 +276,9 @@ function StudioStoreApp() {
   const [passGoldBadge, setPassGoldBadge] = useState<boolean>(() => loadPassGoldBadgeEnabled());
   const [passCommentFrame, setPassCommentFrame] = useState<boolean>(() => loadPassCommentFrameEnabled());
   const [topComments, setTopComments] = useState<TopStoreComment[]>([]);
+  const [featuredRatingsMap, setFeaturedRatingsMap] = useState<
+    Record<string, { avg: number; count: number }>
+  >({});
 
   const [managedDownloads, setManagedDownloads] = useState<DownloadRecord[]>(() =>
     loadDownloadHistory()
@@ -1279,11 +1286,55 @@ function StudioStoreApp() {
     };
   }, [publicApps]);
 
+  const navHistoryRef = useRef<Array<{ section: NavSection; browseTab: BrowseTab }>>([]);
+  const backStateRef = useRef({
+    activeSection,
+    browseTab,
+    selectedOfferId,
+    selectedApp,
+    searchOpen,
+    libraryOpen,
+    studioPassOpen,
+    offerPopupOpen,
+    versionOpen,
+    authModalOpen,
+    cellularPromptApp,
+  });
+  backStateRef.current = {
+    activeSection,
+    browseTab,
+    selectedOfferId,
+    selectedApp,
+    searchOpen,
+    libraryOpen,
+    studioPassOpen,
+    offerPopupOpen,
+    versionOpen,
+    authModalOpen,
+    cellularPromptApp,
+  };
+
   const handleSelectSection = useCallback(
     (section: NavSection) => {
       if (section === 'admin' && !staffAccess.isStaff) {
         setActiveSection('apps');
         return;
+      }
+      const nextBrowseTab: BrowseTab =
+        section === 'apps' || section === 'games' || section === 'tools'
+          ? 'for-you'
+          : backStateRef.current.browseTab;
+      if (
+        backStateRef.current.activeSection !== section ||
+        backStateRef.current.browseTab !== nextBrowseTab
+      ) {
+        navHistoryRef.current.push({
+          section: backStateRef.current.activeSection,
+          browseTab: backStateRef.current.browseTab,
+        });
+        if (navHistoryRef.current.length > 30) {
+          navHistoryRef.current.shift();
+        }
       }
       setActiveSection(section);
       if (section === 'apps' || section === 'games' || section === 'tools') {
@@ -1293,6 +1344,80 @@ function StudioStoreApp() {
     },
     [staffAccess.isStaff]
   );
+
+  useEffect(() => {
+    window.__studioStoreHandleBack = () => {
+      const s = backStateRef.current;
+      // 1. Close topmost open modal, dialog, drawer, or search overlay first
+      if (s.cellularPromptApp) {
+        setCellularPromptApp(null);
+        return 'handled';
+      }
+      if (s.authModalOpen) {
+        setAuthModalOpen(false);
+        return 'handled';
+      }
+      if (s.versionOpen) {
+        setVersionOpen(false);
+        return 'handled';
+      }
+      if (s.offerPopupOpen) {
+        setOfferPopupOpen(false);
+        return 'handled';
+      }
+      if (s.studioPassOpen) {
+        setStudioPassOpen(false);
+        return 'handled';
+      }
+      if (s.libraryOpen) {
+        setLibraryOpen(false);
+        return 'handled';
+      }
+      if (s.selectedApp) {
+        setSelectedApp(null);
+        return 'handled';
+      }
+      if (s.searchOpen) {
+        setSearchOpen(false);
+        return 'handled';
+      }
+      // 2. Step back out of a selected offer detail
+      if (s.activeSection === 'offers' && s.selectedOfferId) {
+        setSelectedOfferId(null);
+        return 'handled';
+      }
+      // 3. Return from Top Charts / Categories to For You within the current store tab
+      if (
+        (s.activeSection === 'apps' || s.activeSection === 'games' || s.activeSection === 'tools') &&
+        s.browseTab !== 'for-you'
+      ) {
+        setBrowseTab('for-you');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return 'handled';
+      }
+      // 4. Pop previous tab/section from in-app navigation history
+      while (navHistoryRef.current.length > 0) {
+        const prev = navHistoryRef.current.pop()!;
+        if (prev.section !== s.activeSection || prev.browseTab !== s.browseTab) {
+          setActiveSection(prev.section);
+          setBrowseTab(prev.browseTab);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return 'handled';
+        }
+      }
+      // 5. Fallback back to home root before allowing app exit/background
+      if (s.activeSection !== 'apps' || s.browseTab !== 'for-you') {
+        setActiveSection('apps');
+        setBrowseTab('for-you');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return 'handled';
+      }
+      return 'exit';
+    };
+    return () => {
+      delete window.__studioStoreHandleBack;
+    };
+  }, []);
 
   useEffect(() => {
     const onScroll = () => {
@@ -1732,13 +1857,41 @@ function StudioStoreApp() {
     (app: StoreApp) => {
       const realPkg = realPkgByAppId[app.id];
       const listingPkg = getAppPackageName(app);
-      if (realPkg && launchNativeApp(realPkg)) return;
-      if (launchNativeApp(listingPkg)) return;
-      showToast(`${app.title} is installed on this device (${realPkg || listingPkg}).`);
+      const candidates = Array.from(new Set([realPkg, listingPkg].filter(Boolean) as string[]));
+      for (const candidate of candidates) {
+        if (launchNativeApp(candidate)) return;
+      }
+      if (candidates.length > 0 && openNativeAppSettings(candidates[0])) {
+        showToast(`Opened app info for ${app.title}. Tap Open there if needed.`);
+        return;
+      }
+      showToast(
+        candidates.length > 0
+          ? `Could not launch ${app.title} (${candidates[0]}). Install or update the Studio Store Android app to open installed apps.`
+          : `Could not launch ${app.title}.`
+      );
     },
     [realPkgByAppId, showToast]
   );
   handleOpenNativeAppRef.current = handleOpenNativeApp;
+
+  const handleUninstallNativeApp = useCallback(
+    (app: StoreApp) => {
+      const realPkg = realPkgByAppId[app.id];
+      const listingPkg = getAppPackageName(app);
+      const targetPkg = realPkg || listingPkg;
+      if (!targetPkg) {
+        showToast(`Could not find package ID for ${app.title}.`);
+        return;
+      }
+      if (uninstallNativeApp(targetPkg, app.id)) {
+        showToast(`Confirm uninstalling ${app.title}…`);
+        return;
+      }
+      showToast('Uninstall is available inside the Studio Store Android app.');
+    },
+    [realPkgByAppId, showToast]
+  );
 
   const handleStopAutoOpen = useCallback(() => {
     setPendingAutoOpen(null);
@@ -1854,11 +2007,26 @@ function StudioStoreApp() {
           setManagedDownloads((prev) =>
             prev.map((item) => (item.id === record.id ? { ...item, ...patch } : item))
           );
-          if (typeof patch.progress === 'number') {
-            setInstallStates((prev) => ({
-              ...prev,
-              [app.id]: { phase: 'downloading', progress: patch.progress ?? 0 },
-            }));
+          if (
+            typeof patch.progress === 'number' ||
+            typeof patch.downloadedBytes === 'number' ||
+            typeof patch.speedBps === 'number'
+          ) {
+            setInstallStates((prev) => {
+              const existing = prev[app.id] || { phase: 'downloading' as const, progress: 0 };
+              return {
+                ...prev,
+                [app.id]: {
+                  ...existing,
+                  phase: 'downloading',
+                  progress: patch.progress ?? existing.progress,
+                  downloadedBytes: patch.downloadedBytes ?? existing.downloadedBytes,
+                  totalBytes: patch.totalBytes ?? existing.totalBytes,
+                  speedBps: patch.speedBps ?? existing.speedBps,
+                  etaSeconds: patch.etaSeconds !== undefined ? patch.etaSeconds : existing.etaSeconds,
+                },
+              };
+            });
           }
         },
       });
@@ -2311,6 +2479,57 @@ function StudioStoreApp() {
     return [...featured, ...rest].slice(0, 5);
   }, [activeSection, scopedApps, publicApps, storeConfig.featuredIds]);
 
+  useEffect(() => {
+    const slideIds = featuredSlides.map((a) => a.id).slice(0, 6);
+    if (slideIds.length === 0) return;
+
+    // Seed immediately from already-loaded topComments
+    const seeded: Record<string, { sum: number; count: number }> = {};
+    for (const item of topComments) {
+      const id = item.app.id;
+      const r = Number(item.review.rating || 0);
+      if (r <= 0) continue;
+      if (!seeded[id]) seeded[id] = { sum: 0, count: 0 };
+      seeded[id].sum += r;
+      seeded[id].count += 1;
+    }
+    if (Object.keys(seeded).length > 0) {
+      setFeaturedRatingsMap((prev) => {
+        const next = { ...prev };
+        for (const [id, entry] of Object.entries(seeded)) {
+          if (!next[id] || next[id].count < entry.count) {
+            next[id] = { avg: entry.sum / entry.count, count: entry.count };
+          }
+        }
+        return next;
+      });
+    }
+
+    let active = true;
+    void Promise.allSettled(
+      slideIds.map(async (id) => ({ id, reviews: await fetchAppReviews(id) }))
+    ).then((results) => {
+      if (!active) return;
+      const updates: Record<string, { avg: number; count: number }> = {};
+      for (const r of results) {
+        if (r.status !== 'fulfilled') continue;
+        const { id, reviews } = r.value;
+        const valid = reviews.filter((rev) => Number(rev.rating) > 0);
+        if (valid.length > 0) {
+          const sum = valid.reduce((acc, rev) => acc + Number(rev.rating), 0);
+          updates[id] = { avg: sum / valid.length, count: valid.length };
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        setFeaturedRatingsMap((prev) => ({ ...prev, ...updates }));
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [featuredSlides, topComments]);
+
   const suggestedForYou = useMemo(() => {
     return [...scopedApps].sort((a, b) => b.downloadCount - a.downloadCount).slice(0, 9);
   }, [scopedApps]);
@@ -2376,6 +2595,10 @@ function StudioStoreApp() {
           packageName?: string;
           progress?: number;
           phase?: string;
+          downloadedBytes?: number;
+          totalBytes?: number;
+          speedBps?: number;
+          etaSeconds?: number;
         }>
       ).detail;
       if (!detail) return;
@@ -2383,14 +2606,40 @@ function StudioStoreApp() {
       const pkg = (detail.packageName || '').toLowerCase();
       const pct = typeof detail.progress === 'number' ? detail.progress : 0;
       const phase = detail.phase === 'installing' ? 'installing' : 'downloading';
+      const downloadedBytes =
+        typeof detail.downloadedBytes === 'number' && detail.downloadedBytes >= 0
+          ? detail.downloadedBytes
+          : undefined;
+      const totalBytes =
+        typeof detail.totalBytes === 'number' && detail.totalBytes > 0
+          ? detail.totalBytes
+          : undefined;
+      const speedBps =
+        typeof detail.speedBps === 'number' && detail.speedBps >= 0
+          ? detail.speedBps
+          : undefined;
+      const etaSeconds =
+        typeof detail.etaSeconds === 'number' && detail.etaSeconds >= 0
+          ? detail.etaSeconds
+          : undefined;
       const matchedApp =
         (appId ? publicApps.find((a) => a.id === appId) : undefined) ||
         (pkg ? publicApps.find((a) => getAppPackageName(a).toLowerCase() === pkg) : undefined);
       if (matchedApp) {
-        setInstallStates((prev) => ({
-          ...prev,
-          [matchedApp.id]: { phase, progress: pct },
-        }));
+        setInstallStates((prev) => {
+          const prevState = prev[matchedApp.id];
+          return {
+            ...prev,
+            [matchedApp.id]: {
+              phase,
+              progress: pct,
+              downloadedBytes: downloadedBytes ?? prevState?.downloadedBytes,
+              totalBytes: totalBytes ?? prevState?.totalBytes,
+              speedBps: speedBps ?? prevState?.speedBps,
+              etaSeconds: etaSeconds !== undefined ? etaSeconds : prevState?.etaSeconds,
+            },
+          };
+        });
       }
       setManagedDownloads((prev) =>
         prev.map((item) => {
@@ -2401,6 +2650,10 @@ function StudioStoreApp() {
               ...item,
               status: 'downloading',
               progress: pct,
+              ...(downloadedBytes !== undefined ? { downloadedBytes } : {}),
+              ...(totalBytes !== undefined ? { totalBytes } : {}),
+              ...(speedBps !== undefined ? { speedBps } : {}),
+              ...(etaSeconds !== undefined ? { etaSeconds } : {}),
             };
           }
           return item;
@@ -2504,13 +2757,85 @@ function StudioStoreApp() {
       }
     };
 
+    const onUninstallComplete = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          appId?: string;
+          packageName?: string;
+          success?: boolean;
+          message?: string;
+        }>
+      ).detail;
+      if (!detail) return;
+      if (!detail.success) {
+        if (detail.message) showToast(detail.message);
+        return;
+      }
+      const removedPkg = (detail.packageName || '').trim().toLowerCase();
+      const appId = (detail.appId || '').trim();
+      const matchedApps = publicApps.filter((a) => {
+        if (appId && a.id === appId) return true;
+        const listing = getAppPackageName(a).toLowerCase();
+        const mappedReal = (realPkgByAppId[a.id] || '').toLowerCase();
+        return Boolean(removedPkg && (listing === removedPkg || mappedReal === removedPkg));
+      });
+      setNativeInstalledMap((prev) => {
+        const next = { ...prev };
+        if (removedPkg) delete next[removedPkg];
+        matchedApps.forEach((a) => {
+          delete next[getAppPackageName(a).toLowerCase()];
+          const mapped = realPkgByAppId[a.id];
+          if (mapped) delete next[mapped.toLowerCase()];
+        });
+        return next;
+      });
+      setNativeVersionsMap((prev) => {
+        const next = { ...prev };
+        if (removedPkg) delete next[removedPkg];
+        matchedApps.forEach((a) => {
+          delete next[getAppPackageName(a).toLowerCase()];
+          const mapped = realPkgByAppId[a.id];
+          if (mapped) delete next[mapped.toLowerCase()];
+        });
+        return next;
+      });
+      if (matchedApps.length > 0) {
+        setRealPkgByAppId((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          matchedApps.forEach((a) => {
+            if (next[a.id]) {
+              delete next[a.id];
+              changed = true;
+            }
+          });
+          if (changed) {
+            try {
+              localStorage.setItem('studiostore-real-pkgs-v1', JSON.stringify(next));
+            } catch {
+              // Ignore
+            }
+          }
+          return changed ? next : prev;
+        });
+        setInstallStates((prev) => {
+          const next = { ...prev };
+          matchedApps.forEach((a) => delete next[a.id]);
+          return next;
+        });
+      }
+      showToast(detail.message || 'App uninstalled.');
+    };
+
     window.addEventListener(NATIVE_INSTALL_PROGRESS_EVENT, onInstallProgress);
     window.addEventListener(NATIVE_INSTALL_COMPLETE_EVENT, onInstallComplete);
+    window.addEventListener(NATIVE_UNINSTALL_COMPLETE_EVENT, onUninstallComplete);
     return () => {
       window.removeEventListener(NATIVE_INSTALL_PROGRESS_EVENT, onInstallProgress);
       window.removeEventListener(NATIVE_INSTALL_COMPLETE_EVENT, onInstallComplete);
+      window.removeEventListener(NATIVE_UNINSTALL_COMPLETE_EVENT, onUninstallComplete);
     };
-  }, [publicApps, showToast]);
+  }, [publicApps, realPkgByAppId, showToast]);
 
   const shelves: { title: string; icon: LucideIcon; tone: M3Tone; apps: StoreApp[]; onSeeAll?: () => void }[] = useMemo(() => {
     if (activeSection === 'games') {
@@ -2717,6 +3042,7 @@ function StudioStoreApp() {
             onOpenApp={(item) => setSelectedApp(item)}
             onQuickDownload={handleQuickDownload}
             onOpenNativeApp={handleOpenNativeApp}
+            onUninstallNativeApp={handleUninstallNativeApp}
           />
         ) : activeSection === 'offers' ? (
           <NotificationsOffersPage
@@ -2929,6 +3255,7 @@ function StudioStoreApp() {
                             preRegisteredMap={preRegisteredBooleanMap}
                             onTogglePreRegister={handleTogglePreRegister}
                             installStates={installStates}
+                            ratingsMap={featuredRatingsMap}
                             onOpenNativeApp={handleOpenNativeApp}
                           />
                         )}
@@ -2956,6 +3283,7 @@ function StudioStoreApp() {
                             apps={comingSoonApps}
                             onOpenApp={(item) => setSelectedApp(item)}
                             unlockedMap={effectiveUnlockedMap}
+                            installedMap={nativeInstalledMap}
                           />
                         )}
                         {shelves.map((shelf) => (
@@ -2968,6 +3296,7 @@ function StudioStoreApp() {
                             onOpenApp={(item) => setSelectedApp(item)}
                             onSeeAll={shelf.onSeeAll || (() => setBrowseTab('top-charts'))}
                             unlockedMap={effectiveUnlockedMap}
+                            installedMap={nativeInstalledMap}
                           />
                         ))}
                       </>
@@ -3017,6 +3346,7 @@ function StudioStoreApp() {
                                 preRegisteredMap={preRegisteredBooleanMap}
                                 onTogglePreRegister={handleTogglePreRegister}
                                 installStates={installStates}
+                                ratingsMap={featuredRatingsMap}
                                 onOpenNativeApp={handleOpenNativeApp}
                               />
                               {!renderedShortcuts && shortcutBar}
@@ -3112,6 +3442,7 @@ function StudioStoreApp() {
                                   apps={comingSoonApps}
                                   onOpenApp={(item) => setSelectedApp(item)}
                                   unlockedMap={effectiveUnlockedMap}
+                                  installedMap={nativeInstalledMap}
                                 />
                               )}
                               {editorsShelf && (
@@ -3123,6 +3454,7 @@ function StudioStoreApp() {
                                   onOpenApp={(item) => setSelectedApp(item)}
                                   onSeeAll={editorsShelf.onSeeAll || (() => setBrowseTab('top-charts'))}
                                   unlockedMap={effectiveUnlockedMap}
+                                  installedMap={nativeInstalledMap}
                                 />
                               )}
                             </div>
@@ -3149,6 +3481,7 @@ function StudioStoreApp() {
                               onOpenApp={(item) => setSelectedApp(item)}
                               onSeeAll={s.onSeeAll || (() => setBrowseTab('top-charts'))}
                               unlockedMap={effectiveUnlockedMap}
+                              installedMap={nativeInstalledMap}
                             />
                             {shouldInsertCommentsAfterShelf && middleCommentsNode}
                           </div>
@@ -3316,6 +3649,7 @@ function StudioStoreApp() {
               (realPkgByAppId[selectedApp.id] && nativeInstalledMap[realPkgByAppId[selectedApp.id]])
           )}
           onOpenNativeApp={handleOpenNativeApp}
+          onUninstallNativeApp={handleUninstallNativeApp}
           user={user}
           onSignIn={handleSignIn}
           hasEarnedDiamonds={diamondClaims.some(

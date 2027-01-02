@@ -64,6 +64,7 @@ class StudioStoreBridge(
     private val onCheckBiometricAvailable: () -> Boolean = { false },
     private val onLaunchBiometric: (String, String, String) -> Unit = { _, _, _ -> },
     private val onLaunchFolderPicker: (String) -> Unit = {},
+    private val onSetSystemBarTheme: ((Boolean) -> Unit)? = null,
 ) {
     private val appContext: Context = activity.applicationContext
     private val packageManager: PackageManager = appContext.packageManager
@@ -251,6 +252,19 @@ class StudioStoreBridge(
                 "window.dispatchEvent(new CustomEvent('$JS_SYSTEM_THEME_EVENT', { detail: $payload }));",
                 null
             )
+        }
+    }
+
+    @JavascriptInterface
+    fun setSystemBarTheme(isDark: Boolean) {
+        val callback = onSetSystemBarTheme ?: return
+        mainHandler.post {
+            if (!isOriginAllowed(webView.url)) return@post
+            try {
+                callback(isDark)
+            } catch (_: Throwable) {
+                // Non-fatal on older ROMs
+            }
         }
     }
 
@@ -580,26 +594,168 @@ class StudioStoreBridge(
         }
     }
 
+    private fun removeStoreInstalledPackage(pkg: String) {
+        val clean = pkg.trim().lowercase()
+        if (clean.isEmpty()) return
+        try {
+            val prefs = appContext.getSharedPreferences(PREFS_INSTALLED_PKGS, Context.MODE_PRIVATE)
+            prefs.edit().remove(clean).apply()
+        } catch (_: Throwable) {
+            // Ignore
+        }
+    }
+
+    private fun resolveInstalledPackageName(rawPackageName: String): String? {
+        val trimmed = rawPackageName.trim()
+        if (trimmed.isEmpty() || !PACKAGE_NAME_ANY_CASE_REGEX.matches(trimmed)) return null
+        if (getPackageInfoSafe(trimmed) != null) return trimmed
+        val lower = trimmed.lowercase()
+        if (lower != trimmed && getPackageInfoSafe(lower) != null) return lower
+        // Case-insensitive search across visible installed packages
+        val match = getInstalledPackagesSafe().firstOrNull {
+            it.packageName.equals(trimmed, ignoreCase = true)
+        }
+        return match?.packageName
+    }
+
     @JavascriptInterface
     fun getInstalledVersion(packageName: String): String {
         if (!originAllowed) return ""
-        val pkg = packageName.trim().lowercase()
-        if (!PACKAGE_NAME_REGEX.matches(pkg) || !isAllowedOrInstalledPackage(pkg)) return ""
+        val pkg = resolveInstalledPackageName(packageName) ?: return ""
         return getPackageInfoSafe(pkg)?.versionName?.trim().orEmpty()
     }
 
     @JavascriptInterface
     fun openApp(packageName: String): Boolean {
         if (!originAllowed) return false
-        val pkg = packageName.trim().lowercase()
-        if (!PACKAGE_NAME_REGEX.matches(pkg) || !isAllowedOrInstalledPackage(pkg)) return false
+        val trimmed = packageName.trim()
+        if (!PACKAGE_NAME_ANY_CASE_REGEX.matches(trimmed)) return false
+        val candidates = linkedSetOf(trimmed, trimmed.lowercase())
+        resolveInstalledPackageName(trimmed)?.let { candidates.add(it) }
+
+        for (pkg in candidates) {
+            try {
+                var launchIntent = packageManager.getLaunchIntentForPackage(pkg)
+                if (launchIntent == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    launchIntent = packageManager.getLeanbackLaunchIntentForPackage(pkg)
+                }
+                if (launchIntent == null) {
+                    val queryIntent = Intent(Intent.ACTION_MAIN).apply {
+                        addCategory(Intent.CATEGORY_LAUNCHER)
+                        setPackage(pkg)
+                    }
+                    val resolved = packageManager.queryIntentActivities(queryIntent, 0).firstOrNull()
+                    if (resolved?.activityInfo != null) {
+                        launchIntent = Intent(Intent.ACTION_MAIN).apply {
+                            addCategory(Intent.CATEGORY_LAUNCHER)
+                            setClassName(resolved.activityInfo.packageName, resolved.activityInfo.name)
+                        }
+                    }
+                }
+                if (launchIntent != null) {
+                    launchIntent.addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                    )
+                    try {
+                        activity.startActivity(launchIntent)
+                    } catch (_: Throwable) {
+                        appContext.startActivity(launchIntent)
+                    }
+                    return true
+                }
+            } catch (_: Throwable) {
+                // Try next candidate
+            }
+        }
+        return false
+    }
+
+    @JavascriptInterface
+    fun openAppSettings(packageName: String): Boolean {
+        if (!originAllowed) return false
+        val pkg = resolveInstalledPackageName(packageName) ?: packageName.trim()
+        if (!PACKAGE_NAME_ANY_CASE_REGEX.matches(pkg)) return false
         return try {
-            val launchIntent = packageManager.getLaunchIntentForPackage(pkg) ?: return false
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            appContext.startActivity(launchIntent)
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$pkg")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                activity.startActivity(intent)
+            } catch (_: Throwable) {
+                appContext.startActivity(intent)
+            }
             true
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    @JavascriptInterface
+    fun uninstallApp(packageName: String): Boolean {
+        return uninstallAppForApp("", packageName)
+    }
+
+    @JavascriptInterface
+    fun uninstallAppForApp(appId: String, packageName: String): Boolean {
+        if (!originAllowed) return false
+        val trimmed = packageName.trim()
+        if (!PACKAGE_NAME_ANY_CASE_REGEX.matches(trimmed)) return false
+        val pkg = resolveInstalledPackageName(trimmed) ?: trimmed
+        val cleanAppId = appId.trim()
+        return try {
+            val deleteIntent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(Intent.EXTRA_RETURN_RESULT, true)
+            }
+            mainHandler.post {
+                try {
+                    activity.startActivity(deleteIntent)
+                } catch (_: Throwable) {
+                    try {
+                        @Suppress("DEPRECATION")
+                        val fallback = Intent(Intent.ACTION_UNINSTALL_PACKAGE, Uri.parse("package:$pkg")).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        appContext.startActivity(fallback)
+                    } catch (_: Throwable) {
+                        dispatchUninstallComplete(pkg, false, "Could not open system uninstaller.", cleanAppId)
+                    }
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun handlePackageRemoved(packageName: String) {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return
+        removeStoreInstalledPackage(clean)
+        dispatchUninstallComplete(clean, true, "App uninstalled.", "")
+    }
+
+    fun dispatchUninstallComplete(
+        packageName: String,
+        success: Boolean,
+        message: String,
+        appId: String = "",
+    ) {
+        val payload = JSONObject().apply {
+            put("packageName", packageName)
+            if (appId.isNotEmpty()) put("appId", appId)
+            put("success", success)
+            put("message", message)
+        }.toString()
+        mainHandler.post {
+            if (!isOriginAllowed(webView.url)) return@post
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('$JS_UNINSTALL_COMPLETE_EVENT', { detail: $payload }));",
+                null
+            )
         }
     }
 
@@ -911,7 +1067,13 @@ class StudioStoreBridge(
             tempApkFile = apkFile
 
             var downloaded = 0L
+            val downloadStartMs = System.currentTimeMillis()
             var lastEmit = 0L
+            var lastSpeedSampleMs = downloadStartMs
+            var lastSpeedSampleBytes = 0L
+            var smoothedSpeedBps = 0L
+            val safeTotalBytes = if (totalBytes > 0L) totalBytes else 0L
+            dispatchInstallProgress(targetPkg, 0, "downloading", appId, 0L, safeTotalBytes, 0L, -1)
             connection.inputStream.use { input ->
                 FileOutputStream(apkFile).use { out ->
                     val buffer = ByteArray(64 * 1024)
@@ -921,14 +1083,41 @@ class StudioStoreBridge(
                         out.write(buffer, 0, read)
                         downloaded += read
                         val now = System.currentTimeMillis()
-                        if (now - lastEmit >= 160L || (totalBytes > 0L && downloaded >= totalBytes)) {
+                        if (now - lastEmit >= 150L || (safeTotalBytes > 0L && downloaded >= safeTotalBytes)) {
                             lastEmit = now
-                            val pct = if (totalBytes > 0L) {
-                                ((downloaded * 90L) / totalBytes).toInt().coerceIn(0, 90)
+                            val sampleElapsedMs = (now - lastSpeedSampleMs).coerceAtLeast(1L)
+                            val deltaBytes = (downloaded - lastSpeedSampleBytes).coerceAtLeast(0L)
+                            val instantBps = (deltaBytes * 1000L) / sampleElapsedMs
+                            smoothedSpeedBps = if (smoothedSpeedBps <= 0L) {
+                                val overallMs = (now - downloadStartMs).coerceAtLeast(1L)
+                                (downloaded * 1000L) / overallMs
                             } else {
-                                45
+                                ((smoothedSpeedBps * 6L) + (instantBps * 4L)) / 10L
                             }
-                            dispatchInstallProgress(targetPkg, pct, "downloading", appId)
+                            if (sampleElapsedMs >= 400L) {
+                                lastSpeedSampleMs = now
+                                lastSpeedSampleBytes = downloaded
+                            }
+                            val pct = if (safeTotalBytes > 0L) {
+                                ((downloaded * 90L) / safeTotalBytes).toInt().coerceIn(0, 90)
+                            } else {
+                                (downloaded / (1024L * 512L)).toInt().coerceIn(5, 85)
+                            }
+                            val etaSec = if (safeTotalBytes > downloaded && smoothedSpeedBps > 0L) {
+                                ((safeTotalBytes - downloaded) / smoothedSpeedBps).toInt().coerceAtLeast(0)
+                            } else {
+                                -1
+                            }
+                            dispatchInstallProgress(
+                                targetPkg,
+                                pct,
+                                "downloading",
+                                appId,
+                                downloaded,
+                                safeTotalBytes,
+                                smoothedSpeedBps,
+                                etaSec
+                            )
                         }
                     }
                     out.flush()
@@ -971,7 +1160,7 @@ class StudioStoreBridge(
             val realPkg = archiveInfo?.packageName?.trim()?.lowercase().orEmpty()
             val effectivePkg = if (realPkg.isNotEmpty()) realPkg else targetPkg
 
-            dispatchInstallProgress(targetPkg, 94, "installing", appId)
+            dispatchInstallProgress(targetPkg, 94, "installing", appId, downloaded, downloaded, 0L, 0)
 
             val installer = packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(
@@ -1009,7 +1198,7 @@ class StudioStoreBridge(
             }
             session.setStagingProgress(1.0f)
 
-            dispatchInstallProgress(targetPkg, 99, "installing", appId)
+            dispatchInstallProgress(targetPkg, 99, "installing", appId, downloaded, downloaded, 0L, 0)
             val receiverIntent = Intent(appContext, PackageInstallReceiver::class.java).apply {
                 putExtra(PackageInstallReceiver.EXTRA_APP_ID, appId)
                 putExtra(PackageInstallReceiver.EXTRA_TARGET_PACKAGE, targetPkg)
@@ -1162,12 +1351,20 @@ class StudioStoreBridge(
         progress: Int,
         phase: String,
         appId: String = "",
+        downloadedBytes: Long = 0L,
+        totalBytes: Long = 0L,
+        speedBps: Long = 0L,
+        etaSeconds: Int = -1,
     ) {
         val payload = JSONObject().apply {
             put("packageName", packageName)
             if (appId.isNotEmpty()) put("appId", appId)
             put("progress", progress)
             put("phase", phase)
+            if (downloadedBytes >= 0L) put("downloadedBytes", downloadedBytes)
+            if (totalBytes >= 0L) put("totalBytes", totalBytes)
+            if (speedBps >= 0L) put("speedBps", speedBps)
+            if (etaSeconds >= 0) put("etaSeconds", etaSeconds)
         }.toString()
         mainHandler.post {
             if (!isOriginAllowed(webView.url)) return@post
@@ -1620,6 +1817,7 @@ class StudioStoreBridge(
         const val JS_EVENT_NAME = "buildshelf:installed-apps"
         const val JS_INSTALL_PROGRESS_EVENT = "studiostore:install-progress"
         const val JS_INSTALL_COMPLETE_EVENT = "studiostore:install-complete"
+        const val JS_UNINSTALL_COMPLETE_EVENT = "studiostore:uninstall-complete"
         const val JS_GOOGLE_AUTH_RESULT_EVENT = "studiostore:google-auth-result"
         const val JS_BIOMETRIC_RESULT_EVENT = "studiostore:biometric-result"
         const val JS_FOLDER_PICKER_RESULT_EVENT = "studiostore:folder-picker-result"
@@ -1637,5 +1835,6 @@ class StudioStoreBridge(
         private const val MAX_INPUT_LENGTH = 32_000
         private const val MAX_BASE64_LENGTH = 34_000_000
         private val PACKAGE_NAME_REGEX = Regex("^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$")
+        private val PACKAGE_NAME_ANY_CASE_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
     }
 }

@@ -17,11 +17,13 @@ import { getAppListingCategory } from '../utils/countryAvailability.ts';
 import { AppIconTile } from './AppIconTile.tsx';
 import {
   DownloadMilestoneBadge,
+  InstalledMiniIcon,
   LISTING_CATEGORY_VISUALS,
   M3Badge,
   PassExclusiveBadge,
   PegiBadge,
   SectionIconBadge,
+  StarRatingBadge,
   StudioPassBadge,
   MetaItem,
   type M3Tone,
@@ -43,7 +45,8 @@ export function AppCard({
   app,
   onOpen,
   isUnlocked,
-}: AppCardProps & { isUnlocked?: boolean }) {
+  isInstalled = false,
+}: AppCardProps & { isUnlocked?: boolean; isInstalled?: boolean }) {
   const { t } = useLanguage();
   const price = Math.max(0, Math.floor(app.diamondPrice || 0));
   const reward = Math.max(0, Math.floor(app.downloadRewardDiamonds || 0));
@@ -71,6 +74,12 @@ export function AppCard({
               <StudioPassBadge label="Pass" />
             )}
           </span>
+        )}
+        {isInstalled && (
+          <InstalledMiniIcon
+            size="sm"
+            className="pointer-events-none absolute bottom-1 end-1 shadow-md"
+          />
         )}
       </div>
       <span className="mt-2.5 text-[12.5px] sm:text-[13px] font-semibold text-[var(--md-on-surface)] leading-[1.28] line-clamp-2 w-full">
@@ -113,6 +122,7 @@ export function AppCarouselBanner({
   unlockedMap,
   preRegisteredMap,
   installStates,
+  ratingsMap,
   onOpenNativeApp,
   onTogglePreRegister,
 }: {
@@ -124,6 +134,7 @@ export function AppCarouselBanner({
   unlockedMap?: Record<string, boolean>;
   preRegisteredMap?: Record<string, boolean>;
   installStates?: Record<string, PlayInstallState>;
+  ratingsMap?: Record<string, { avg: number; count: number }>;
   onOpenNativeApp?: (app: StoreApp) => void;
   onTogglePreRegister?: (app: StoreApp) => void;
 }) {
@@ -350,13 +361,21 @@ export function AppCarouselBanner({
 
                 <div className="relative z-10 flex w-full flex-col sm:flex-row sm:items-end justify-between gap-3 p-4 pb-9 sm:p-6 sm:pb-10">
                   <div className="flex items-end gap-3.5 sm:gap-4 min-w-0 flex-1">
-                    <AppIconTile
-                      title={app.title}
-                      category={app.category}
-                      coverUrl={app.coverUrl}
-                      coverPreset={app.coverPreset}
-                      sizeClass="w-14 h-14 sm:w-[68px] sm:h-[68px] ring-white/30 shadow-lg"
-                    />
+                    <div className="relative shrink-0">
+                      <AppIconTile
+                        title={app.title}
+                        category={app.category}
+                        coverUrl={app.coverUrl}
+                        coverPreset={app.coverPreset}
+                        sizeClass="w-14 h-14 sm:w-[68px] sm:h-[68px] ring-white/30 shadow-lg"
+                      />
+                      {isInstalled && (
+                        <InstalledMiniIcon
+                          size="md"
+                          className="pointer-events-none absolute -bottom-1 -end-1 ring-2 ring-white shadow-md"
+                        />
+                      )}
+                    </div>
 
                     <div className="min-w-0 flex-1 pb-0.5">
                       <p className="text-[11px] font-semibold text-white/80 truncate">
@@ -375,7 +394,30 @@ export function AppCarouselBanner({
                       <p className="text-xs font-medium text-white/85 truncate">
                         {app.authorName}
                       </p>
-                      <p className="mt-0.5 hidden sm:block text-[13px] text-white/80 line-clamp-1 max-w-xl">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <StarRatingBadge
+                          rating={ratingsMap?.[app.id]?.avg || 0}
+                          reviewCount={ratingsMap?.[app.id]?.count}
+                          size="sm"
+                          className="!bg-black/45 !text-amber-300 !ring-white/20 backdrop-blur-xs"
+                        />
+                        <DownloadMilestoneBadge
+                          count={app.downloadCount}
+                          size="sm"
+                          className={
+                            (app.downloadCount || 0) < 1000
+                              ? '!bg-black/45 !text-white/95 ring-1 ring-inset ring-white/20 backdrop-blur-xs'
+                              : 'shadow-sm'
+                          }
+                        />
+                        <PegiBadge
+                          system={app.ageRatingSystem}
+                          value={app.ageRatingValue}
+                          size="sm"
+                          className="shadow-sm"
+                        />
+                      </div>
+                      <p className="mt-1 hidden sm:block text-[13px] text-white/80 line-clamp-1 max-w-xl">
                         {app.tagline}
                       </p>
                     </div>
@@ -548,13 +590,21 @@ export function AppGroupedShelf({
                   tabIndex={0}
                   className="flex items-center gap-3.5 p-3.5 hover:bg-[var(--md-surface-container-high)] transition-colors cursor-pointer"
                 >
-                  <AppIconTile
-                    title={app.title}
-                    category={app.category}
-                    coverUrl={app.coverUrl}
-                    coverPreset={app.coverPreset}
-                    sizeClass="w-[54px] h-[54px]"
-                  />
+                  <div className="relative shrink-0">
+                    <AppIconTile
+                      title={app.title}
+                      category={app.category}
+                      coverUrl={app.coverUrl}
+                      coverPreset={app.coverPreset}
+                      sizeClass="w-[54px] h-[54px]"
+                    />
+                    {isInstalled && (
+                      <InstalledMiniIcon
+                        size="xs"
+                        className="pointer-events-none absolute -bottom-1 -end-1 w-4.5 h-4.5 rounded-[5px]"
+                      />
+                    )}
+                  </div>
                   <div className="min-w-0 flex-1 space-y-1">
                     <p className="font-display text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--md-on-surface)] truncate leading-snug">
                       {app.title}
@@ -622,6 +672,7 @@ export function AppShelf({
   onOpenApp,
   onSeeAll,
   unlockedMap,
+  installedMap,
 }: {
   title: string;
   icon?: LucideIcon;
@@ -630,6 +681,7 @@ export function AppShelf({
   onOpenApp: (app: StoreApp) => void;
   onSeeAll?: () => void;
   unlockedMap?: Record<string, boolean>;
+  installedMap?: Record<string, boolean>;
 }) {
   if (apps.length === 0) return null;
 
@@ -660,7 +712,12 @@ export function AppShelf({
             key={app.id}
             className="w-[104px] sm:w-[118px] lg:w-auto shrink-0 snap-start flex"
           >
-            <AppCard app={app} onOpen={onOpenApp} isUnlocked={Boolean(unlockedMap?.[app.id])} />
+            <AppCard
+              app={app}
+              onOpen={onOpenApp}
+              isUnlocked={Boolean(unlockedMap?.[app.id])}
+              isInstalled={Boolean(installedMap?.[getAppPackageName(app)])}
+            />
           </div>
         ))}
       </div>
@@ -731,13 +788,21 @@ export function AppChartRow({
         {rank}
       </span>
 
-      <AppIconTile
-        title={app.title}
-        category={app.category}
-        coverUrl={app.coverUrl}
-        coverPreset={app.coverPreset}
-        sizeClass="w-14 h-14"
-      />
+      <div className="relative shrink-0">
+        <AppIconTile
+          title={app.title}
+          category={app.category}
+          coverUrl={app.coverUrl}
+          coverPreset={app.coverPreset}
+          sizeClass="w-14 h-14"
+        />
+        {isInstalled && (
+          <InstalledMiniIcon
+            size="xs"
+            className="pointer-events-none absolute -bottom-1 -end-1 w-4.5 h-4.5 rounded-[5px]"
+          />
+        )}
+      </div>
 
       <div className="min-w-0 flex-1 space-y-1">
         <h3 className="font-display text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--md-on-surface)] truncate leading-snug">
@@ -868,13 +933,21 @@ export function DownloadEarnSection({
               }}
               className="flex items-center gap-3.5 p-3.5 rounded-[22px] bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] transition-colors cursor-pointer"
             >
-              <AppIconTile
-                title={app.title}
-                category={app.category}
-                coverUrl={app.coverUrl}
-                coverPreset={app.coverPreset}
-                sizeClass="w-14 h-14 shrink-0"
-              />
+              <div className="relative shrink-0">
+                <AppIconTile
+                  title={app.title}
+                  category={app.category}
+                  coverUrl={app.coverUrl}
+                  coverPreset={app.coverPreset}
+                  sizeClass="w-14 h-14"
+                />
+                {isInstalled && (
+                  <InstalledMiniIcon
+                    size="xs"
+                    className="pointer-events-none absolute -bottom-1 -end-1 w-4.5 h-4.5 rounded-[5px]"
+                  />
+                )}
+              </div>
               <div className="min-w-0 flex-1 space-y-1">
                 <p className="font-display text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--md-on-surface)] truncate leading-snug">
                   {app.title}
@@ -952,13 +1025,21 @@ export function AppUpdateRow({
       role="button"
       className="flex items-start gap-3.5 px-4 py-4 rounded-[24px] bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] transition-colors cursor-pointer"
     >
-      <AppIconTile
-        title={app.title}
-        category={app.category}
-        coverUrl={app.coverUrl}
-        coverPreset={app.coverPreset}
-        sizeClass="w-12 h-12 mt-0.5"
-      />
+      <div className="relative shrink-0 mt-0.5">
+        <AppIconTile
+          title={app.title}
+          category={app.category}
+          coverUrl={app.coverUrl}
+          coverPreset={app.coverPreset}
+          sizeClass="w-12 h-12"
+        />
+        {(isUpToDate || hasUpdate) && (
+          <InstalledMiniIcon
+            size="xs"
+            className="pointer-events-none absolute -bottom-1 -end-1 w-4 h-4 rounded-[5px]"
+          />
+        )}
+      </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -1068,6 +1149,23 @@ export function FeaturedBannerPreview({ app }: { app: StoreApp }) {
               {app.title || 'Featured App'}
             </p>
             <p className="text-[11px] text-white/85 truncate">{app.authorName || 'Developer'}</p>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <StarRatingBadge
+                rating={0}
+                size="sm"
+                className="!bg-black/45 !text-amber-300 !ring-white/20 backdrop-blur-xs"
+              />
+              <DownloadMilestoneBadge
+                count={app.downloadCount || 0}
+                size="sm"
+                className={
+                  (app.downloadCount || 0) < 1000
+                    ? '!bg-black/45 !text-white/95 ring-1 ring-inset ring-white/20 backdrop-blur-xs'
+                    : 'shadow-sm'
+                }
+              />
+              <PegiBadge system={app.ageRatingSystem} value={app.ageRatingValue} size="sm" />
+            </div>
           </div>
         </div>
         <span className="shrink-0 px-4 py-1.5 rounded-full bg-white text-[#141519] text-xs font-semibold">
@@ -1106,13 +1204,21 @@ export function AppBannerCard({
       }}
       className="flex items-center gap-3.5 p-4 rounded-[24px] bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] transition-colors cursor-pointer"
     >
-      <AppIconTile
-        title={app.title}
-        category={app.category}
-        coverUrl={app.coverUrl}
-        coverPreset={app.coverPreset}
-        sizeClass="w-14 h-14"
-      />
+      <div className="relative shrink-0">
+        <AppIconTile
+          title={app.title}
+          category={app.category}
+          coverUrl={app.coverUrl}
+          coverPreset={app.coverPreset}
+          sizeClass="w-14 h-14"
+        />
+        {isInstalled && (
+          <InstalledMiniIcon
+            size="xs"
+            className="pointer-events-none absolute -bottom-1 -end-1 w-4.5 h-4.5 rounded-[5px]"
+          />
+        )}
+      </div>
       <div className="min-w-0 flex-1">
         <p className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
           {app.title}

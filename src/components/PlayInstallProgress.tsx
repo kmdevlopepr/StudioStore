@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Bell, Check, Download, Gem, Loader2, RefreshCw } from 'lucide-react';
+import { Bell, Check, Download, Gem, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import { useLanguage } from '../i18n.tsx';
 
 export type PlayInstallPhase = 'idle' | 'downloading' | 'installing' | 'installed' | 'failed';
@@ -8,6 +8,28 @@ export interface PlayInstallState {
   phase: PlayInstallPhase;
   progress: number;
   message?: string;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  speedBps?: number;
+  etaSeconds?: number | null;
+}
+
+function formatTransferBytes(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
+  return `${(mb / 1024).toFixed(2)} GB`;
+}
+
+function formatTransferEta(etaSeconds?: number | null): string {
+  if (etaSeconds == null || !Number.isFinite(etaSeconds) || etaSeconds < 0) return '';
+  if (etaSeconds < 60) return `${Math.max(1, Math.round(etaSeconds))}s left`;
+  const mins = Math.floor(etaSeconds / 60);
+  const secs = Math.round(etaSeconds % 60);
+  return secs > 0 ? `${mins}m ${secs}s left` : `${mins}m left`;
 }
 
 interface PlayIconProgressRingProps {
@@ -149,9 +171,27 @@ export function PlayStatusStrip({
   if (state.phase === 'idle') return null;
 
   const pct = Math.max(0, Math.min(100, Math.round(state.progress)));
+  const hasByteCount = typeof state.downloadedBytes === 'number' && state.downloadedBytes > 0;
+  const hasTotalBytes = typeof state.totalBytes === 'number' && state.totalBytes > 0;
+  const speedText =
+    typeof state.speedBps === 'number' && state.speedBps > 0
+      ? `${formatTransferBytes(state.speedBps)}/s`
+      : '';
+  const etaText = formatTransferEta(state.etaSeconds);
+  const bytesText = hasByteCount
+    ? `${formatTransferBytes(state.downloadedBytes)}${
+        hasTotalBytes
+          ? ` / ${formatTransferBytes(state.totalBytes)}`
+          : fileSize
+          ? ` / ${fileSize}`
+          : ''
+      }`
+    : '';
   const label =
     state.phase === 'downloading'
-      ? `${isUpdate ? 'Downloading update' : 'Downloading'} · ${pct}%${fileSize ? ` of ${fileSize}` : ''}`
+      ? `${isUpdate ? 'Downloading update' : 'Downloading'} · ${pct}%${
+          !hasByteCount && fileSize ? ` of ${fileSize}` : ''
+        }`
       : state.phase === 'installing'
       ? isUpdate
         ? 'Updating app…'
@@ -164,7 +204,7 @@ export function PlayStatusStrip({
 
   return (
     <div className="mt-3 max-w-sm space-y-1.5">
-      <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
         <span
           className={`inline-flex items-center gap-1.5 ${
             state.phase === 'installed'
@@ -182,6 +222,11 @@ export function PlayStatusStrip({
           )}
           <span>{label}</span>
         </span>
+        {state.phase === 'downloading' && (bytesText || speedText || etaText) && (
+          <span className="font-mono text-[11px] font-medium text-[var(--md-on-surface-variant)] tabular-nums">
+            {[bytesText, speedText, etaText].filter(Boolean).join(' · ')}
+          </span>
+        )}
       </div>
 
       {(state.phase === 'downloading' || state.phase === 'installing') && (
@@ -216,6 +261,7 @@ export interface PlayDownloadButtonProps {
   onAction?: () => void;
   onPreRegister?: () => void;
   onOpenApp?: () => void;
+  onUninstall?: () => void;
   onCancel?: () => void;
   size?: 'sm' | 'md' | 'lg';
   variant?: 'primary' | 'white' | 'amber';
@@ -246,6 +292,7 @@ export function PlayDownloadButton({
   onAction,
   onPreRegister,
   onOpenApp,
+  onUninstall,
   onCancel,
   size = 'md',
   variant = 'primary',
@@ -362,21 +409,28 @@ export function PlayDownloadButton({
     );
   }
 
-  // 4. Installed state: button turns OFF (disabled/subdued) until uninstalled or deleted by user
+  // 4. Installed state: show Open and Uninstall buttons side-by-side (or Installed badge when no actions are attached)
   if (isInstalled && !hasUpdate) {
     const text = installedLabel || t.installedBadge || 'Installed';
     return (
-      <div className="inline-flex items-center gap-2 shrink-0">
-        <button
-          type="button"
-          disabled
-          aria-disabled="true"
-          title={`${text} on this device`}
-          className={`relative rounded-full font-semibold inline-flex items-center justify-center gap-1.5 cursor-default pointer-events-none select-none opacity-85 ${sizeClasses} ${className} bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-500/30`}
-        >
-          <Check className={`${iconClass} text-emerald-600 dark:text-emerald-400 shrink-0`} strokeWidth={2.8} />
-          <span>{text}</span>
-        </button>
+      <div className="inline-flex flex-wrap items-center gap-1.5 shrink-0">
+        {!onOpenApp && (
+          <button
+            type="button"
+            disabled
+            aria-disabled="true"
+            title={`${text} on this device`}
+            className={`relative rounded-full font-semibold inline-flex items-center justify-center gap-1.5 cursor-default pointer-events-none select-none opacity-95 ${sizeClasses} ${className} bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-500/30`}
+          >
+            <img
+              src="/assets/aistudio/1798895703705_09d1b178.png"
+              alt=""
+              aria-hidden="true"
+              className="w-4 h-4 rounded-[4px] bg-white p-[1px] ring-1 ring-black/10 object-contain shrink-0"
+            />
+            <span>{text}</span>
+          </button>
+        )}
         {onOpenApp && (
           <button
             type="button"
@@ -387,6 +441,21 @@ export function PlayDownloadButton({
             className={`rounded-full font-semibold inline-flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition active:scale-[0.98] ${sizeClasses}`}
           >
             {t.open}
+          </button>
+        )}
+        {onUninstall && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onUninstall();
+            }}
+            title={t.uninstall}
+            aria-label={t.uninstall}
+            className={`rounded-full font-semibold inline-flex items-center justify-center gap-1 border border-rose-500/40 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 dark:text-rose-300 transition active:scale-[0.98] ${sizeClasses}`}
+          >
+            <Trash2 className={`${iconClass} shrink-0`} />
+            {size !== 'sm' && <span>{t.uninstall}</span>}
           </button>
         )}
       </div>

@@ -7,6 +7,7 @@ import {
   Info,
   RefreshCw,
   Smartphone,
+  Trash2,
 } from 'lucide-react';
 import type { StoreApp } from '../types.ts';
 import {
@@ -15,7 +16,7 @@ import {
 } from '../utils/deviceUpdates.ts';
 import { AppIconTile } from './AppIconTile.tsx';
 import { AppUpdateRow } from './AppCard.tsx';
-import { MetaItem } from './StoreIcons.tsx';
+import { InstalledMiniIcon, MetaItem } from './StoreIcons.tsx';
 import { useLanguage } from '../i18n.tsx';
 import { PlayDownloadButton, type PlayInstallState } from './PlayInstallProgress.tsx';
 
@@ -31,6 +32,7 @@ interface UpdatesPanelProps {
   onOpenApp: (app: StoreApp) => void;
   onQuickDownload: (app: StoreApp) => void;
   onOpenNativeApp?: (app: StoreApp) => void;
+  onUninstallNativeApp?: (app: StoreApp) => void;
 }
 
 export function UpdatesPanel({
@@ -45,6 +47,7 @@ export function UpdatesPanel({
   onOpenApp,
   onQuickDownload,
   onOpenNativeApp,
+  onUninstallNativeApp,
 }: UpdatesPanelProps) {
   const { t } = useLanguage();
 
@@ -160,13 +163,19 @@ export function UpdatesPanel({
                 }}
                 className="flex items-start gap-3.5 p-4 hover:bg-[var(--md-surface-container-high)] transition-colors cursor-pointer"
               >
-                <AppIconTile
-                  title={app.title}
-                  category={app.category}
-                  coverUrl={app.coverUrl}
-                  coverPreset={app.coverPreset}
-                  sizeClass="w-12 h-12 mt-0.5"
-                />
+                <div className="relative shrink-0 mt-0.5">
+                  <AppIconTile
+                    title={app.title}
+                    category={app.category}
+                    coverUrl={app.coverUrl}
+                    coverPreset={app.coverPreset}
+                    sizeClass="w-12 h-12"
+                  />
+                  <InstalledMiniIcon
+                    size="xs"
+                    className="pointer-events-none absolute -bottom-1 -end-1 w-4 h-4 rounded-[5px]"
+                  />
+                </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
@@ -222,13 +231,19 @@ export function UpdatesPanel({
                   onClick={() => onOpenApp(app)}
                   className="flex items-center gap-3 min-w-0 flex-1 text-start"
                 >
-                  <AppIconTile
-                    title={app.title}
-                    category={app.category}
-                    coverUrl={app.coverUrl}
-                    coverPreset={app.coverPreset}
-                    sizeClass="w-11 h-11"
-                  />
+                  <div className="relative shrink-0">
+                    <AppIconTile
+                      title={app.title}
+                      category={app.category}
+                      coverUrl={app.coverUrl}
+                      coverPreset={app.coverPreset}
+                      sizeClass="w-11 h-11"
+                    />
+                    <InstalledMiniIcon
+                      size="xs"
+                      className="pointer-events-none absolute -bottom-1 -end-1 w-4 h-4 rounded-[5px]"
+                    />
+                  </div>
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
                       {app.title}
@@ -239,13 +254,27 @@ export function UpdatesPanel({
                     </p>
                   </div>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => (onOpenNativeApp ? onOpenNativeApp(app) : onOpenApp(app))}
-                  className="shrink-0 min-h-[38px] px-4 rounded-full bg-[var(--md-tertiary-container)] text-[var(--md-on-tertiary-container)] hover:brightness-95 text-xs font-semibold transition-all"
-                >
-                  {t.open}
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => (onOpenNativeApp ? onOpenNativeApp(app) : onOpenApp(app))}
+                    className="shrink-0 min-h-[38px] px-4 rounded-full bg-emerald-600 text-white hover:bg-emerald-700 text-xs font-semibold transition-all"
+                  >
+                    {t.open}
+                  </button>
+                  {onUninstallNativeApp && (
+                    <button
+                      type="button"
+                      onClick={() => onUninstallNativeApp(app)}
+                      title={t.uninstall}
+                      aria-label={t.uninstall}
+                      className="shrink-0 min-h-[38px] px-3 rounded-full border border-rose-500/40 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1 transition-all"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">{t.uninstall}</span>
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>

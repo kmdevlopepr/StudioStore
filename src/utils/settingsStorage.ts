@@ -1,5 +1,9 @@
 import { DEFAULT_USER_SETTINGS, type ThemePreference, type UserSettings } from '../types.ts';
-import { getNativeSystemTheme, hasNativeFolderPicker } from './nativeInstalledApps.ts';
+import {
+  getNativeSystemTheme,
+  hasNativeFolderPicker,
+  setNativeSystemBarTheme,
+} from './nativeInstalledApps.ts';
 
 const SETTINGS_KEY = 'buildshelf-settings-v2';
 
@@ -108,8 +112,9 @@ export function applyThemeToDocument(theme: ThemePreference): 'light' | 'dark' {
   root.style.colorScheme = effective;
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute('content', effective === 'dark' ? '#0F1115' : '#D91E18');
+    metaTheme.setAttribute('content', effective === 'dark' ? '#161211' : '#FFF8F7');
   }
+  setNativeSystemBarTheme(effective === 'dark');
   return effective;
 }
 
