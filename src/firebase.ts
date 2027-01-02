@@ -52,16 +52,7 @@ try {
   } catch {
     firestoreDb = databaseId ? getFirestore(firebaseApp, databaseId) : getFirestore(firebaseApp);
   }
-  getRedirectResult(firebaseAuth)
-    .then((res) => {
-      if (res) {
-        const cred = GoogleAuthProvider.credentialFromResult(res);
-        if (cred?.accessToken) {
-          setDriveAccessToken(cred.accessToken);
-        }
-      }
-    })
-    .catch(() => {});
+  getRedirectResult(firebaseAuth).catch(() => {});
 } catch (err) {
   console.warn('Firebase initialization deferred:', err);
 }
@@ -90,11 +81,18 @@ let cachedDriveEmail: string | null = null;
 let cachedDriveOwnerUid: string | null = null;
 const driveTokenListeners = new Set<(connected: boolean) => void>();
 
+const REQUIRED_DRIVE_SCOPE = GOOGLE_DRIVE_SCOPES[0];
+
 interface StoredDriveSession {
   token: string;
   expiresAt: number;
   email?: string;
   ownerUid?: string;
+  scopes?: string[];
+}
+
+function hasRequiredDriveScope(scopes?: unknown): boolean {
+  return Array.isArray(scopes) && scopes.some((s) => s === REQUIRED_DRIVE_SCOPE);
 }
 
 function readStoredDriveSession(storage: Storage | undefined): StoredDriveSession | null {
@@ -107,7 +105,8 @@ function readStoredDriveSession(storage: Storage | undefined): StoredDriveSessio
       typeof parsed.token === 'string' &&
       parsed.token.length > 10 &&
       typeof parsed.expiresAt === 'number' &&
-      parsed.expiresAt > Date.now() + 60_000
+      parsed.expiresAt > Date.now() + 60_000 &&
+      hasRequiredDriveScope(parsed.scopes)
     ) {
       const currentUid = firebaseAuth?.currentUser?.uid;
       if (parsed.ownerUid && currentUid && parsed.ownerUid !== currentUid) {
@@ -119,6 +118,7 @@ function readStoredDriveSession(storage: Storage | undefined): StoredDriveSessio
         expiresAt: parsed.expiresAt,
         email: typeof parsed.email === 'string' ? parsed.email : undefined,
         ownerUid: typeof parsed.ownerUid === 'string' ? parsed.ownerUid : undefined,
+        scopes: parsed.scopes,
       };
     }
     storage.removeItem(DRIVE_SESSION_KEY);
@@ -185,9 +185,13 @@ function notifyDriveTokenListeners() {
 export function setDriveAccessToken(
   token: string | null,
   expiresInSeconds = 3500,
-  accountEmail?: string | null
+  accountEmail?: string | null,
+  scopes: readonly string[] = GOOGLE_DRIVE_SCOPES
 ): void {
   if (token) {
+    if (!hasRequiredDriveScope(scopes)) {
+      return;
+    }
     const ttlMs = Math.max(120_000, Math.min(expiresInSeconds * 1000 - 120_000, DRIVE_TOKEN_LIFETIME_MS));
     const resolvedEmail = (accountEmail || firebaseAuth?.currentUser?.email || '').trim().toLowerCase() || null;
     const ownerUid = firebaseAuth?.currentUser?.uid || '';
@@ -201,6 +205,7 @@ export function setDriveAccessToken(
         expiresAt: cachedDriveExpiresAt,
         email: resolvedEmail || undefined,
         ownerUid: ownerUid || undefined,
+        scopes: [...scopes],
       });
       try {
         sessionStorage.setItem(DRIVE_SESSION_KEY, payload);
@@ -522,13 +527,18 @@ export async function signInWithGoogle(): Promise<User> {
   }
 
   if (isCapacitorAndroidShell()) {
+    const launchAndroidWebFallback = async (emailHint?: string): Promise<User> => {
+      const fallbackProvider = new GoogleAuthProvider();
+      if (emailHint) {
+        fallbackProvider.setCustomParameters({ login_hint: emailHint });
+      }
+      const result = await signInWithPopup(firebaseAuth!, fallbackProvider);
+      return result.user;
+    };
+
     if (!hasNativeGoogleSignIn()) {
-      // Fallback to web popup directly
       try {
-        const result = await signInWithPopup(firebaseAuth, googleProvider);
-        const cred = GoogleAuthProvider.credentialFromResult(result);
-        if (cred?.accessToken) setDriveAccessToken(cred.accessToken);
-        return result.user;
+        return await launchAndroidWebFallback();
       } catch (err) {
         throw new Error(
           getReadableErrorMessage(
@@ -553,14 +563,16 @@ export async function signInWithGoogle(): Promise<User> {
       ) {
         console.warn('Native Play Services reported code 10; attempting in-app browser Google Sign-In fallback...');
         try {
-          const result = await signInWithPopup(firebaseAuth, googleProvider);
-          const cred = GoogleAuthProvider.credentialFromResult(result);
-          if (cred?.accessToken) setDriveAccessToken(cred.accessToken);
-          return result.user;
+          return await launchAndroidWebFallback(nativeRes.email);
         } catch (popupErr) {
           const pMsg = popupErr instanceof Error ? popupErr.message : String(popupErr);
           if (pMsg.includes('popup-blocked')) {
             throw new Error('Sign-in window was blocked. Please sign in with email below.');
+          }
+          if (nativeRes.code === 10) {
+            throw new Error(
+              'Android one-tap Google Sign-In needs this APK SHA-1 fingerprint added in Firebase Console. Please sign in with email below.'
+            );
           }
           throw new Error('Google Sign-In is unavailable on this app build. Please sign in with email below.');
         }
@@ -577,8 +589,6 @@ export async function signInWithGoogle(): Promise<User> {
 
   try {
     const result = await signInWithPopup(firebaseAuth, googleProvider);
-    const cred = GoogleAuthProvider.credentialFromResult(result);
-    if (cred?.accessToken) setDriveAccessToken(cred.accessToken);
     return result.user;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -634,9 +644,16 @@ export async function connectGoogleDrive(options?: {
   const emailHint = !shouldSelectAccount
     ? getSavedDriveHint() || firebaseAuth.currentUser?.email || ''
     : '';
-  provider.setCustomParameters(
-    emailHint ? { login_hint: emailHint } : { prompt: 'select_account' }
-  );
+  // Always request explicit consent and include previously granted scopes so Google
+  // actually issues the drive.file scope even if the user signed in without it earlier.
+  const customParams: Record<string, string> = {
+    prompt: shouldSelectAccount ? 'select_account consent' : 'consent',
+    include_granted_scopes: 'true',
+  };
+  if (emailHint) {
+    customParams.login_hint = emailHint;
+  }
+  provider.setCustomParameters(customParams);
 
   // Use an isolated in-memory Firebase Auth instance when connecting/switching Drive
   // so every developer can pick their OWN Google Drive account without being signed out
@@ -651,7 +668,7 @@ export async function connectGoogleDrive(options?: {
       throw new Error('Google Drive permission was not granted. Please try again and allow Drive access.');
     }
     const driveEmail = result.user?.email || emailHint || undefined;
-    setDriveAccessToken(credential.accessToken, 3500, driveEmail);
+    setDriveAccessToken(credential.accessToken, 3500, driveEmail, GOOGLE_DRIVE_SCOPES);
     return {
       user: firebaseAuth.currentUser || result.user,
       accessToken: credential.accessToken,

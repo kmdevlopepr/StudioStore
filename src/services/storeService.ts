@@ -2259,8 +2259,7 @@ export async function fetchTopStoreComments(
   if (realPublished.length === 0) return [];
 
   const appById = new Map(realPublished.map((a) => [a.id, a]));
-  const seenReviewIds = new Set<string>();
-  const collected: TopStoreComment[] = [];
+  const reviewMap = new Map<string, TopStoreComment>();
 
   // Pull local SQLite written reviews first
   try {
@@ -2269,7 +2268,7 @@ export async function fetchTopStoreComments(
       db,
       `SELECT * FROM reviews
        WHERE TRIM(comment) != ''
-       ORDER BY rating DESC, LENGTH(comment) DESC, updated_at DESC
+       ORDER BY is_pass_subscriber DESC, rating DESC, LENGTH(comment) DESC, updated_at DESC
        LIMIT 40`
     );
     for (const row of rows) {
@@ -2277,9 +2276,7 @@ export async function fetchTopStoreComments(
       const app = appById.get(appId);
       if (!app) continue;
       const revId = `${appId}:${String(row.id || '')}`;
-      if (seenReviewIds.has(revId)) continue;
-      seenReviewIds.add(revId);
-      collected.push({
+      reviewMap.set(revId, {
         app,
         review: {
           id: String(row.id || ''),
@@ -2289,6 +2286,7 @@ export async function fetchTopStoreComments(
           userPhoto: String(row.user_photo || ''),
           rating: Math.max(1, Math.min(5, Math.round(Number(row.rating || 5)))),
           comment: String(row.comment || '').trim(),
+          isPassSubscriber: Number(row.is_pass_subscriber || 0) === 1,
           createdAt: String(row.created_at || ''),
           updatedAt: String(row.updated_at || ''),
         },
@@ -2313,15 +2311,24 @@ export async function fetchTopStoreComments(
         const text = (rev.comment || '').trim();
         if (!text) continue;
         const revId = `${app.id}:${rev.id}`;
-        if (seenReviewIds.has(revId)) continue;
-        seenReviewIds.add(revId);
-        collected.push({ app, review: { ...rev, comment: text } });
+        const existing = reviewMap.get(revId);
+        reviewMap.set(revId, {
+          app,
+          review: {
+            ...rev,
+            comment: text,
+            isPassSubscriber: Boolean(rev.isPassSubscriber || existing?.review.isPassSubscriber),
+          },
+        });
       }
     }
   }
 
-  return collected
+  return Array.from(reviewMap.values())
     .sort((a, b) => {
+      const aPass = a.review.isPassSubscriber ? 1 : 0;
+      const bPass = b.review.isPassSubscriber ? 1 : 0;
+      if (bPass !== aPass) return bPass - aPass;
       if (b.review.rating !== a.review.rating) return b.review.rating - a.review.rating;
       return b.review.comment.length - a.review.comment.length;
     })
@@ -2446,7 +2453,8 @@ export async function saveAppReview(
   appId: string,
   user: StoreUser,
   rating: number,
-  comment: string
+  comment: string,
+  isPassSubscriberOverride?: boolean
 ): Promise<void> {
   const clamped = Math.max(1, Math.min(5, Math.round(rating)));
   const cleanComment = sanitizeString(comment, FIELD_LIMITS.reviewCommentMax);
@@ -2456,7 +2464,8 @@ export async function saveAppReview(
     : '';
   const now = new Date().toISOString();
   const db = await getSqliteDb();
-  const activePass = isStudioPassActive(await fetchUserStudioPassExpiry(user.uid));
+  const activePass =
+    Boolean(isPassSubscriberOverride) || isStudioPassActive(await fetchUserStudioPassExpiry(user.uid));
   const existing = queryOne<Record<string, SqlValue>>(
     db,
     'SELECT id FROM reviews WHERE app_id = ? AND user_id = ?',

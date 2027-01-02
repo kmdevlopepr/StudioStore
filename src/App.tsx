@@ -94,7 +94,9 @@ import {
   getTodayDateKey,
   hasClaimedDailyToday,
   isStudioPassActive,
+  loadPassCommentFrameEnabled,
   loadPassGoldBadgeEnabled,
+  savePassCommentFrameEnabled,
   savePassGoldBadgeEnabled,
 } from './utils/diamonds.ts';
 import {
@@ -268,6 +270,7 @@ function StudioStoreApp() {
   const [purchasingPass, setPurchasingPass] = useState(false);
   const [claimingPassGift, setClaimingPassGift] = useState(false);
   const [passGoldBadge, setPassGoldBadge] = useState<boolean>(() => loadPassGoldBadgeEnabled());
+  const [passCommentFrame, setPassCommentFrame] = useState<boolean>(() => loadPassCommentFrameEnabled());
   const [topComments, setTopComments] = useState<TopStoreComment[]>([]);
 
   const [managedDownloads, setManagedDownloads] = useState<DownloadRecord[]>(() =>
@@ -2980,9 +2983,27 @@ function StudioStoreApp() {
                   };
 
                   let renderedShortcuts = false;
+                  let renderedCommentsSlider = false;
+                  const middleCommentsNode = topComments.length > 0 ? (
+                    <div key="what-users-commented" className="px-4 sm:px-6 lg:px-8 pt-1">
+                      <TopCommentsSlider
+                        variant="store"
+                        title="What users commented on"
+                        subtitle="Featured community feedback & top reviews from Studio Store users"
+                        items={topComments.map((c) => ({ review: c.review, app: c.app }))}
+                        onOpenApp={(item) => setSelectedApp(item)}
+                        currentUserId={user?.uid}
+                        currentUserPassActive={passActive}
+                        passGoldBadge={passGoldBadge}
+                        passCommentFrame={passCommentFrame}
+                      />
+                    </div>
+                  ) : null;
+                  const commentInsertAfterIdx = Math.max(0, Math.floor((effectiveOrder.length - 1) / 2));
+
                   return (
                     <>
-                      {effectiveOrder.map((secId) => {
+                      {effectiveOrder.map((secId, secIdx) => {
                         if (secId === 'featured' && featuredSlides.length > 0) {
                           const node = (
                             <div key="featured" className="space-y-5">
@@ -3017,6 +3038,11 @@ function StudioStoreApp() {
                           );
                         }
                         if (secId === 'suggested') {
+                          const shouldRenderCommentsAfterSuggested =
+                            Boolean(middleCommentsNode) && !renderedCommentsSlider;
+                          if (shouldRenderCommentsAfterSuggested) {
+                            renderedCommentsSlider = true;
+                          }
                           const node = (
                             <div key="suggested" className="space-y-7 sm:space-y-9">
                               {!renderedShortcuts && shortcutBar}
@@ -3040,8 +3066,8 @@ function StudioStoreApp() {
                                       </div>
                                       <p className="text-xs text-white/90 mt-0.5 line-clamp-2">
                                         {passActive
-                                          ? `Active · ${passDaysLeft} day${passDaysLeft === 1 ? '' : 's'} remaining · 2× daily, +50% download rewards & monthly +${STUDIO_PASS_MONTHLY_GIFT} gift`
-                                          : `${STUDIO_PASS_DIAMOND_PRICE} Diamonds / month · Unlock ${passApps.length > 0 ? `${passApps.length} included app${passApps.length === 1 ? '' : 's'}` : 'exclusive Pass apps'}, Pass badge & monthly +${STUDIO_PASS_MONTHLY_GIFT} gift`}
+                                          ? `Active · ${passDaysLeft} day${passDaysLeft === 1 ? '' : 's'} remaining · 2× daily, +50% download rewards, priority comments & monthly +${STUDIO_PASS_MONTHLY_GIFT} gift`
+                                          : `${STUDIO_PASS_DIAMOND_PRICE} Diamonds / month · Unlock ${passApps.length > 0 ? `${passApps.length} included app${passApps.length === 1 ? '' : 's'}` : 'exclusive Pass apps'}, Pass badge, priority comments & monthly +${STUDIO_PASS_MONTHLY_GIFT} gift`}
                                       </p>
                                     </div>
                                   </div>
@@ -3077,6 +3103,7 @@ function StudioStoreApp() {
                                 installStates={installStates}
                                 onOpenNativeApp={handleOpenNativeApp}
                               />
+                              {shouldRenderCommentsAfterSuggested && middleCommentsNode}
                               {comingSoonApps.length > 0 && (
                                 <AppShelf
                                   title={t.comingSoonSectionTitle}
@@ -3105,30 +3132,29 @@ function StudioStoreApp() {
                         }
                         const s = shelfById[secId];
                         if (!s) return null;
+                        const shouldInsertCommentsAfterShelf =
+                          Boolean(middleCommentsNode) &&
+                          !renderedCommentsSlider &&
+                          secIdx >= commentInsertAfterIdx;
+                        if (shouldInsertCommentsAfterShelf) {
+                          renderedCommentsSlider = true;
+                        }
                         return (
-                          <AppShelf
-                            key={secId}
-                            title={s.title}
-                            icon={s.icon}
-                            tone={s.tone}
-                            apps={s.apps}
-                            onOpenApp={(item) => setSelectedApp(item)}
-                            onSeeAll={s.onSeeAll || (() => setBrowseTab('top-charts'))}
-                            unlockedMap={effectiveUnlockedMap}
-                          />
+                          <div key={secId} className="space-y-7 sm:space-y-9">
+                            <AppShelf
+                              title={s.title}
+                              icon={s.icon}
+                              tone={s.tone}
+                              apps={s.apps}
+                              onOpenApp={(item) => setSelectedApp(item)}
+                              onSeeAll={s.onSeeAll || (() => setBrowseTab('top-charts'))}
+                              unlockedMap={effectiveUnlockedMap}
+                            />
+                            {shouldInsertCommentsAfterShelf && middleCommentsNode}
+                          </div>
                         );
                       })}
-                      {topComments.length > 0 && (
-                        <div className="px-4 sm:px-6 lg:px-8 pt-1">
-                          <TopCommentsSlider
-                            variant="store"
-                            title="Top comments"
-                            subtitle="Highest-rated written reviews from the community"
-                            items={topComments.map((c) => ({ review: c.review, app: c.app }))}
-                            onOpenApp={(item) => setSelectedApp(item)}
-                          />
-                        </div>
-                      )}
+                      {!renderedCommentsSlider && middleCommentsNode}
                     </>
                   );
                 })()}
@@ -3297,6 +3323,8 @@ function StudioStoreApp() {
           )}
           isUnlocked={Boolean(effectiveUnlockedMap[selectedApp.id])}
           passActive={passActive}
+          passGoldBadge={passGoldBadge}
+          passCommentFrame={passCommentFrame}
           onOpenStudioPass={() => setStudioPassOpen(true)}
           onSearchTag={(tag) => {
             setSelectedApp(null);
@@ -3358,11 +3386,18 @@ function StudioStoreApp() {
         purchasing={purchasingPass}
         claimingGift={claimingPassGift}
         goldBadgeEnabled={passGoldBadge}
+        commentFrameEnabled={passCommentFrame}
+        memberName={user?.displayName || 'Studio Member'}
+        memberPhoto={user?.photoURL || ''}
         onPurchase={handlePurchaseStudioPass}
         onClaimMonthlyGift={handleClaimPassMonthlyGift}
         onToggleGoldBadge={(enabled) => {
           setPassGoldBadge(enabled);
           savePassGoldBadgeEnabled(enabled);
+        }}
+        onToggleCommentFrame={(enabled) => {
+          setPassCommentFrame(enabled);
+          savePassCommentFrameEnabled(enabled);
         }}
         onOpenApp={(app) => {
           setStudioPassOpen(false);

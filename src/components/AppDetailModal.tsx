@@ -86,6 +86,8 @@ interface AppDetailModalProps {
   hasEarnedDiamonds?: boolean;
   isUnlocked?: boolean;
   passActive?: boolean;
+  passGoldBadge?: boolean;
+  passCommentFrame?: boolean;
   onOpenStudioPass?: () => void;
   onSearchTag?: (tag: string) => void;
   onOpenApp?: (app: StoreApp) => void;
@@ -118,6 +120,8 @@ export function AppDetailModal({
   hasEarnedDiamonds = false,
   isUnlocked = false,
   passActive = false,
+  passGoldBadge = true,
+  passCommentFrame = true,
   onOpenStudioPass,
   onSearchTag,
   onOpenApp,
@@ -264,16 +268,29 @@ export function AppDetailModal({
     return { avg, total, counts };
   }, [reviews]);
 
+  const orderedReviews = useMemo(
+    () =>
+      [...reviews].sort((a, b) => {
+        const aPass = Boolean(a.isPassSubscriber || (user && a.userId === user.uid && passActive));
+        const bPass = Boolean(b.isPassSubscriber || (user && b.userId === user.uid && passActive));
+        if (aPass !== bPass) return bPass ? 1 : -1;
+        return String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+      }),
+    [reviews, user, passActive]
+  );
+
   const topAppReviews = useMemo(
     () =>
       [...reviews]
         .filter((r) => (r.comment || '').trim().length > 0)
-        .sort(
-          (a, b) =>
-            b.rating - a.rating || (b.comment || '').length - (a.comment || '').length
-        )
+        .sort((a, b) => {
+          const aPass = Boolean(a.isPassSubscriber || (user && a.userId === user.uid && passActive));
+          const bPass = Boolean(b.isPassSubscriber || (user && b.userId === user.uid && passActive));
+          if (aPass !== bPass) return bPass ? 1 : -1;
+          return b.rating - a.rating || (b.comment || '').length - (a.comment || '').length;
+        })
         .slice(0, 8),
-    [reviews]
+    [reviews, user, passActive]
   );
 
   const relatedApps = useMemo(() => {
@@ -374,7 +391,7 @@ export function AppDetailModal({
     setSavingReview(true);
     setReviewError(null);
     try {
-      await saveAppReview(app.id, user, draftRating, draftComment);
+      await saveAppReview(app.id, user, draftRating, draftComment, passActive);
       const updated = await fetchAppReviews(app.id);
       setReviews(updated);
       setReviewsLoadFailed(false);
@@ -1038,6 +1055,22 @@ export function AppDetailModal({
           </div>
         </section>
 
+        {/* What users commented on (Repositioned prominently in the middle) */}
+        {topAppReviews.length > 0 && (
+          <section className="rounded-[24px] bg-[var(--md-surface-container)] p-5">
+            <TopCommentsSlider
+              variant="app"
+              title="What users commented on"
+              subtitle="Featured feedback & reviews from Studio Store users"
+              items={topAppReviews.map((review) => ({ review }))}
+              currentUserId={user?.uid}
+              currentUserPassActive={passActive}
+              passGoldBadge={passGoldBadge}
+              passCommentFrame={passCommentFrame}
+            />
+          </section>
+        )}
+
         {/* Technical App Info */}
         <section className="rounded-[24px] bg-[var(--md-surface-container)] p-5">
           <h2 className="mb-3 text-base font-bold text-[var(--md-on-surface)]">{t.appInfo}</h2>
@@ -1264,15 +1297,6 @@ export function AppDetailModal({
             </div>
           )}
 
-          {/* Top Comments Slider */}
-          {topAppReviews.length > 0 && (
-            <TopCommentsSlider
-              variant="app"
-              title="Top comments"
-              items={topAppReviews.map((review) => ({ review }))}
-            />
-          )}
-
           {/* Review List */}
           {loadingReviews ? (
             <p className="text-xs text-[var(--md-on-surface-variant)]">Loading reviews…</p>
@@ -1287,37 +1311,67 @@ export function AppDetailModal({
                 {t.retry}
               </button>
             </div>
-          ) : reviews.length === 0 ? (
+          ) : orderedReviews.length === 0 ? (
             <p className="text-sm text-[var(--md-on-surface-variant)]">{t.noReviewsYet}</p>
           ) : (
-            <div className="divide-y divide-[var(--md-outline-variant)]/25">
-              {reviews.map((rev) => {
+            <div className="space-y-3">
+              {orderedReviews.map((rev) => {
                 const isMine = Boolean(user && rev.userId === user.uid);
+                const isPassMember = Boolean(rev.isPassSubscriber || (isMine && passActive));
+                const showGoldRing = isPassMember && (!isMine || passGoldBadge);
+                const showGoldFrame = isPassMember && (!isMine || passCommentFrame);
                 const showPhoto = Boolean(rev.userPhoto) && !failedAvatars[rev.id];
                 return (
-                  <div key={rev.id} className="py-3.5 first:pt-0 last:pb-0">
+                  <div
+                    key={rev.id}
+                    className={`rounded-2xl p-3.5 transition-colors ${
+                      showGoldFrame
+                        ? 'bg-gradient-to-br from-amber-500/10 via-[var(--md-surface)] to-orange-500/10 border border-amber-500/40'
+                        : 'bg-[var(--md-surface)]/70 border border-[var(--md-outline-variant)]/20'
+                    }`}
+                  >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        {showPhoto ? (
-                          <img
-                            src={rev.userPhoto}
-                            alt={rev.userName}
-                            referrerPolicy="no-referrer"
-                            onError={() =>
-                              setFailedAvatars((prev) => ({ ...prev, [rev.id]: true }))
-                            }
-                            className="h-8 w-8 rounded-full object-cover shrink-0"
-                          />
-                        ) : (
-                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#D91E18]/15 text-xs font-bold text-[#B81D18] dark:text-[#FF8A80]">
-                            {rev.userName.charAt(0).toUpperCase()}
-                          </div>
-                        )}
+                        <div className="relative shrink-0">
+                          {showPhoto ? (
+                            <img
+                              src={rev.userPhoto}
+                              alt={rev.userName}
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setFailedAvatars((prev) => ({ ...prev, [rev.id]: true }))
+                              }
+                              className={`h-8 w-8 rounded-full object-cover ${
+                                showGoldRing
+                                  ? 'ring-2 ring-amber-400 ring-offset-1 ring-offset-[var(--md-surface)]'
+                                  : ''
+                              }`}
+                            />
+                          ) : (
+                            <div
+                              className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold ${
+                                showGoldRing
+                                  ? 'bg-gradient-to-br from-amber-400 to-orange-500 text-slate-950 ring-2 ring-amber-300/70'
+                                  : 'bg-[#D91E18]/15 text-[#B81D18] dark:text-[#FF8A80]'
+                              }`}
+                            >
+                              {rev.userName.charAt(0).toUpperCase()}
+                            </div>
+                          )}
+                          {showGoldRing && (
+                            <span
+                              title="Studio Store Pass Member"
+                              className="absolute -bottom-0.5 -end-0.5 w-3.5 h-3.5 rounded-full bg-amber-400 text-slate-950 ring-1 ring-[var(--md-surface)] flex items-center justify-center"
+                            >
+                              <Crown className="w-2.5 h-2.5" strokeWidth={2.8} />
+                            </span>
+                          )}
+                        </div>
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span className="text-sm font-semibold text-[var(--md-on-surface)] truncate">
                             {rev.userName}
                           </span>
-                          {rev.isPassSubscriber && (
+                          {isPassMember && (
                             <PassMemberBadge label="Pass" className="shrink-0" />
                           )}
                         </div>

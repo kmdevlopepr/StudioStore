@@ -260,8 +260,24 @@ class MainActivity : BridgeActivity() {
                 .requestEmail()
                 .build()
             val client = GoogleSignIn.getClient(this, gso)
-            // Clear cached account so the user can always pick an account cleanly
-            client.signOut().addOnCompleteListener {
+            // Try silent sign-in with the device's already-authorized Google account first so
+            // users are never forced to re-enter their email and password after picking an account.
+            client.silentSignIn().addOnCompleteListener { silentTask ->
+                if (silentTask.isSuccessful) {
+                    val account = silentTask.result
+                    val idToken = account?.idToken
+                    if (!idToken.isNullOrBlank()) {
+                        storeBridge?.dispatchGoogleAuthResult(
+                            idToken = idToken,
+                            email = account.email,
+                            displayName = account.displayName,
+                            photoUrl = account.photoUrl?.toString(),
+                            error = null
+                        )
+                        return@addOnCompleteListener
+                    }
+                }
+                // Otherwise launch Play Services native account picker using accounts on the phone
                 googleSignInLauncher.launch(client.signInIntent)
             }
         } catch (t: Throwable) {
@@ -429,6 +445,7 @@ class MainActivity : BridgeActivity() {
                 val popupWebView = WebView(this@MainActivity).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.databaseEnabled = true
                     settings.allowContentAccess = true
                     settings.userAgentString = sanitizedUa
                     settings.setSupportMultipleWindows(true)
@@ -438,11 +455,16 @@ class MainActivity : BridgeActivity() {
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 }
-                CookieManager.getInstance().setAcceptThirdPartyCookies(popupWebView, true)
+                val cookieMgr = CookieManager.getInstance()
+                cookieMgr.setAcceptCookie(true)
+                cookieMgr.setAcceptThirdPartyCookies(popupWebView, true)
 
                 val popupDialog = Dialog(this@MainActivity, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen).apply {
                     setContentView(popupWebView)
                     setOnDismissListener {
+                        try {
+                            cookieMgr.flush()
+                        } catch (_: Throwable) {}
                         if (activePopupDialog === this) {
                             activePopupDialog = null
                         }
@@ -456,6 +478,7 @@ class MainActivity : BridgeActivity() {
                 popupWebView.webChromeClient = object : WebChromeClient() {
                     override fun onCloseWindow(window: WebView?) {
                         try {
+                            cookieMgr.flush()
                             popupDialog.dismiss()
                         } catch (_: Throwable) {}
                     }
@@ -464,6 +487,13 @@ class MainActivity : BridgeActivity() {
                 popupWebView.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                         return false
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        try {
+                            cookieMgr.flush()
+                        } catch (_: Throwable) {}
                     }
                 }
 

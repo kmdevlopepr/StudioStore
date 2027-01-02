@@ -12,6 +12,7 @@ import {
 const GUEST_DIAMONDS_KEY = 'buildshelf-diamonds-guest-v1';
 const GUEST_STUDIO_PASS_KEY = 'buildshelf-studio-pass-guest-v1';
 const PASS_GOLD_BADGE_KEY = 'buildshelf-pass-gold-badge-v1';
+const PASS_COMMENT_FRAME_KEY = 'buildshelf-pass-comment-frame-v1';
 
 export interface GuestDiamondState {
   diamonds: number;
@@ -320,6 +321,23 @@ export function loadPassGoldBadgeEnabled(): boolean {
 export function savePassGoldBadgeEnabled(enabled: boolean): void {
   try {
     localStorage.setItem(PASS_GOLD_BADGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadPassCommentFrameEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(PASS_COMMENT_FRAME_KEY);
+    return raw === null ? true : raw === '1';
+  } catch {
+    return true;
+  }
+}
+
+export function savePassCommentFrameEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(PASS_COMMENT_FRAME_KEY, enabled ? '1' : '0');
   } catch {
     // Ignore storage errors
   }

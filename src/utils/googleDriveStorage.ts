@@ -172,6 +172,45 @@ async function ensureDriveAccessToken(interactive = true): Promise<string> {
   return res.accessToken;
 }
 
+class DriveScopeError extends Error {
+  constructor(message = 'Google Drive permission is missing upload scope. Reconnect Google Drive and approve Drive access.') {
+    super(message);
+    this.name = 'DriveScopeError';
+  }
+}
+
+function isInsufficientScopeError(status: number, message: string): boolean {
+  if (status !== 403) return false;
+  return /insufficient authentication scopes|ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficientPermissions|insufficient_scope/i.test(
+    message
+  );
+}
+
+function isDriveAuthRetryableError(err: unknown): boolean {
+  if (err instanceof DriveScopeError) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /insufficient authentication scopes|ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficientPermissions|session expired/i.test(
+    msg
+  );
+}
+
+async function runWithDriveAuthRetry<T>(
+  interactive: boolean,
+  op: (token: string) => Promise<T>
+): Promise<T> {
+  const token = await ensureDriveAccessToken(interactive);
+  try {
+    return await op(token);
+  } catch (err) {
+    if (!interactive || !isDriveAuthRetryableError(err)) {
+      throw err;
+    }
+    clearDriveAccessToken();
+    const reconnected = await connectGoogleDrive({ forcePrompt: true, chooseAccount: false });
+    return op(reconnected.accessToken);
+  }
+}
+
 async function driveFetchJson<T>(url: string, token: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -188,7 +227,14 @@ async function driveFetchJson<T>(url: string, token: string, init?: RequestInit)
     error?: { message?: string };
   };
   if (!res.ok) {
-    throw new Error(body?.error?.message || `Google Drive request failed (HTTP ${res.status}).`);
+    const errMsg = body?.error?.message || `Google Drive request failed (HTTP ${res.status}).`;
+    if (isInsufficientScopeError(res.status, errMsg)) {
+      clearDriveAccessToken();
+      throw new DriveScopeError(
+        'Google Drive permission needs to be refreshed. Click "Connect Google Drive" and allow file access to upload APKs.'
+      );
+    }
+    throw new Error(errMsg);
   }
   return body;
 }
@@ -373,9 +419,15 @@ async function initiateResumableDriveUpload(
   }
   if (!res.ok) {
     const errBody = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
-    throw new Error(
-      errBody?.error?.message || `Could not start Google Drive upload (HTTP ${res.status}).`
-    );
+    const errMsg =
+      errBody?.error?.message || `Could not start Google Drive upload (HTTP ${res.status}).`;
+    if (isInsufficientScopeError(res.status, errMsg)) {
+      clearDriveAccessToken();
+      throw new DriveScopeError(
+        'Google Drive permission needs to be refreshed. Click "Connect Google Drive" and allow file access to upload APKs.'
+      );
+    }
+    throw new Error(errMsg);
   }
   const uploadUri = res.headers.get('Location');
   if (!uploadUri) {
@@ -504,15 +556,19 @@ export async function uploadApkToGoogleDrive(
     );
   }
 
-  const token = await ensureDriveAccessToken(options?.interactiveAuth ?? true);
-  options?.onProgress?.(2);
-  const folderId = await ensureStudioStoreDriveFolder(token);
-  const uploadUri = await initiateResumableDriveUpload(
-    token,
-    file,
-    folderId,
-    options?.appId?.trim() || undefined
-  );
+  const interactiveAuth = options?.interactiveAuth ?? true;
+  const performUpload = async (token: string) => {
+    options?.onProgress?.(2);
+    const folderId = await ensureStudioStoreDriveFolder(token);
+    const uploadUri = await initiateResumableDriveUpload(
+      token,
+      file,
+      folderId,
+      options?.appId?.trim() || undefined
+    );
+    return { token, folderId, uploadUri };
+  };
+  const { token, folderId, uploadUri } = await runWithDriveAuthRetry(interactiveAuth, performUpload);
 
   let uploadedId = '';
   let uploadedName = file.name;
@@ -572,6 +628,12 @@ export async function uploadApkToGoogleDrive(
     } catch {
       // Keep default status message
     }
+    if (isInsufficientScopeError(res.status, message)) {
+      clearDriveAccessToken();
+      throw new DriveScopeError(
+        'Google Drive permission needs to be refreshed. Click "Connect Google Drive" and allow file access to upload APKs.'
+      );
+    }
     throw new Error(message);
   }
 
@@ -612,6 +674,13 @@ export async function deleteDriveApkFile(fileId: string): Promise<void> {
   }
   if (!res.ok && res.status !== 404) {
     const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
-    throw new Error(body?.error?.message || `Could not delete file from Google Drive (HTTP ${res.status}).`);
+    const errMsg = body?.error?.message || `Could not delete file from Google Drive (HTTP ${res.status}).`;
+    if (isInsufficientScopeError(res.status, errMsg)) {
+      clearDriveAccessToken();
+      throw new DriveScopeError(
+        'Google Drive permission needs to be refreshed. Click "Connect Google Drive" and allow file access.'
+      );
+    }
+    throw new Error(errMsg);
   }
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Clock, Crown, Gem, Gift, Lock, Sparkles, X } from 'lucide-react';
+import { CheckCircle2, Clock, Crown, Gem, Gift, Lock, MessageSquareQuote, ShieldCheck, Sparkles, X, Zap } from 'lucide-react';
 import {
   DIAMONDS_DAILY_BONUS,
   STUDIO_PASS_DAILY_BONUS,
@@ -34,9 +34,13 @@ interface StudioPassModalProps {
   purchasing: boolean;
   claimingGift: boolean;
   goldBadgeEnabled: boolean;
+  commentFrameEnabled?: boolean;
+  memberName?: string;
+  memberPhoto?: string;
   onPurchase: () => Promise<void>;
   onClaimMonthlyGift: () => Promise<void>;
   onToggleGoldBadge: (enabled: boolean) => void;
+  onToggleCommentFrame?: (enabled: boolean) => void;
   onOpenApp: (app: StoreApp) => void;
   isSignedIn: boolean;
   onRequireAuth: () => void;
@@ -52,9 +56,13 @@ export function StudioPassModal({
   purchasing,
   claimingGift,
   goldBadgeEnabled,
+  commentFrameEnabled = true,
+  memberName = 'Studio Member',
+  memberPhoto = '',
   onPurchase,
   onClaimMonthlyGift,
   onToggleGoldBadge,
+  onToggleCommentFrame,
   onOpenApp,
   isSignedIn,
   onRequireAuth,
@@ -330,6 +338,119 @@ export function StudioPassModal({
                   </p>
                 </div>
               </div>
+
+              {/* Priority Featured Comments & Golden Frame */}
+              <div className="rounded-2xl bg-gradient-to-br from-amber-500/10 via-[var(--md-surface-container)] to-orange-500/10 border border-amber-500/35 p-4 flex flex-col justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <span className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                    <MessageSquareQuote className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[var(--md-on-surface)]">
+                      Priority Featured Comments
+                    </p>
+                    <p className="text-xs text-[var(--md-on-surface-variant)] mt-0.5">
+                      Your reviews are pinned first in the community slider with a Pass crown icon &amp; golden frame.
+                    </p>
+                  </div>
+                </div>
+                {onToggleCommentFrame && (
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-xs font-semibold text-[var(--md-on-surface)]">
+                      Golden Comment Frame
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      disabled={!active}
+                      aria-checked={active && commentFrameEnabled}
+                      aria-label="Toggle Golden Comment Frame"
+                      onClick={() => onToggleCommentFrame(!commentFrameEnabled)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                        active && commentFrameEnabled
+                          ? 'bg-gradient-to-r from-amber-400 to-orange-500'
+                          : 'bg-slate-300 dark:bg-zinc-700'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                          active && commentFrameEnabled ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* VIP Direct Downloads & Early Access */}
+              <div className="rounded-2xl bg-[var(--md-surface-container)] border border-[var(--md-outline-variant)]/35 p-4 flex items-start gap-3">
+                <span className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                  <Zap className="w-5 h-5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-[var(--md-on-surface)]">
+                    Priority Direct Downloads
+                  </p>
+                  <p className="text-xs text-[var(--md-on-surface-variant)] mt-0.5">
+                    Unlock Pass apps &amp; exclusive releases with zero extra Diamond cost and direct APK streaming.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Live Pass Comment Preview */}
+            <div className={`rounded-2xl p-4 space-y-2 transition-colors ${
+              commentFrameEnabled
+                ? 'bg-gradient-to-br from-amber-500/10 via-[var(--md-surface-container)] to-orange-500/10 border border-amber-500/45'
+                : 'bg-[var(--md-surface-container)] border border-[var(--md-outline-variant)]/35'
+            }`}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="relative shrink-0">
+                    {memberPhoto ? (
+                      <img
+                        src={memberPhoto}
+                        alt={memberName}
+                        referrerPolicy="no-referrer"
+                        className={`w-8 h-8 rounded-full object-cover ${
+                          goldBadgeEnabled ? 'ring-2 ring-amber-400 ring-offset-1 ring-offset-[var(--md-surface-container)]' : ''
+                        }`}
+                      />
+                    ) : (
+                      <span className={`w-8 h-8 rounded-full text-xs font-bold flex items-center justify-center ${
+                        goldBadgeEnabled
+                          ? 'bg-gradient-to-br from-amber-400 to-orange-500 text-slate-950 ring-2 ring-amber-300/70'
+                          : 'bg-[#D91E18]/15 text-[#D91E18] dark:text-[#FF8A85]'
+                      }`}>
+                        {(memberName || 'M').trim().charAt(0).toUpperCase()}
+                      </span>
+                    )}
+                    {goldBadgeEnabled && (
+                      <span className="absolute -bottom-0.5 -end-0.5 w-3.5 h-3.5 rounded-full bg-amber-400 text-slate-950 ring-1 ring-[var(--md-surface-container)] flex items-center justify-center">
+                        <Crown className="w-2.5 h-2.5" strokeWidth={2.8} />
+                      </span>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-bold text-[var(--md-on-surface)] truncate">
+                        {memberName}
+                      </span>
+                      <PassMemberBadge label="Pass" className="shrink-0" />
+                    </div>
+                    <p className="text-[10.5px] text-[var(--md-on-surface-variant)]">
+                      Preview on app comments &amp; slider
+                    </p>
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300 shrink-0">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  VIP Spot
+                </span>
+              </div>
+              <p className="text-xs text-[var(--md-on-surface)]/85">
+                &ldquo;Your reviews stand out with your Pass crown icon and appear first in the community comments slider!&rdquo;
+              </p>
             </div>
           </div>
 
