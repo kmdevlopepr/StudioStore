@@ -74,7 +74,6 @@ export const googleOAuthClientId =
 export const GOOGLE_DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.file'] as const;
 
 export const googleProvider = new GoogleAuthProvider();
-GOOGLE_DRIVE_SCOPES.forEach((scope) => googleProvider.addScope(scope));
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const googleDriveProvider = new GoogleAuthProvider();

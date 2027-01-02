@@ -527,7 +527,7 @@ export function AppDetailModal({
         <section className="relative -mx-4 -mt-6 overflow-hidden sm:mx-0 sm:mt-0 sm:rounded-[28px] shadow-xl ring-1 ring-black/10 dark:ring-white/10">
           <RawYouTubeBackground
             videoId={promoVideoId}
-            fallbackImageUrl={heroSlides[0]?.url || null}
+            fallbackImageUrl={heroSlides[0]?.url || app.featuredBgUrl || null}
             fallbackBlurImageUrl={app.coverUrl || null}
             gradientClass={
               app.featuredGradient ||
@@ -538,6 +538,7 @@ export function AppDetailModal({
                 : 'from-[#9E1410] via-[#B81D18] to-[#3F0B09]')
             }
             alt={app.title}
+            autoplayWithSound={true}
           />
           <div
             aria-hidden="true"

@@ -84,6 +84,60 @@ class MainActivity : BridgeActivity() {
         }
     }
 
+    private fun materializePickerUri(uri: Uri): Uri {
+        if (uri.scheme?.lowercase() != "content") return uri
+        return try {
+            val mime = contentResolver.getType(uri).orEmpty().lowercase()
+            val ext = when {
+                mime.contains("png") -> ".png"
+                mime.contains("webp") -> ".webp"
+                mime.contains("gif") -> ".gif"
+                mime.contains("heic") -> ".heic"
+                mime.contains("heif") -> ".heif"
+                mime.contains("avif") -> ".avif"
+                mime.contains("bmp") -> ".bmp"
+                mime.contains("jpeg") || mime.contains("jpg") -> ".jpg"
+                mime.contains("android.package-archive") -> ".apk"
+                mime.contains("zip") -> ".zip"
+                else -> ""
+            }
+            val dir = java.io.File(cacheDir, "picker_uploads")
+            if (!dir.exists()) dir.mkdirs()
+            val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
+            dir.listFiles()?.forEach { f ->
+                if (f.lastModified() < cutoff) {
+                    try { f.delete() } catch (_: Throwable) {}
+                }
+            }
+            val target = java.io.File(dir, "pick_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}$ext")
+            val copied = contentResolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        output.write(buf, 0, read)
+                        total += read
+                    }
+                    total
+                }
+            } ?: 0L
+            if (copied > 0L && target.exists()) {
+                androidx.core.content.FileProvider.getUriForFile(
+                    this,
+                    "${packageName}.fileprovider",
+                    target
+                )
+            } else {
+                try { target.delete() } catch (_: Throwable) {}
+                uri
+            }
+        } catch (_: Throwable) {
+            uri
+        }
+    }
+
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -97,12 +151,28 @@ class MainActivity : BridgeActivity() {
         try {
             val data = result.data
             val clipData = data?.clipData
-            val uris = if (clipData != null && clipData.itemCount > 0) {
+            val rawUris = if (clipData != null && clipData.itemCount > 0) {
                 Array(clipData.itemCount) { i -> clipData.getItemAt(i).uri }
             } else {
                 WebChromeClient.FileChooserParams.parseResult(result.resultCode, data)
             }
-            callback.onReceiveValue(uris)
+            if (rawUris.isNullOrEmpty()) {
+                callback.onReceiveValue(null)
+                return@registerForActivityResult
+            }
+            // Copy content:// URIs (e.g., Google Photos cloud picker) into local FileProvider
+            // cache off the main thread so WebView gets a reliable, seekable file handle.
+            val urisCopy = rawUris.copyOf()
+            Thread {
+                val safeUris = Array(urisCopy.size) { i -> materializePickerUri(urisCopy[i]) }
+                runOnUiThread {
+                    try {
+                        callback.onReceiveValue(safeUris)
+                    } catch (_: Throwable) {
+                        callback.onReceiveValue(null)
+                    }
+                }
+            }.start()
         } catch (_: Throwable) {
             callback.onReceiveValue(null)
         }
@@ -438,6 +508,7 @@ class MainActivity : BridgeActivity() {
                 val contentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = resolvedMime
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
                 }
 
@@ -454,6 +525,7 @@ class MainActivity : BridgeActivity() {
                         val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
                             addCategory(Intent.CATEGORY_OPENABLE)
                             type = "*/*"
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
                         }
                         fileChooserLauncher.launch(Intent.createChooser(fallbackIntent, "Select file"))

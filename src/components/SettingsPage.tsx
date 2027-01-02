@@ -506,6 +506,24 @@ export function SettingsPage({
               Clear
             </button>
           </div>
+          <div className="flex flex-wrap items-center gap-4 pt-3 text-xs font-semibold">
+            <a
+              href="./privacy.html"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#B81D18] hover:underline dark:text-[#FF8A80]"
+            >
+              Privacy Policy
+            </a>
+            <a
+              href="./terms.html"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#B81D18] hover:underline dark:text-[#FF8A80]"
+            >
+              Terms of Service
+            </a>
+          </div>
         </div>
       </section>
 

@@ -1,6 +1,9 @@
 import type { DownloadRecord, StoreApp } from '../types.ts';
 import { buildReleaseManifestText, isSafeDownloadUrl } from './sqlExport.ts';
-import { extractGoogleDriveFileId } from './googleDriveStorage.ts';
+import {
+  extractGoogleDriveFileId,
+  extractGoogleDriveResourceKey,
+} from './googleDriveStorage.ts';
 import {
   downloadNativeFile,
   hasNativeFolderPicker,
@@ -201,11 +204,13 @@ function parseTotalFromContentRange(header: string | null): number {
 async function resolveDirectDriveInfo(
   fileId: string,
   fileName: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  resourceKey?: string | null
 ): Promise<{ directUrl: string; sizeBytes: number }> {
-  const statelessDirect = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
+  const rkParam = resourceKey ? `&resourcekey=${encodeURIComponent(resourceKey)}` : '';
+  const statelessDirect = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t${rkParam}`;
   const resolveUrl = resolveHostedApiUrl(
-    `/api/drive/resolve/${encodeURIComponent(fileId)}?filename=${encodeURIComponent(fileName)}`
+    `/api/drive/resolve/${encodeURIComponent(fileId)}?filename=${encodeURIComponent(fileName)}${rkParam}`
   );
   const res = await fetch(resolveUrl, { signal });
   if (res.ok) {
@@ -302,8 +307,13 @@ export function normalizeApkDownloadUrl(rawUrl: string, fileName?: string): stri
   const driveFileId = extractGoogleDriveFileId(trimmed);
   if (driveFileId) {
     const cleanFileName = (fileName || '').trim().replace(/[\r\n"\\/:*?<>|\x00-\x1f]/g, '_');
+    const resourceKey = extractGoogleDriveResourceKey(trimmed);
+    const params = new URLSearchParams();
+    if (cleanFileName) params.set('filename', cleanFileName);
+    if (resourceKey) params.set('resourcekey', resourceKey);
+    const query = params.toString();
     const base = `/api/drive/download/${encodeURIComponent(driveFileId)}`;
-    return cleanFileName ? `${base}?filename=${encodeURIComponent(cleanFileName)}` : base;
+    return query ? `${base}?${query}` : base;
   }
   if (/^https:\/\/(?:www\.)?dropbox\.com\//i.test(trimmed)) {
     try {
@@ -425,6 +435,8 @@ export async function runManagedTransfer(options: {
 
   const isSameOriginProxy = record.downloadUrl.startsWith('/api/drive/download/');
   const driveFileId = extractGoogleDriveFileId(record.downloadUrl);
+  const driveResourceKey = extractGoogleDriveResourceKey(record.downloadUrl);
+  const driveRkParam = driveResourceKey ? `&resourcekey=${encodeURIComponent(driveResourceKey)}` : '';
 
   // Inside the native Android APK shell, stream HTTPS APKs directly into Android's
   // PackageInstaller.Session (Play-Store-style direct install/update), falling back
@@ -433,7 +445,12 @@ export async function runManagedTransfer(options: {
     let nativeTargetUrl = resolveHostedApiUrl(record.downloadUrl);
     if (isSameOriginProxy && driveFileId) {
       try {
-        const resolved = await resolveDirectDriveInfo(driveFileId, record.fileName, signal);
+        const resolved = await resolveDirectDriveInfo(
+          driveFileId,
+          record.fileName,
+          signal,
+          driveResourceKey
+        );
         nativeTargetUrl = resolved.directUrl;
       } catch (err) {
         if ((err as DOMException)?.name === 'AbortError') throw err;
@@ -442,7 +459,7 @@ export async function runManagedTransfer(options: {
           throw err;
         }
         // Fallback to direct Drive download URL which Android's native bridge resolves with confirm-form & cookie support.
-        nativeTargetUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveFileId)}&export=download&confirm=t`;
+        nativeTargetUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveFileId)}&export=download&confirm=t${driveRkParam}`;
       }
     }
 
@@ -488,7 +505,12 @@ export async function runManagedTransfer(options: {
   // For huge files (>350 MB) hosted via Google Drive, resolve the direct CDN stream
   // and hand off directly to the browser's disk download without buffering gigabytes in RAM.
   if (isSameOriginProxy && driveFileId && record.totalBytes > LARGE_STREAM_TO_DISK_BYTES) {
-    const resolved = await resolveDirectDriveInfo(driveFileId, record.fileName, signal);
+    const resolved = await resolveDirectDriveInfo(
+      driveFileId,
+      record.fileName,
+      signal,
+      driveResourceKey
+    );
     const a = document.createElement('a');
     a.href = resolved.directUrl;
     a.download = record.fileName;
@@ -550,7 +572,11 @@ export async function runManagedTransfer(options: {
               throw new Error(errBody.error);
             }
           }
-          const httpErr = new Error(`Server returned HTTP ${response.status}.`) as Error & {
+          const httpErr = new Error(
+            response.status === 404
+              ? 'APK file not found (HTTP 404). Verify the download link or re-upload the APK in Admin Studio.'
+              : `Server returned HTTP ${response.status}.`
+          ) as Error & {
             status?: number;
           };
           httpErr.status = response.status;
@@ -624,12 +650,18 @@ export async function runManagedTransfer(options: {
       const status = (err as { status?: number })?.status;
       if (driveFileId && (status === 404 || status === 500 || status === 502 || err instanceof TypeError)) {
         try {
-          const resolved = await resolveDirectDriveInfo(driveFileId, record.fileName, signal);
+          const resolved = await resolveDirectDriveInfo(
+            driveFileId,
+            record.fileName,
+            signal,
+            driveResourceKey
+          );
           return await downloadChunkedFromUrl(resolved.directUrl, true);
         } catch (fallbackErr) {
           if ((fallbackErr as DOMException)?.name === 'AbortError') throw fallbackErr;
-          if (fallbackErr instanceof TypeError) {
-            const directUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveFileId)}&export=download&confirm=t`;
+          const fallbackStatus = (fallbackErr as { status?: number })?.status;
+          if (fallbackStatus === 404 || fallbackErr instanceof TypeError) {
+            const directUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveFileId)}&export=download&confirm=t${driveRkParam}`;
             const a = document.createElement('a');
             a.href = directUrl;
             a.download = record.fileName;
@@ -663,6 +695,11 @@ export async function runManagedTransfer(options: {
         if (errBody.error) {
           throw new Error(errBody.error);
         }
+      }
+      if (response.status === 404) {
+        throw new Error(
+          'APK file not found (HTTP 404). Verify the download link or re-upload the APK in Admin Studio.'
+        );
       }
       throw new Error(`Server returned HTTP ${response.status}.`);
     }

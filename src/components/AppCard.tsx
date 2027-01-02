@@ -27,6 +27,8 @@ import {
   type M3Tone,
 } from './StoreIcons.tsx';
 import { resolveImageUrl } from '../utils/imageUrl.ts';
+import { extractYouTubeVideoId } from '../utils/youtube.ts';
+import { RawYouTubeBackground } from './RawYouTubeBackground.tsx';
 import { useLanguage } from '../i18n.tsx';
 import { PlayDownloadButton, type PlayInstallState } from './PlayInstallProgress.tsx';
 
@@ -145,13 +147,18 @@ export function AppCarouselBanner({
     if (index >= slides.length) setIndex(0);
   }, [index, slides.length]);
 
+  const activeSlideVideoId = slides[index]
+    ? extractYouTubeVideoId(slides[index].promoVideoUrl)
+    : null;
+
   useEffect(() => {
     if (slides.length <= 1 || isDragging || isPaused) return;
+    const delayMs = activeSlideVideoId ? 12000 : 6500;
     const timer = window.setInterval(() => {
       setIndex((prev) => (prev + 1) % slides.length);
-    }, 6500);
+    }, delayMs);
     return () => window.clearInterval(timer);
-  }, [slides.length, isDragging, isPaused]);
+  }, [slides.length, isDragging, isPaused, activeSlideVideoId]);
 
   if (slides.length === 0) return null;
 
@@ -274,7 +281,7 @@ export function AppCarouselBanner({
           }}
           className="flex will-change-transform"
         >
-          {slides.map((app) => {
+          {slides.map((app, slideIdx) => {
             const isInstalled = Boolean(installedMap?.[getAppPackageName(app)]);
             const hasUpdate = Boolean(updatesMap?.[app.id]);
             const price = Math.max(0, Math.floor(app.diamondPrice || 0));
@@ -282,7 +289,10 @@ export function AppCarouselBanner({
             const needsUnlock = price > 0 && !unlockedMap?.[app.id] && !isInstalled;
             const gradientClass =
               app.featuredGradient || defaultGradientForCategory(app.category);
-            const showBgImage = Boolean(app.featuredBgUrl) && !failedBgIds[app.id];
+            const fallbackBg = app.featuredBgUrl || app.screenshots?.[0] || null;
+            const showBgImage = Boolean(fallbackBg) && !failedBgIds[app.id];
+            const slideVideoId = extractYouTubeVideoId(app.promoVideoUrl);
+            const isActiveSlide = slideIdx === index;
             return (
               <div
                 key={app.id}
@@ -304,18 +314,29 @@ export function AppCarouselBanner({
                 }}
                 className={`relative w-full shrink-0 overflow-hidden bg-gradient-to-br ${gradientClass} text-white h-[212px] sm:h-[246px] lg:h-[272px] flex items-end`}
               >
-                {showBgImage && (
-                  <img
-                    src={resolveImageUrl(app.featuredBgUrl || '')}
-                    alt=""
-                    aria-hidden="true"
-                    draggable={false}
-                    referrerPolicy="no-referrer"
-                    onError={() =>
-                      setFailedBgIds((prev) => (prev[app.id] ? prev : { ...prev, [app.id]: true }))
-                    }
-                    className="pointer-events-none absolute inset-0 w-full h-full object-cover object-center"
+                {isActiveSlide && slideVideoId ? (
+                  <RawYouTubeBackground
+                    videoId={slideVideoId}
+                    fallbackImageUrl={fallbackBg}
+                    fallbackBlurImageUrl={app.coverUrl || null}
+                    gradientClass={gradientClass}
+                    alt={app.title}
+                    autoplayWithSound={false}
                   />
+                ) : (
+                  showBgImage && (
+                    <img
+                      src={resolveImageUrl(fallbackBg!)}
+                      alt=""
+                      aria-hidden="true"
+                      draggable={false}
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedBgIds((prev) => (prev[app.id] ? prev : { ...prev, [app.id]: true }))
+                      }
+                      className="pointer-events-none absolute inset-0 w-full h-full object-cover object-center"
+                    />
+                  )
                 )}
                 {/* Smooth multi-stop scrim so artwork breathes while text stays effortlessly legible */}
                 <div
@@ -998,20 +1019,33 @@ export function FeaturedBannerPreview({ app }: { app: StoreApp }) {
       ? 'from-[#7C2D12] via-[#B45309] to-[#451A03]'
       : 'from-[#9E1410] via-[#B81D18] to-[#3F0B09]';
   const gradientClass = app.featuredGradient || fallbackGradient;
-  const showBg = Boolean(app.featuredBgUrl) && !imgFailed;
+  const fallbackBg = app.featuredBgUrl || app.screenshots?.[0] || null;
+  const previewVideoId = extractYouTubeVideoId(app.promoVideoUrl);
+  const showBg = Boolean(fallbackBg) && !imgFailed;
 
   return (
     <div
       className={`relative w-full h-[180px] sm:h-[200px] rounded-[24px] overflow-hidden bg-gradient-to-br ${gradientClass} text-white flex items-end shadow-sm`}
     >
-      {showBg && (
-        <img
-          src={resolveImageUrl(app.featuredBgUrl || '')}
-          alt="Featured banner preview"
-          referrerPolicy="no-referrer"
-          onError={() => setImgFailed(true)}
-          className="absolute inset-0 w-full h-full object-cover object-center"
+      {previewVideoId ? (
+        <RawYouTubeBackground
+          videoId={previewVideoId}
+          fallbackImageUrl={fallbackBg}
+          fallbackBlurImageUrl={app.coverUrl || null}
+          gradientClass={gradientClass}
+          alt={app.title || 'Featured banner preview'}
+          autoplayWithSound={false}
         />
+      ) : (
+        showBg && (
+          <img
+            src={resolveImageUrl(fallbackBg!)}
+            alt="Featured banner preview"
+            referrerPolicy="no-referrer"
+            onError={() => setImgFailed(true)}
+            className="absolute inset-0 w-full h-full object-cover object-center"
+          />
+        )
       )}
       <div
         aria-hidden="true"

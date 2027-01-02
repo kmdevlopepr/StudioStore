@@ -1,4 +1,4 @@
-const CACHE_NAME = 'studiostore-shell-v10';
+const CACHE_NAME = 'studiostore-shell-v11';
 const SHELL_KEY = './index.html';
 const SHELL_ASSETS = [
   SHELL_KEY,
@@ -148,8 +148,12 @@ self.addEventListener('fetch', (event) => {
       fetch(req, { cache: 'no-store' })
         .then(async (res) => {
           if (isCacheableResponse(res, 'html')) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(SHELL_KEY, copy)).catch(() => undefined);
+            const isStandaloneDoc =
+              url.pathname.endsWith('/privacy.html') || url.pathname.endsWith('/terms.html');
+            if (!isStandaloneDoc) {
+              const copy = res.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(SHELL_KEY, copy)).catch(() => undefined);
+            }
             return res;
           }
           if (res.status >= 500) {

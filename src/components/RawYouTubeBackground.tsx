@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Volume2, VolumeX } from 'lucide-react';
 import { resolveImageUrl } from '../utils/imageUrl.ts';
 import { buildYouTubeAutoplayEmbedUrl } from '../utils/youtube.ts';
 
@@ -9,19 +8,24 @@ interface RawYouTubeBackgroundProps {
   fallbackBlurImageUrl?: string | null;
   gradientClass?: string;
   alt: string;
+  /** Attempt to start playback with sound immediately (e.g., on the single app detail page). */
+  autoplayWithSound?: boolean;
 }
 
-const VIDEO_LOAD_TIMEOUT_MS = 8500;
+const VIDEO_LOAD_TIMEOUT_MS = 9500;
+const SOUND_AUTOPLAY_FALLBACK_MS = 1600;
 // Minimal 4% margin ensures zero edge bleed or iframe borders without aggressively cropping the video
 const CHROME_CROP_SCALE = 1.04;
 
 /**
  * Full-bleed raw chromeless background video player with seamless image fallback.
- * - No YouTube controls, timeline, title, or overlay buttons.
- * - Scales the iframe with cover math to avoid black bars on mobile or desktop without extreme zoom.
- * - Keeps the fallback background image visible immediately and permanently falls
- *   back to it if YouTube reports an error, refuses embedding, or times out.
- * - Provides an interactive audio/sound toggle button so the user can unmute sound.
+ * - Priority is always given to the video when a valid YouTube ID is provided.
+ * - No YouTube controls, timeline, title, or "Play Sound" button.
+ * - When `autoplayWithSound` is enabled, starts unmuted immediately. If the browser's
+ *   autoplay policy blocks unmuted playback, falls back to muted playback so the video
+ *   still renders and silently unmutes on the user's very first interaction.
+ * - If no video is provided or the video errors / fails to play, seamlessly shows
+ *   the fallback background or thumbnail image instead.
  */
 export function RawYouTubeBackground({
   videoId,
@@ -29,13 +33,16 @@ export function RawYouTubeBackground({
   fallbackBlurImageUrl,
   gradientClass = 'from-[#1B1D24] via-[#14161B] to-[#0D0E12]',
   alt,
+  autoplayWithSound = false,
 }: RawYouTubeBackgroundProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const videoPlayingRef = useRef(false);
+  const needsGestureUnmuteRef = useRef(false);
+
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [videoPlaying, setVideoPlaying] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
-  const [isMuted, setIsMuted] = useState(true);
   const [bgImgFailed, setBgImgFailed] = useState(false);
   const [blurImgFailed, setBlurImgFailed] = useState(false);
 
@@ -46,14 +53,19 @@ export function RawYouTubeBackground({
 
   const embedUrl = useMemo(() => {
     if (!videoId) return '';
-    return buildYouTubeAutoplayEmbedUrl(videoId, true, { enableJsApi: true });
-  }, [videoId]);
+    return buildYouTubeAutoplayEmbedUrl(videoId, !autoplayWithSound, { enableJsApi: true });
+  }, [videoId, autoplayWithSound]);
+
+  useEffect(() => {
+    videoPlayingRef.current = videoPlaying;
+  }, [videoPlaying]);
 
   useEffect(() => {
     setVideoPlaying(false);
+    videoPlayingRef.current = false;
     setVideoFailed(false);
-    setIsMuted(true);
-  }, [videoId]);
+    needsGestureUnmuteRef.current = false;
+  }, [videoId, autoplayWithSound]);
 
   useEffect(() => {
     setBgImgFailed(false);
@@ -62,6 +74,16 @@ export function RawYouTubeBackground({
   useEffect(() => {
     setBlurImgFailed(false);
   }, [fallbackBlurImageUrl]);
+
+  const postPlayerCommand = (msg: Record<string, unknown>) => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage(JSON.stringify(msg), '*');
+    } catch {
+      // Ignore cross-origin handshake errors
+    }
+  };
 
   // Track container dimensions so the 16:9 iframe always fills edge-to-edge
   useEffect(() => {
@@ -144,7 +166,42 @@ export function RawYouTubeBackground({
     return () => window.removeEventListener('message', handleMessage);
   }, [videoId, videoFailed]);
 
-  // Safety timeout: if YouTube fails to start playing, keep fallback image seamlessly
+  // If unmuted autoplay is blocked by browser policy, fall back to muted playback so the
+  // video still appears, and silently unlock audio on the user's next interaction.
+  useEffect(() => {
+    if (!videoId || !autoplayWithSound || videoFailed) return;
+
+    const unlockSoundOnGesture = () => {
+      if (!needsGestureUnmuteRef.current) return;
+      needsGestureUnmuteRef.current = false;
+      postPlayerCommand({ event: 'command', func: 'unMute', args: [] });
+      postPlayerCommand({ event: 'command', func: 'setVolume', args: [100] });
+      postPlayerCommand({ event: 'command', func: 'playVideo', args: [] });
+      window.removeEventListener('pointerdown', unlockSoundOnGesture, true);
+      window.removeEventListener('touchstart', unlockSoundOnGesture, true);
+      window.removeEventListener('keydown', unlockSoundOnGesture, true);
+    };
+
+    const fallbackTimer = window.setTimeout(() => {
+      if (!videoPlayingRef.current) {
+        needsGestureUnmuteRef.current = true;
+        postPlayerCommand({ event: 'command', func: 'mute', args: [] });
+        postPlayerCommand({ event: 'command', func: 'playVideo', args: [] });
+        window.addEventListener('pointerdown', unlockSoundOnGesture, { capture: true, passive: true });
+        window.addEventListener('touchstart', unlockSoundOnGesture, { capture: true, passive: true });
+        window.addEventListener('keydown', unlockSoundOnGesture, { capture: true, passive: true });
+      }
+    }, SOUND_AUTOPLAY_FALLBACK_MS);
+
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      window.removeEventListener('pointerdown', unlockSoundOnGesture, true);
+      window.removeEventListener('touchstart', unlockSoundOnGesture, true);
+      window.removeEventListener('keydown', unlockSoundOnGesture, true);
+    };
+  }, [videoId, autoplayWithSound, videoFailed]);
+
+  // Safety timeout: if YouTube fails to start playing at all, show fallback image seamlessly
   useEffect(() => {
     if (!videoId || videoPlaying || videoFailed) return;
     const timer = window.setTimeout(() => {
@@ -154,38 +211,16 @@ export function RawYouTubeBackground({
   }, [videoId, videoPlaying, videoFailed]);
 
   const handleIframeLoad = () => {
-    const win = iframeRef.current?.contentWindow;
-    if (!win) return;
-    const post = (msg: Record<string, unknown>) => {
-      try {
-        win.postMessage(JSON.stringify(msg), '*');
-      } catch {
-        // Ignore cross-origin handshake errors
-      }
-    };
-    post({ event: 'listening', id: playerId, channel: 'widget' });
-    post({ event: 'command', func: 'addEventListener', args: ['onError'] });
-    post({ event: 'command', func: 'addEventListener', args: ['onStateChange'] });
-    post({ event: 'command', func: 'mute', args: [] });
-    post({ event: 'command', func: 'playVideo', args: [] });
-  };
-
-  const handleToggleSound = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    const win = iframeRef.current?.contentWindow;
-    if (!win) return;
-    const nextMuted = !isMuted;
-    setIsMuted(nextMuted);
-    try {
-      if (nextMuted) {
-        win.postMessage(JSON.stringify({ event: 'command', func: 'mute', args: [] }), '*');
-      } else {
-        win.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), '*');
-        win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [100] }), '*');
-      }
-    } catch {
-      // Ignore cross-origin error
+    postPlayerCommand({ event: 'listening', id: playerId, channel: 'widget' });
+    postPlayerCommand({ event: 'command', func: 'addEventListener', args: ['onError'] });
+    postPlayerCommand({ event: 'command', func: 'addEventListener', args: ['onStateChange'] });
+    if (autoplayWithSound) {
+      postPlayerCommand({ event: 'command', func: 'unMute', args: [] });
+      postPlayerCommand({ event: 'command', func: 'setVolume', args: [100] });
+    } else {
+      postPlayerCommand({ event: 'command', func: 'mute', args: [] });
     }
+    postPlayerCommand({ event: 'command', func: 'playVideo', args: [] });
   };
 
   // Compute exact 16:9 cover dimensions with minimal crop margin to avoid over-zooming
@@ -235,7 +270,7 @@ export function RawYouTubeBackground({
       className={`absolute inset-0 overflow-hidden bg-gradient-to-br ${gradientClass}`}
     >
       <div aria-hidden="true" className="pointer-events-none absolute inset-0">
-        {/* Fallback background banner image (rendered when no video is playing) */}
+        {/* Fallback background banner / thumbnail image (visible immediately and whenever video is absent or fails) */}
         {showPrimaryImg && (
           <img
             src={resolveImageUrl(fallbackImageUrl!)}
@@ -256,14 +291,14 @@ export function RawYouTubeBackground({
           />
         )}
 
-        {/* Raw chromeless YouTube background video */}
+        {/* Raw chromeless YouTube background video (takes priority above the image once playing) */}
         {shouldRenderVideo && (
           <iframe
             ref={iframeRef}
             key={`${videoId}-${playerId}`}
             src={embedUrl}
             title={`${alt} background video`}
-            allow="autoplay; encrypted-media"
+            allow="autoplay; encrypted-media; picture-in-picture"
             allowFullScreen={false}
             tabIndex={-1}
             onLoad={handleIframeLoad}
@@ -281,31 +316,6 @@ export function RawYouTubeBackground({
         {/* Shield layer so touches never interact with YouTube chrome directly */}
         <div className="absolute inset-0 pointer-events-none" />
       </div>
-
-      {/* Interactive Sound Unmute / Mute Button */}
-      {shouldRenderVideo && videoPlaying && (
-        <div className="absolute top-3 right-3 sm:top-4 sm:right-4 z-30">
-          <button
-            type="button"
-            onClick={handleToggleSound}
-            aria-label={isMuted ? 'Unmute video audio' : 'Mute video audio'}
-            title={isMuted ? 'Click to play sound' : 'Click to mute sound'}
-            className="inline-flex items-center gap-1.5 rounded-full bg-black/60 hover:bg-black/80 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-md transition-all shadow-lg hover:scale-105 active:scale-95 border border-white/20"
-          >
-            {isMuted ? (
-              <>
-                <VolumeX className="h-3.5 w-3.5 text-white/90" />
-                <span>Play Sound</span>
-              </>
-            ) : (
-              <>
-                <Volume2 className="h-3.5 w-3.5 text-emerald-400 animate-pulse" />
-                <span>Sound On</span>
-              </>
-            )}
-          </button>
-        </div>
-      )}
     </div>
   );
 }

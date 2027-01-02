@@ -339,6 +339,25 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
                 ? 'سجّل الدخول باستخدام Google أو بالبريد الإلكتروني لحفظ مكتبتك ومكافآت الألماس.'
                 : 'Sign in with Google or email to sync your library and Diamonds rewards.'}
             </p>
+            <div className="flex items-center justify-center gap-3 text-[11px] text-[var(--md-on-surface-variant)]">
+              <a
+                href="./privacy.html"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline hover:text-[var(--md-primary)]"
+              >
+                {lang === 'ar' ? 'سياسة الخصوصية' : 'Privacy Policy'}
+              </a>
+              <span aria-hidden="true">·</span>
+              <a
+                href="./terms.html"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline hover:text-[var(--md-primary)]"
+              >
+                {lang === 'ar' ? 'شروط الخدمة' : 'Terms of Service'}
+              </a>
+            </div>
           </form>
         </div>
       </div>

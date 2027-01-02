@@ -82,6 +82,23 @@ export function extractGoogleDriveFileId(rawUrl: string): string | null {
   }
 }
 
+export function extractGoogleDriveResourceKey(rawUrl: string): string | null {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return null;
+  try {
+    const base = trimmed.startsWith('/') ? 'https://local.invalid' : undefined;
+    const parsed = new URL(trimmed, base);
+    const rk = parsed.searchParams.get('resourcekey') || parsed.searchParams.get('resourceKey');
+    if (rk && /^[a-zA-Z0-9_-]{4,128}$/.test(rk)) {
+      return rk;
+    }
+  } catch {
+    const match = trimmed.match(/[?&]resourcekey=([a-zA-Z0-9_-]{4,128})/i);
+    if (match) return match[1];
+  }
+  return null;
+}
+
 export function isGoogleDriveUrl(rawUrl: string): boolean {
   return Boolean(extractGoogleDriveFileId(rawUrl));
 }

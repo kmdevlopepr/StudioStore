@@ -295,7 +295,8 @@ function readBlobAsArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
  * transiently, so retry briefly with both arrayBuffer() and FileReader.
  */
 async function readFileBytesEagerly(file: File): Promise<Uint8Array> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  const delays = [120, 260, 480];
+  for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
       const buf = await readBlobAsArrayBuffer(file);
       if (buf && buf.byteLength > 0) {
@@ -321,9 +322,31 @@ async function readFileBytesEagerly(file: File): Promise<Uint8Array> {
         return new Uint8Array(buf);
       }
     } catch {
-      if (attempt < 2) {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 100 * (attempt + 1)));
+      // Retry via blob object URL fetch (works on some Android Google Photos content:// URIs)
+    }
+    let tmpUrl: string | null = null;
+    try {
+      tmpUrl = URL.createObjectURL(file);
+      const res = await fetch(tmpUrl);
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        if (buf && buf.byteLength > 0) {
+          return new Uint8Array(buf);
+        }
       }
+    } catch {
+      // Will retry after brief delay
+    } finally {
+      if (tmpUrl) {
+        try {
+          URL.revokeObjectURL(tmpUrl);
+        } catch {
+          // Ignore revoke errors
+        }
+      }
+    }
+    if (attempt < delays.length) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, delays[attempt]));
     }
   }
   throw new Error('Could not read the selected image file. Please try selecting it again.');
@@ -514,16 +537,40 @@ async function compressRasterUpload(
   byteEstimate: number;
   dimensions: string;
 }> {
-  if (!file || file.size === 0) {
+  if (!file) {
     throw new Error('Selected image file is empty. Please try picking it again.');
   }
   if (file.size > MAX_ICON_UPLOAD_BYTES) {
     throw new Error(`${kindLabel} file is too large (max 30 MB before compression).`);
   }
 
-  // Lock the bytes into memory immediately before yielding or touching canvas.
-  const rawBytes = await readFileBytesEagerly(file);
-  const format = sniffImageFormatFromBytes(rawBytes, file);
+  // Lock bytes into memory when readable; on some Google Photos cloud URIs, direct
+  // ImageBitmap / objectURL decoding still succeeds even when arrayBuffer()/FileReader fails.
+  let rawBytes: Uint8Array | null = null;
+  let eagerReadFailed = false;
+  try {
+    rawBytes = await readFileBytesEagerly(file);
+  } catch {
+    eagerReadFailed = true;
+  }
+
+  const format: DetectedImageFormat = rawBytes
+    ? sniffImageFormatFromBytes(rawBytes, file)
+    : (() => {
+        const mime = (file.type || '').toLowerCase();
+        const nameLower = (file.name || '').toLowerCase();
+        const isSvg = mime === 'image/svg+xml' || nameLower.endsWith('.svg') || nameLower.endsWith('.svgz');
+        const isHeic =
+          mime === 'image/heic' || mime === 'image/heif' || /\.(heic|heif)$/i.test(nameLower);
+        const isTiff = mime === 'image/tiff' || /\.(tiff?|dng)$/i.test(nameLower);
+        return {
+          isSvg,
+          isHeic,
+          isTiff,
+          isKnownRaster: !isSvg,
+          detectedMime: mime.startsWith('image/') && !isSvg ? mime : 'image/jpeg',
+        };
+      })();
 
   if (format.isSvg) {
     throw new Error(
@@ -531,12 +578,17 @@ async function compressRasterUpload(
     );
   }
 
-  // Re-wrap with the real magic-byte MIME so decoders never choke on blank or octet-stream MIME types.
-  const stableBuffer = rawBytes.buffer.slice(
-    rawBytes.byteOffset,
-    rawBytes.byteOffset + rawBytes.byteLength
-  ) as ArrayBuffer;
-  let sourceBlob: Blob = new Blob([stableBuffer], { type: format.detectedMime });
+  // Re-wrap readable bytes with the real magic-byte MIME, otherwise pass the original File directly.
+  let sourceBlob: Blob;
+  if (rawBytes && rawBytes.byteLength > 0) {
+    const stableBuffer = rawBytes.buffer.slice(
+      rawBytes.byteOffset,
+      rawBytes.byteOffset + rawBytes.byteLength
+    ) as ArrayBuffer;
+    sourceBlob = new Blob([stableBuffer], { type: format.detectedMime });
+  } else {
+    sourceBlob = file;
+  }
   let bitmap: ImageBitmap | null = null;
   let imgEl: HTMLImageElement | null = null;
   let bitmapUrl: string | null = null;
@@ -610,6 +662,16 @@ async function compressRasterUpload(
     }
 
     if (!decoded) {
+      if (eagerReadFailed) {
+        if (file.size === 0) {
+          throw new Error(
+            'This photo is still stored in the cloud (Google Photos). Download it to your device or choose a local copy and try again.'
+          );
+        }
+        throw new Error(
+          'Could not read this photo from Google Photos. Please wait for it to download or pick a saved copy on your device.'
+        );
+      }
       if (format.isTiff) {
         throw new Error(
           'TIFF images are not supported by this browser. Please convert to PNG, JPG, or WebP first.'

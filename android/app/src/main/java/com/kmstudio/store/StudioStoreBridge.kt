@@ -678,6 +678,9 @@ class StudioStoreBridge(
 
     private fun normalizeApkUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
+        if (trimmed.startsWith("/api/drive/download/", ignoreCase = true)) {
+            return "https://ais-pre-xxlwquuwrvf7yhsr6qnh6v-734966080533.europe-west2.run.app$trimmed"
+        }
         val githubBlob = Regex("^https://github\\.com/([^/]+)/([^/]+)/blob/([^/]+)/(.+)$", RegexOption.IGNORE_CASE)
         val match = githubBlob.matchEntire(trimmed)
         if (match != null) {
@@ -686,7 +689,9 @@ class StudioStoreBridge(
         }
         val driveId = extractGoogleDriveId(trimmed)
         if (driveId != null && !trimmed.contains("/api/drive/download/", ignoreCase = true)) {
-            return "https://drive.usercontent.google.com/download?id=$driveId&export=download&confirm=t"
+            val rk = extractGoogleDriveResourceKey(trimmed)
+            val rkSuffix = if (!rk.isNullOrBlank()) "&resourcekey=$rk" else ""
+            return "https://drive.usercontent.google.com/download?id=$driveId&export=download&confirm=t$rkSuffix"
         }
         if (trimmed.contains("dropbox.com/", ignoreCase = true)) {
             return try {
@@ -704,6 +709,10 @@ class StudioStoreBridge(
             }
         }
         return trimmed
+    }
+
+    private fun extractGoogleDriveResourceKey(url: String): String? {
+        return Regex("[?&]resource[kK]ey=([a-zA-Z0-9_-]{4,128})").find(url)?.groupValues?.getOrNull(1)
     }
 
     private fun extractGoogleDriveId(url: String): String? {
@@ -811,8 +820,13 @@ class StudioStoreBridge(
             val candidateUrls = linkedSetOf(apkUrl)
             val driveId = extractGoogleDriveId(apkUrl)
             if (driveId != null) {
-                candidateUrls.add("https://drive.usercontent.google.com/download?id=$driveId&export=download&confirm=t")
-                candidateUrls.add("https://drive.google.com/uc?export=download&confirm=t&id=$driveId")
+                val rk = extractGoogleDriveResourceKey(apkUrl)
+                val rkSuffix = if (!rk.isNullOrBlank()) "&resourcekey=$rk" else ""
+                val rkQuery = if (!rk.isNullOrBlank()) "?resourcekey=$rk" else ""
+                candidateUrls.add("https://drive.usercontent.google.com/download?id=$driveId&export=download&confirm=t$rkSuffix")
+                candidateUrls.add("https://drive.google.com/uc?export=download&confirm=t&id=$driveId$rkSuffix")
+                candidateUrls.add("https://drive.google.com/uc?export=download&id=$driveId$rkSuffix")
+                candidateUrls.add("https://ais-pre-xxlwquuwrvf7yhsr6qnh6v-734966080533.europe-west2.run.app/api/drive/download/$driveId$rkQuery")
             }
 
             var activeConnection: HttpURLConnection? = null
@@ -849,6 +863,11 @@ class StudioStoreBridge(
                             throw IllegalStateException(serverMsg)
                         }
                     }
+                }
+                if (lastResponseCode == 404) {
+                    throw IllegalStateException(
+                        "APK file not found (HTTP 404). Verify the download link or re-upload the APK in Admin Studio."
+                    )
                 }
                 throw IllegalStateException("Download server returned HTTP $lastResponseCode.")
             }

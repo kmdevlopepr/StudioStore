@@ -116,6 +116,7 @@ import {
   loadDownloadHistory,
   normalizeApkDownloadUrl,
   pickDownloadFolder,
+  resolveHostedApiUrl,
   runManagedTransfer,
   saveDownloadHistory,
   triggerBrowserSave,
@@ -2056,8 +2057,9 @@ function StudioStoreApp() {
     const effectiveUrl = record.downloadUrl || '';
     const normalizedUrl = normalizeApkDownloadUrl(effectiveUrl, record.fileName);
     if (normalizedUrl && isSafeDownloadUrl(normalizedUrl)) {
+      const resolvedUrl = resolveHostedApiUrl(normalizedUrl);
       const a = document.createElement('a');
-      a.href = normalizedUrl;
+      a.href = resolvedUrl;
       a.download = record.fileName;
       if (!normalizedUrl.startsWith('/')) {
         a.target = '_blank';
@@ -2091,8 +2093,9 @@ function StudioStoreApp() {
     const effectiveUrl = record.downloadUrl || '';
     const normalizedUrl = normalizeApkDownloadUrl(effectiveUrl, record.fileName);
     if (normalizedUrl && isSafeDownloadUrl(normalizedUrl)) {
+      const resolvedUrl = resolveHostedApiUrl(normalizedUrl);
       const a = document.createElement('a');
-      a.href = normalizedUrl;
+      a.href = resolvedUrl;
       a.download = record.fileName;
       if (!normalizedUrl.startsWith('/')) {
         a.target = '_blank';
@@ -3225,6 +3228,33 @@ function StudioStoreApp() {
           </div>
         )}
         </ErrorBoundary>
+        <footer className="mt-8 border-t border-[var(--md-outline-variant)]/20 px-4 sm:px-6 lg:px-8 py-5 text-xs text-[var(--md-on-surface-variant)] flex flex-wrap items-center justify-between gap-3">
+          <span>Studio Store · v3.1.0 Final Release</span>
+          <nav aria-label="Legal and support" className="flex flex-wrap items-center gap-4">
+            <a
+              href="./privacy.html"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-[var(--md-primary)] hover:underline"
+            >
+              Privacy Policy
+            </a>
+            <a
+              href="./terms.html"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-[var(--md-primary)] hover:underline"
+            >
+              Terms of Service
+            </a>
+            <a
+              href="mailto:khaleddzbessnes1@gmail.com"
+              className="hover:text-[var(--md-primary)] hover:underline"
+            >
+              Support
+            </a>
+          </nav>
+        </footer>
       </main>
 
       <SearchOverlay

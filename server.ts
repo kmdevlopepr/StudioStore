@@ -10,6 +10,22 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const DRIVE_FILE_ID_REGEX = /^[a-zA-Z0-9_-]{10,128}$/;
+const DRIVE_RESOURCE_KEY_REGEX = /^[a-zA-Z0-9_-]{4,128}$/;
+
+function sanitizeResourceKey(raw: unknown): string {
+  const str = typeof raw === 'string' ? raw.trim() : '';
+  return DRIVE_RESOURCE_KEY_REGEX.test(str) ? str : '';
+}
+
+function buildDriveCandidateUrls(fileId: string, resourceKey = ''): string[] {
+  const encodedId = encodeURIComponent(fileId);
+  const rkParam = resourceKey ? `&resourcekey=${encodeURIComponent(resourceKey)}` : '';
+  return [
+    `https://drive.usercontent.google.com/download?id=${encodedId}&export=download&confirm=t${rkParam}`,
+    `https://drive.google.com/uc?export=download&confirm=t&id=${encodedId}${rkParam}`,
+    `https://drive.google.com/uc?export=download&id=${encodedId}${rkParam}`,
+  ];
+}
 
 function isAllowedGoogleDriveHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
@@ -180,94 +196,107 @@ async function startServer() {
 
   async function resolveDriveFinalInfo(
     fileId: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    resourceKey = ''
   ): Promise<{ directUrl: string; upstream: globalThis.Response }> {
-    const encodedId = encodeURIComponent(fileId);
-    const entryCandidates = [
-      `https://drive.usercontent.google.com/download?id=${encodedId}&export=download&confirm=t`,
-      `https://drive.google.com/uc?export=download&confirm=t&id=${encodedId}`,
-    ];
+    const entryCandidates = buildDriveCandidateUrls(fileId, resourceKey);
 
     let lastUpstream: globalThis.Response | null = null;
     let lastCandidate = entryCandidates[0];
 
     for (const candidateUrl of entryCandidates) {
-      let currentUrl = candidateUrl;
-      let cookieJar = '';
+      const rangeModes: (string | undefined)[] = ['bytes=0-0', undefined];
+      for (const rangeValue of rangeModes) {
+        let currentUrl = candidateUrl;
+        let cookieJar = '';
+        let shouldRetryWithoutRange = false;
 
-      for (let hop = 0; hop < 6; hop += 1) {
-        const parsed = new URL(currentUrl);
-        if (parsed.protocol !== 'https:' || !isAllowedGoogleDriveHost(parsed.hostname)) {
-          throw new Error('Blocked redirect to non-Google Drive host.');
-        }
-
-        const headers: Record<string, string> = {
-          'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36',
-          Range: 'bytes=0-0',
-        };
-        if (cookieJar) {
-          headers.Cookie = cookieJar;
-        }
-
-        const upstream = await fetch(currentUrl, {
-          method: 'GET',
-          headers,
-          redirect: 'manual',
-          signal,
-        });
-
-        const setCookie = upstream.headers.get('set-cookie');
-        if (setCookie) {
-          const pairs = setCookie
-            .split(/,(?=[^ ;]+=)/)
-            .map((c) => c.split(';')[0].trim())
-            .filter(Boolean);
-          if (pairs.length > 0) {
-            cookieJar = pairs.join('; ');
+        for (let hop = 0; hop < 6; hop += 1) {
+          const parsed = new URL(currentUrl);
+          if (parsed.protocol !== 'https:' || !isAllowedGoogleDriveHost(parsed.hostname)) {
+            throw new Error('Blocked redirect to non-Google Drive host.');
           }
-        }
 
-        if (upstream.status >= 300 && upstream.status < 400) {
-          const location = upstream.headers.get('location');
-          await upstream.body?.cancel().catch(() => {});
-          if (!location) {
-            throw new Error('Google Drive returned an empty redirect.');
+          const headers: Record<string, string> = {
+            'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36',
+          };
+          if (rangeValue) {
+            headers.Range = rangeValue;
           }
-          const nextUrl = new URL(location, currentUrl);
-          if (nextUrl.hostname.toLowerCase() === 'accounts.google.com') {
-            throw new Error('PRIVATE_DRIVE_FILE');
+          if (cookieJar) {
+            headers.Cookie = cookieJar;
           }
-          currentUrl = nextUrl.toString();
-          continue;
-        }
 
-        const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
-        if (upstream.ok && contentType.includes('text/html')) {
-          const html = await upstream.text();
-          if (
-            html.includes('accounts.google.com') ||
-            html.includes('ServiceLogin') ||
-            html.includes('You need access')
-          ) {
-            throw new Error('PRIVATE_DRIVE_FILE');
+          const upstream = await fetch(currentUrl, {
+            method: 'GET',
+            headers,
+            redirect: 'manual',
+            signal,
+          });
+
+          const setCookie = upstream.headers.get('set-cookie');
+          if (setCookie) {
+            const pairs = setCookie
+              .split(/,(?=[^ ;]+=)/)
+              .map((c) => c.split(';')[0].trim())
+              .filter(Boolean);
+            if (pairs.length > 0) {
+              cookieJar = pairs.join('; ');
+            }
           }
-          const confirmUrl = extractDriveConfirmUrl(html);
-          if (confirmUrl) {
-            currentUrl = confirmUrl;
+
+          if (upstream.status >= 300 && upstream.status < 400) {
+            const location = upstream.headers.get('location');
+            await upstream.body?.cancel().catch(() => {});
+            if (!location) {
+              throw new Error('Google Drive returned an empty redirect.');
+            }
+            const nextUrl = new URL(location, currentUrl);
+            if (nextUrl.hostname.toLowerCase() === 'accounts.google.com') {
+              throw new Error('PRIVATE_DRIVE_FILE');
+            }
+            currentUrl = nextUrl.toString();
             continue;
           }
-          throw new Error('HTML_INTERSTITIAL');
+
+          const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+          if (upstream.ok && contentType.includes('text/html')) {
+            const html = await upstream.text();
+            if (
+              html.includes('accounts.google.com') ||
+              html.includes('ServiceLogin') ||
+              html.includes('You need access')
+            ) {
+              throw new Error('PRIVATE_DRIVE_FILE');
+            }
+            const confirmUrl = extractDriveConfirmUrl(html);
+            if (confirmUrl) {
+              currentUrl = confirmUrl;
+              continue;
+            }
+            throw new Error('HTML_INTERSTITIAL');
+          }
+
+          if ((upstream.status === 404 || upstream.status === 416) && rangeValue) {
+            await upstream.body?.cancel().catch(() => {});
+            shouldRetryWithoutRange = true;
+            break;
+          }
+
+          if (upstream.status === 404 && candidateUrl !== entryCandidates[entryCandidates.length - 1]) {
+            await upstream.body?.cancel().catch(() => {});
+            lastUpstream = null;
+            break;
+          }
+
+          // Return the stateless entry URL (not the cookie/IP-bound googleusercontent securesc redirect)
+          // so the Android client or browser can initiate its own valid download session.
+          return { directUrl: candidateUrl, upstream };
         }
 
-        if (upstream.status === 404 && candidateUrl !== entryCandidates[entryCandidates.length - 1]) {
-          await upstream.body?.cancel().catch(() => {});
-          lastUpstream = null;
+        if (!shouldRetryWithoutRange) {
           break;
         }
-
-        // Return the stateless entry URL (not the cookie/IP-bound googleusercontent securesc redirect)
-        // so the Android client or browser can initiate its own valid download session.
-        return { directUrl: candidateUrl, upstream };
       }
 
       lastUpstream = null;
@@ -287,6 +316,7 @@ async function startServer() {
       return;
     }
 
+    const resourceKey = sanitizeResourceKey(req.query.resourcekey ?? req.query.resourceKey);
     const requestedName = sanitizeDownloadFilename(req.query.filename, `app-${fileId.slice(0, 8)}.apk`);
     const controller = new AbortController();
     const onResClose = () => {
@@ -295,7 +325,7 @@ async function startServer() {
     res.on('close', onResClose);
 
     try {
-      const { directUrl, upstream } = await resolveDriveFinalInfo(fileId, controller.signal);
+      const { directUrl, upstream } = await resolveDriveFinalInfo(fileId, controller.signal, resourceKey);
       const status = upstream.status;
       const contentRange = upstream.headers.get('content-range') || '';
       const contentLengthHeader = upstream.headers.get('content-length') || '';
@@ -363,14 +393,26 @@ async function startServer() {
     res.on('close', onResClose);
 
     try {
-      const encodedId = encodeURIComponent(fileId);
-      let initialUrl = `https://drive.usercontent.google.com/download?id=${encodedId}&export=download&confirm=t`;
-      let upstream = await fetchDriveUpstream(initialUrl, isHead ? 'HEAD' : 'GET', rangeHeader, controller.signal);
-
-      if (upstream.status === 404) {
-        await upstream.body?.cancel().catch(() => {});
-        initialUrl = `https://drive.google.com/uc?export=download&confirm=t&id=${encodedId}`;
-        upstream = await fetchDriveUpstream(initialUrl, isHead ? 'HEAD' : 'GET', rangeHeader, controller.signal);
+      const resourceKey = sanitizeResourceKey(req.query.resourcekey ?? req.query.resourceKey);
+      const candidates = buildDriveCandidateUrls(fileId, resourceKey);
+      let upstream: globalThis.Response | null = null;
+      for (const candidateUrl of candidates) {
+        const attempt = await fetchDriveUpstream(
+          candidateUrl,
+          isHead ? 'HEAD' : 'GET',
+          rangeHeader,
+          controller.signal
+        );
+        if (attempt.status === 404 && candidateUrl !== candidates[candidates.length - 1]) {
+          await attempt.body?.cancel().catch(() => {});
+          continue;
+        }
+        upstream = attempt;
+        break;
+      }
+      if (!upstream) {
+        res.status(404).json({ error: 'APK file not found in Google Drive.' });
+        return;
       }
 
       if (upstream.status === 401 || upstream.status === 403) {
